@@ -15,6 +15,7 @@
 //   RAGDOLL       - reserved for ragdoll parts (collide with everything but STATIC-vs-STATIC)
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -137,6 +138,23 @@ struct StaticGeometry {
 };
 struct StaticChange { glm::vec3 min, max; };
 
+// State of one vehicle wheel after the last step (tire audio, surface effects).
+struct WheelState {
+    bool contact = false;
+    glm::vec3 point{0.0f};
+    uint64_t contactUserData = 0;    // owner of the ground body
+    float longitudinalSlip = 0.0f;   // velocity difference relative to the ground velocity
+    float lateralSlip = 0.0f;        // radians
+    float angularVelocity = 0.0f;    // rad/s
+    float suspensionImpulse = 0.0f;  // N*s in the last step (load)
+    float frictionScale = 1.0f;      // surface factor applied in the last step
+};
+
+// Friction factor of a surface for tires: (owner of the ground body, contact point) -> scale of the
+// tire friction (1 = dry asphalt). Called from the physics step (any worker thread): keep it cheap
+// and thread safe.
+using SurfaceFrictionFn = std::function<float(uint64_t userData, const glm::vec3& point)>;
+
 struct PhysicsStats {
     uint32_t numBodies = 0;
     uint32_t numActiveBodies = 0;
@@ -200,7 +218,24 @@ public:
     bool CharacterFits(float radius, float height, const glm::vec3& feet, BodyHandle ignore = InvalidBody) const;
 
     void CollectStatic(const glm::vec3& min, const glm::vec3& max, StaticGeometry& out) const;
-    std::vector<StaticChange> TakeStaticChanges(); // where static bodies appeared, moved or vanished since the last call
+    // Where static bodies appeared, moved or vanished since the consumer's last call. Consumer 0 always
+    // exists; AddStaticChangeConsumer() gives every further listener its own queue.
+    int AddStaticChangeConsumer();
+    std::vector<StaticChange> TakeStaticChanges(int consumer = 0);
+
+    // Bodies whose bounds overlap a box (moving bodies only when dynamicOnly).
+    void QueryBodiesInBox(const glm::vec3& min, const glm::vec3& max, std::vector<BodyHandle>& out, bool dynamicOnly) const;
+    glm::vec3 GetBodyBoundsMin(BodyHandle body) const;
+    glm::vec3 GetBodyBoundsMax(BodyHandle body) const;
+    uint64_t GetBodyUserData(BodyHandle body) const;
+    float GetBodyVolume(BodyHandle body) const;     // m^3 of its collision shape
+    // Jolt's buoyancy model for a body partly under a planar fluid surface. True if submerged at all.
+    bool ApplyBuoyancy(BodyHandle body, const glm::vec3& surfacePoint, const glm::vec3& surfaceNormal, float buoyancy,
+                       float linearDrag, float angularDrag, const glm::vec3& fluidVelocity, float dt);
+
+    // Tires: surface friction (wet roads, snow) for every vehicle, and per-wheel state.
+    void SetSurfaceFriction(SurfaceFrictionFn fn);
+    WheelState GetWheelState(VehicleHandle vehicle, int wheel) const;
 
     void SetGravity(const glm::vec3& gravity);
     glm::vec3 GetGravity() const;

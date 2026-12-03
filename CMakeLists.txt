@@ -57,6 +57,11 @@ set(MAGE_ENGINE_SOURCES
     src/assets/Importers.h          src/assets/Importers.cpp
     src/assets/AssetManager.h       src/assets/AssetManager.cpp
     src/audio/AudioEngine.h         src/audio/AudioEngine.cpp
+    src/audio/SoundBank.h           src/audio/SoundBank.cpp
+    src/core/JobSystem.h            src/core/JobSystem.cpp
+    src/environment/Environment.h   src/environment/Environment.cpp src/environment/EnvironmentConfig.cpp
+    src/environment/WaterPhysics.h  src/environment/WaterPhysics.cpp
+    src/renderer/EnvironmentRender.h
     src/renderer/Shader.h           src/renderer/Shader.cpp
     src/renderer/Renderer.h         src/renderer/Renderer.cpp
     src/renderer/PhysicsDebugRenderer.h src/renderer/PhysicsDebugRenderer.cpp
@@ -186,6 +191,10 @@ if(BUILD_TESTING)
     add_test(NAME character COMMAND MAGE_CharacterTests)
     mage_add_executable(MAGE_NavTests tests/NavTests.cpp)
     add_test(NAME navigation COMMAND MAGE_NavTests)
+    mage_add_executable(MAGE_AudioTests tests/AudioTests.cpp)
+    add_test(NAME audio COMMAND MAGE_AudioTests)
+    mage_add_executable(MAGE_EnvironmentTests tests/EnvironmentTests.cpp)
+    add_test(NAME environment COMMAND MAGE_EnvironmentTests)
 endif()
 
 if(MSVC)

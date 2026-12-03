@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 Maxdemyd0 and MAGE contributors
 #include "physics/PhysicsWorld.h"
+#include <mutex>
 #include "core/Log.h"
 #include "renderer/Renderer.h"
 
@@ -155,6 +156,8 @@ struct Vehicle {
     VehicleTuning tuning;
     float wheelRadius = 0.4f;
     float wheelWidth = 0.3f;
+    float frictionScale[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // written in the step, read on the main thread
+    uint64_t contactUserData[4] = {};
 };
 
 struct CharacterSlot {
@@ -178,7 +181,9 @@ struct PhysicsWorld::Impl {
 #ifdef JPH_DEBUG_RENDERER
     std::unique_ptr<PhysicsDebugRenderer> debugRenderer;
 #endif
-    std::vector<StaticChange> staticChanges;
+    std::vector<std::vector<StaticChange>> staticChanges = std::vector<std::vector<StaticChange>>(1);
+    SurfaceFrictionFn surfaceFriction;
+    std::mutex frictionMutex;
     PhysicsStats stats;
     bool initialized = false;
 
@@ -190,11 +195,13 @@ struct PhysicsWorld::Impl {
         JPH::BodyLockRead lock(system->GetBodyLockInterface(), id);
         if (!lock.Succeeded() || !lock.GetBody().IsStatic()) return;
         const JPH::AABox b = lock.GetBody().GetWorldSpaceBounds();
-        staticChanges.push_back({ToGlm(b.mMin), ToGlm(b.mMax)});
-        if (staticChanges.size() > 8192) { // nobody listens: keep one box around everything
-            StaticChange all = staticChanges[0];
-            for (const StaticChange& c : staticChanges) { all.min = glm::min(all.min, c.min); all.max = glm::max(all.max, c.max); }
-            staticChanges.assign(1, all);
+        for (auto& queue : staticChanges) {
+            queue.push_back({ToGlm(b.mMin), ToGlm(b.mMax)});
+            if (queue.size() > 8192) { // nobody listens: keep one box around everything
+                StaticChange all = queue[0];
+                for (const StaticChange& c : queue) { all.min = glm::min(all.min, c.min); all.max = glm::max(all.max, c.max); }
+                queue.assign(1, all);
+            }
         }
     }
     Vehicle* GetVehicle(VehicleHandle h) const {
@@ -438,7 +445,70 @@ bool PhysicsWorld::Raycast(const glm::vec3& origin, const glm::vec3& dir, float 
 // ============================================================================ Characters
 #include "physics/CharacterPhysics.inl"
 
-std::vector<StaticChange> PhysicsWorld::TakeStaticChanges() { return std::exchange(m->staticChanges, {}); }
+int PhysicsWorld::AddStaticChangeConsumer() {
+    m->staticChanges.emplace_back();
+    return static_cast<int>(m->staticChanges.size() - 1);
+}
+
+std::vector<StaticChange> PhysicsWorld::TakeStaticChanges(int consumer) {
+    if (consumer < 0 || consumer >= static_cast<int>(m->staticChanges.size())) return {};
+    return std::exchange(m->staticChanges[static_cast<size_t>(consumer)], {});
+}
+
+void PhysicsWorld::QueryBodiesInBox(const glm::vec3& min, const glm::vec3& max, std::vector<BodyHandle>& out, bool dynamicOnly) const {
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+    const JPH::AABox box(ToJolt(min), ToJolt(max));
+    if (dynamicOnly) m->system->GetBroadPhaseQuery().CollideAABox(box, hits, JPH::SpecifiedBroadPhaseLayerFilter(BroadPhaseLayers::Moving));
+    else m->system->GetBroadPhaseQuery().CollideAABox(box, hits);
+    for (const JPH::BodyID& id : hits.mHits) out.push_back(id.GetIndexAndSequenceNumber());
+}
+
+glm::vec3 PhysicsWorld::GetBodyBoundsMin(BodyHandle h) const {
+    JPH::BodyLockRead lock(m->system->GetBodyLockInterface(), ToBodyID(h));
+    return lock.Succeeded() ? ToGlm(lock.GetBody().GetWorldSpaceBounds().mMin) : glm::vec3(0.0f);
+}
+glm::vec3 PhysicsWorld::GetBodyBoundsMax(BodyHandle h) const {
+    JPH::BodyLockRead lock(m->system->GetBodyLockInterface(), ToBodyID(h));
+    return lock.Succeeded() ? ToGlm(lock.GetBody().GetWorldSpaceBounds().mMax) : glm::vec3(0.0f);
+}
+uint64_t PhysicsWorld::GetBodyUserData(BodyHandle h) const {
+    JPH::BodyLockRead lock(m->system->GetBodyLockInterface(), ToBodyID(h));
+    return lock.Succeeded() ? lock.GetBody().GetUserData() : 0;
+}
+
+float PhysicsWorld::GetBodyVolume(BodyHandle h) const {
+    JPH::BodyLockRead lock(m->system->GetBodyLockInterface(), ToBodyID(h));
+    return lock.Succeeded() ? lock.GetBody().GetShape()->GetVolume() : 0.0f;
+}
+
+bool PhysicsWorld::ApplyBuoyancy(BodyHandle h, const glm::vec3& surfacePoint, const glm::vec3& normal, float buoyancy,
+                                 float linearDrag, float angularDrag, const glm::vec3& fluidVelocity, float dt) {
+    return m->Bodies().ApplyBuoyancyImpulse(ToBodyID(h), ToJoltR(surfacePoint), ToJolt(glm::normalize(normal)), buoyancy, linearDrag,
+                                            angularDrag, ToJolt(fluidVelocity), m->system->GetGravity(), dt);
+}
+
+void PhysicsWorld::SetSurfaceFriction(SurfaceFrictionFn fn) {
+    std::lock_guard lock(m->frictionMutex);
+    m->surfaceFriction = std::move(fn);
+}
+
+WheelState PhysicsWorld::GetWheelState(VehicleHandle handle, int wheel) const {
+    WheelState out;
+    const Vehicle* v = m->GetVehicle(handle);
+    if (!v || wheel < 0 || wheel >= static_cast<int>(v->wheels.size())) return out;
+    const auto* w = static_cast<const JPH::WheelWV*>(v->constraint->GetWheel(static_cast<JPH::uint>(wheel)));
+    out.contact = w->HasContact();
+    out.angularVelocity = w->GetAngularVelocity();
+    out.longitudinalSlip = w->mLongitudinalSlip;
+    out.lateralSlip = w->mLateralSlip;
+    out.suspensionImpulse = w->GetSuspensionLambda();
+    out.frictionScale = v->frictionScale[static_cast<size_t>(wheel)];
+    if (out.contact) {
+        out.point = ToGlm(w->GetContactPosition());
+        out.contactUserData = v->contactUserData[static_cast<size_t>(wheel)];
+    }
+    return out;
+}
 
 void PhysicsWorld::CollectStatic(const glm::vec3& min, const glm::vec3& max, StaticGeometry& out) const {
     const JPH::AABox box(ToJolt(min), ToJolt(max));
@@ -554,6 +624,33 @@ VehicleHandle PhysicsWorld::CreateRaycastVehicle(const VehicleDesc& desc, uint64
 
     vehicle->constraint = new JPH::VehicleConstraint(*body, settings);
     vehicle->constraint->SetVehicleCollisionTester(new JPH::VehicleCollisionTesterRay(ToLayer(ObjectLayer::Vehicle)));
+    {
+        // Tire grip follows the surface under each wheel (wet asphalt, snow). Same model as Jolt's
+        // default (friction * suspension load), scaled by the surface factor.
+        Vehicle* raw = vehicle.get();
+        Impl* impl = m.get();
+        auto* wheeled = static_cast<JPH::WheeledVehicleController*>(vehicle->constraint->GetController());
+        wheeled->SetTireMaxImpulseCallback([raw, impl](JPH::uint wheel, float& outLong, float& outLat, float suspensionImpulse,
+                                                       float longFriction, float latFriction, float, float, float) {
+            float scale = 1.0f;
+            uint64_t userData = 0;
+            const JPH::Wheel* w = raw->constraint->GetWheel(wheel);
+            if (w->HasContact()) {
+                const JPH::BodyLockInterfaceNoLock& locks = impl->system->GetBodyLockInterfaceNoLock();
+                JPH::BodyLockRead lock(locks, w->GetContactBodyID());
+                if (lock.Succeeded()) userData = lock.GetBody().GetUserData();
+                SurfaceFrictionFn fn;
+                {
+                    std::lock_guard guard(impl->frictionMutex);
+                    fn = impl->surfaceFriction;
+                }
+                if (fn) scale = std::clamp(fn(userData, ToGlm(w->GetContactPosition())), 0.02f, 2.0f);
+            }
+            if (wheel < 4) { raw->frictionScale[wheel] = scale; raw->contactUserData[wheel] = userData; }
+            outLong = longFriction * suspensionImpulse * scale;
+            outLat = latFriction * suspensionImpulse * scale;
+        });
+    }
     m->system->AddConstraint(vehicle->constraint);
     m->system->AddStepListener(vehicle->constraint);
 
