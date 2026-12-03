@@ -8,7 +8,7 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
 | --- | --- | --- |
 | 1 | Reproduce M2 results (build, tests, benchmarks) | done (M2 numbers re-measured at the end of M2) |
 | 2 | Soak instrumentation: heap live / committed bytes, block counts, all resource counts, CSV | done (`src/scene/SoakTest.*`, `--stream-test --soak-csv`) |
-| 3 | 30-minute soak | running |
+| 3 | 30-minute soak | done (see Results) |
 | 4 | 60-minute soak | pending |
 | 5 | Repeated engine init / shutdown test | pending |
 | 6 | Audio: objective signal tests (separation, impulse, curves, clipping, all directions) | done: tests/AudioSignalTests.cpp, 53 checks pass (Debug); fixed elevation cue, wall low-pass, added master limiter |
@@ -21,7 +21,7 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
 | 13 | Remove OpenGL after parity | pending |
 | 14 | Inspect every previously unviewed effect in both renderers, fix defects | pending |
 | 15 | Environment panel functional tests (actions layer + scripted run) | pending |
-| 16 | Linux build and tests (Docker available, needs download authorization) | blocked on authorization |
+| 16 | Linux build and tests (Docker available) | authorized by the user; not started |
 | 17 | macOS / MoltenVK assessment and capability detection | pending |
 | 18 | Stress demo (lamps, headlights, interiors, dense vegetation, water, underwater, streaming, fast camera) | pending |
 | 19 | Benchmarks (avg, 1% low, percentiles, CPU/GPU, RAM/VRAM, light/vegetation/water cost) | pending |
@@ -37,9 +37,17 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
 
 * 22 s soak smoke test: heap live 124 -> 131 MB, committed 137 -> 138 MB (sectors reloaded between samples).
 
+* 30-minute soak (env demo, path traced, `build/soak30.csv`): 15,000 sector loads, 72,000 one-shot emitters,
+  180,019 audio callbacks with 0 late. At equal state (4 entities, 3 bodies, away from the demo) heap live
+  memory is flat: 123.9 MB at 10 s, 124.9 MB at 180 s, 125.0-125.5 MB from 360 s to 1800 s. Heap committed
+  rises 139 -> 150.6 MB by 720 s and then stays flat (allocator caching). Process private memory still
+  rises 1224 -> 1268 MB (about 1.5 MB/min) while the heap does not: the growth is outside the CRT heap
+  (Vulkan / driver allocations of the path tracer switching on and off every 30 s are the first suspect).
+  Next: same soak raster-only and with renderer switching off, plus VMA statistics, to locate it.
+
 ## Next actions
 
-1. Read build/soak30.csv / soak30.log (30-minute soak started with `--stream-test`); compare heap live vs committed.
+1. Locate the non-heap private-memory growth (see Results): soak with `--raster`, then path traced without switching.
 2. Rebuild Release (it was locked by the soak), run ctest Release (7 suites incl. audio_signal).
 3. Path-traced water (item 8), designed but not yet coded:
    * `Material`: add `water`, `absorption`, `turbidity`. Water instances get flag 16 (kInstanceWater), absorption in emissionRoughness.rgb, no light-list entry.
