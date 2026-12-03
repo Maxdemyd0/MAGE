@@ -126,14 +126,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (engine.EnvironmentEnabled()) {
-        mage::EnvironmentSystem& env = engine.GetEnvironment();
-        if (timeOfDay >= 0.0) env.SetTimeOfDay(timeOfDay);
-        if (timeScaleArg >= 0.0f) env.SetTimeScale(timeScaleArg);
-        if (!weather.empty()) env.SetWeather(mage::WeatherFromName(weather), 0.0f);
-        if (!quality.empty()) env.SetQuality(quality == "low" ? mage::EnvironmentQuality::Low : quality == "medium" ? mage::EnvironmentQuality::Medium
-                                             : quality == "ultra" ? mage::EnvironmentQuality::Ultra : mage::EnvironmentQuality::High);
-    }
 
     mage::Testbed testbed;
     testbed.startOnFoot = onFoot;
@@ -145,6 +137,14 @@ int main(int argc, char** argv) {
     demo.autoplay = autoplay;
     if (autoplay && !screenshotPath.empty()) demo.screenshotPrefix = screenshotPath.substr(0, screenshotPath.rfind('.'));
     if (envDemo) demo.Start(engine, testbed);
+    if (engine.EnvironmentEnabled()) {
+        mage::EnvironmentSystem& env = engine.GetEnvironment();
+        if (timeOfDay >= 0.0) env.SetTimeOfDay(timeOfDay);
+        if (timeScaleArg >= 0.0f) env.SetTimeScale(timeScaleArg);
+        if (!weather.empty()) env.SetWeather(mage::WeatherFromName(weather), 0.0f);
+        if (!quality.empty()) env.SetQuality(quality == "low" ? mage::EnvironmentQuality::Low : quality == "medium" ? mage::EnvironmentQuality::Medium
+                                             : quality == "ultra" ? mage::EnvironmentQuality::Ultra : mage::EnvironmentQuality::High);
+    }
     if (!loadModel.empty()) {
         mage::SpawnDesc d;
         d.name = "ImportedModel";
@@ -230,9 +230,9 @@ int main(int argc, char** argv) {
                 const mage::EnvironmentStats es = engine.GetEnvironment().Stats();
                 const mage::AudioStats as = engine.GetAudio().Stats();
                 mage::Log::Info("[Soak {:5.0f} s] private {} MB, {} jumps, sectors {} loaded ({} loads / {} unloads), {} entities, {} bodies, "
-                                "env chunks {} ({} active, {} dormant, {} evicted), {} vegetation, audio {} emitters ({} real), {} weather {:.1f} h day {}",
+                                "env chunks {} ({} active, {} dormant, {} evicted), {} vegetation ({} trunk bodies), audio {} emitters ({} real), {} weather {:.1f} h day {}",
                                 elapsed, privateMB, jumps, ss.loaded, ss.totalLoaded, ss.totalUnloaded, engine.GetRegistry().AliveCount(),
-                                engine.GetPhysics().GetStats().numBodies, es.chunks, es.activeChunks, es.dormantChunks, es.evictions, es.vegetationInstances,
+                                engine.GetPhysics().GetStats().numBodies, es.chunks, es.activeChunks, es.dormantChunks, es.evictions, es.vegetationInstances, engine.VegetationBodies(),
                                 as.emitters, as.realVoices, mage::WeatherName(engine.GetEnvironment().State().targetWeather),
                                 engine.GetEnvironment().State().timeOfDay, engine.GetEnvironment().State().dayOfYear);
             }

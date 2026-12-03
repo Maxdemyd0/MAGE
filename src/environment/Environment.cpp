@@ -329,9 +329,17 @@ struct EnvironmentSystem::Impl {
         GenerateVegetation(c);
     }
 
+    // A trunk added and removed again before the engine took the changes cancels out; otherwise the
+    // engine (which applies removals before additions) would keep an orphaned body.
+    void QueueRemoval(uint64_t key) {
+        auto it = std::find_if(treesAdded.begin(), treesAdded.end(), [key](const TreeBody& t) { return t.key == key; });
+        if (it != treesAdded.end()) treesAdded.erase(it);
+        else treesRemoved.push_back(key);
+    }
+
     void GenerateVegetation(Chunk& c) {
         // Remove the previous trunks.
-        if (c.treesLive) for (const TreeBody& t : c.trees) treesRemoved.push_back(t.key);
+        if (c.treesLive) for (const TreeBody& t : c.trees) QueueRemoval(t.key);
         c.vegetation.clear();
         c.trees.clear();
         c.treesLive = false;
@@ -393,7 +401,7 @@ struct EnvironmentSystem::Impl {
         if (c.treesLive == live) return;
         for (const TreeBody& t : c.trees) {
             if (live) treesAdded.push_back(t);
-            else treesRemoved.push_back(t.key);
+            else QueueRemoval(t.key);
         }
         c.treesLive = live;
     }

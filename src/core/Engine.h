@@ -176,6 +176,7 @@ public:
     bool EnvironmentEnabled() const { return m_config.enableEnvironment; }
     // Surface material of a collision body's owner (entity SurfaceComponent; kNoSurface = default).
     uint8_t SurfaceOf(uint64_t bodyUserData) const;
+    size_t VegetationBodies() const { return m_treeBodies.size(); } // tree trunks in the physics world
     void AddParticleBurst(const ParticleBurst& burst);
     // Loads an environment configuration file (time, weather, materials, water, vegetation, ...).
     bool LoadEnvironment(const std::filesystem::path& file);

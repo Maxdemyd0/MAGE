@@ -60,7 +60,7 @@ void Testbed::Build(Engine& engine) {
         safety.albedo = glm::vec3(0.2f, 0.19f, 0.17f);
         safety.castShadows = false;
         safety.physics = SpawnPhysics::Static;
-        safety.surface = "dirt";
+        safety.surface = "gravel"; // no automatic grass on the hidden safety plane
         engine.SpawnPrimitive(safety);
     } else {
         BuildGround(engine);
