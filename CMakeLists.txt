@@ -62,6 +62,7 @@ set(MAGE_ENGINE_SOURCES
     src/environment/Environment.h   src/environment/Environment.cpp src/environment/EnvironmentConfig.cpp
     src/environment/WaterPhysics.h  src/environment/WaterPhysics.cpp
     src/environment/EnvironmentAudio.h src/environment/EnvironmentAudio.cpp
+    src/environment/AcousticTracing.h src/environment/AcousticTracing.cpp
     src/renderer/EnvironmentRender.h src/renderer/EnvironmentShaders.h src/renderer/RendererEnvironment.cpp
     src/renderer/Shader.h           src/renderer/Shader.cpp
     src/renderer/Renderer.h         src/renderer/Renderer.cpp
@@ -74,6 +75,7 @@ set(MAGE_ENGINE_SOURCES
     src/scripting/ScriptHost.h      src/scripting/ScriptHost.cpp
     src/scene/Testbed.h             src/scene/Testbed.cpp
     src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
+    src/scene/SoakTest.h            src/scene/SoakTest.cpp
     src/tools/EnvironmentPanel.h    src/tools/EnvironmentPanel.cpp
 )
 
@@ -196,6 +198,8 @@ if(BUILD_TESTING)
     add_test(NAME navigation COMMAND MAGE_NavTests)
     mage_add_executable(MAGE_AudioTests tests/AudioTests.cpp)
     add_test(NAME audio COMMAND MAGE_AudioTests)
+    mage_add_executable(MAGE_AudioSignalTests tests/AudioSignalTests.cpp)
+    add_test(NAME audio_signal COMMAND MAGE_AudioSignalTests)
     mage_add_executable(MAGE_EnvironmentTests tests/EnvironmentTests.cpp)
     add_test(NAME environment COMMAND MAGE_EnvironmentTests)
 endif()

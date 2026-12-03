@@ -43,6 +43,7 @@ class EnvironmentAudio;
 class WaterPhysics;
 struct EnvRenderSettings;
 struct FootstepEvent;
+struct AcousticContext;
 struct ParticleBurst;
 struct SectorData;
 struct SectorCoord;
@@ -241,6 +242,7 @@ private:
     void OnSectorLoaded(const SectorData& data);
     void OnSectorUnloaded(const SectorCoord& coord);
     void InitEnvironment();
+    AcousticContext AcousticCtx() const;
     void UpdateEnvironment(float dt);
     void EnvironmentFixedStep(float dt);
     void UpdateAudioSources(float dt);

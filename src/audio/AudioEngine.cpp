@@ -267,6 +267,10 @@ struct MasterNode {
     std::atomic<float> lowpassHz{20000.0f};
     float cCoef = 1.0f;
     float s1[kMaxChannels]{}, s2[kMaxChannels]{};
+    // Peak limiter (-1 dBFS): instant attack, 80 ms release, so the output never clips.
+    float envelope = 0.0f;
+    std::atomic<float> minGain{1.0f};          // lowest gain since the last Stats() read
+    std::atomic<uint64_t> overs{0};            // output samples above full scale (should stay 0)
 };
 void MasterProcess(ma_node* node, const float** ppIn, ma_uint32*, float** ppOut, ma_uint32* pFrameCountOut) {
     MasterNode& n = *reinterpret_cast<MasterNode*>(node);
@@ -276,16 +280,33 @@ void MasterProcess(ma_node* node, const float** ppIn, ma_uint32*, float** ppOut,
     const float inv = frames ? 1.0f / static_cast<float>(frames) : 0.0f;
     const float* in = ppIn[0];
     float* out = ppOut[0];
+    const float threshold = 0.891f;
+    const float release = std::exp(-1.0f / (0.08f * n.sampleRate));
+    float minGain = 1.0f;
+    uint64_t overs = 0;
     for (uint32_t i = 0; i < frames; ++i) {
         const float a = n.cCoef + (target - n.cCoef) * (static_cast<float>(i) * inv);
+        float peak = 0.0f;
         for (uint32_t c = 0; c < C; ++c) {
             float x = in[i * C + c];
             n.s1[c] += a * (x - n.s1[c]);
             n.s2[c] += a * (n.s1[c] - n.s2[c]);
-            out[i * C + c] = a >= 0.999f ? x : n.s2[c];
+            const float y = a >= 0.999f ? x : n.s2[c];
+            out[i * C + c] = y;
+            peak = std::max(peak, std::fabs(y));
+        }
+        n.envelope = std::max(peak, n.envelope * release);
+        const float g = n.envelope > threshold ? threshold / n.envelope : 1.0f;
+        minGain = std::min(minGain, g);
+        for (uint32_t c = 0; c < C; ++c) {
+            out[i * C + c] *= g;
+            if (std::fabs(out[i * C + c]) > 1.0f) ++overs;
         }
     }
     n.cCoef = target;
+    float prev = n.minGain.load(std::memory_order_relaxed);
+    while (minGain < prev && !n.minGain.compare_exchange_weak(prev, minGain)) {}
+    if (overs) n.overs.fetch_add(overs, std::memory_order_relaxed);
 }
 ma_node_vtable kMasterVtable = {MasterProcess, nullptr, 1, 1, 0};
 
@@ -638,12 +659,15 @@ struct AudioEngine::Impl {
         n.alphaL.store(cues.alphaLeft, std::memory_order_relaxed);
         n.alphaR.store(cues.alphaRight, std::memory_order_relaxed);
         n.azimuth.store(cues.azimuth, std::memory_order_relaxed);
-        // Pinna reflection: delay shrinks as the source rises (Brown-Duda: A cos(az/2) sin(90-el) + B).
+        // Pinna reflection (Brown-Duda: A cos(az/2) sin(D (90 - el)) + B with D = 0.5, so the delay
+        // grows monotonically from above (2 samples) to below (6 samples) and the notch moves with height).
         const float az = glm::radians(cues.azimuth), el = glm::radians(cues.elevation);
-        const float pinna = (1.0f * std::cos(az * 0.5f) * std::sin(kPi * 0.5f - el) + 2.0f) * sampleRate / 44100.0f;
+        const float pinna = (4.0f * std::cos(az * 0.5f) * std::sin(0.5f * (kPi * 0.5f - el)) + 2.0f) * sampleRate / 44100.0f;
         n.pinnaDelay.store(std::max(pinna, 0.5f), std::memory_order_relaxed);
-        n.pinnaGain.store(0.22f, std::memory_order_relaxed);
-        n.rear.store(std::clamp(-local.z * -1.0f, 0.0f, 1.0f) * 0.55f, std::memory_order_relaxed); // local.z > 0 = behind
+        n.pinnaGain.store(0.3f, std::memory_order_relaxed);
+        // Treble loss behind the head (pinna) and below it (torso shadow).
+        const float behind = std::clamp(local.z, 0.0f, 1.0f), below = std::clamp(-local.y, 0.0f, 1.0f);
+        n.rear.store(std::max(behind * 0.55f, below * 0.4f), std::memory_order_relaxed);
         n.spread.store(dist < 0.5f ? std::max(spread, 1.0f - dist / 0.5f) : spread, std::memory_order_relaxed);
 
         float coneLp = 20000.0f;
@@ -1250,6 +1274,8 @@ AudioStats AudioEngine::Stats() const {
     st.mixPeakMs = static_cast<float>(m->mixPeakNs.load() / 1e6);
     st.periodMs = m->sampleRate > 0.0f ? 1000.0f * static_cast<float>(m->periodFrames.load()) / m->sampleRate : 0.0f;
     st.lateCallbacks = m->late.load();
+    st.limiterReductionDb = -20.0f * std::log10(std::max(m->master.minGain.exchange(1.0f), 1e-6f));
+    st.clippedSamples = m->master.overs.load();
     return st;
 }
 

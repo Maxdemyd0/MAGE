@@ -44,6 +44,7 @@
 #include "scene/Testbed.h"
 #include "scene/EnvironmentDemo.h"
 #include "tools/EnvironmentPanel.h"
+#include "scene/SoakTest.h"
 #include "audio/AudioEngine.h"
 #include "environment/EnvironmentAudio.h"
 #if defined(_WIN32)
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
     float timeScaleArg = -1.0f;
     std::string weather, quality;
     bool envDemo = false, autoplay = false, streamTest = false;
+    std::string soakCsv;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--quit-after" && i + 1 < argc) quitAfterSeconds = std::atof(argv[++i]);
@@ -111,6 +113,7 @@ int main(int argc, char** argv) {
         else if (arg == "--env-demo") envDemo = true;
         else if (arg == "--autoplay") autoplay = true;
         else if (arg == "--stream-test") streamTest = true;
+        else if (arg == "--soak-csv" && i + 1 < argc) soakCsv = argv[++i];
     }
 
     if (envDemo) {
@@ -134,6 +137,8 @@ int main(int argc, char** argv) {
     testbed.environmentDemo = envDemo;
     testbed.Build(engine);
     mage::EnvironmentDemo demo;
+    mage::SoakTest soak;
+    soak.csvPath = soakCsv;
     demo.autoplay = autoplay;
     if (autoplay && !screenshotPath.empty()) demo.screenshotPrefix = screenshotPath.substr(0, screenshotPath.rfind('.'));
     if (envDemo) demo.Start(engine, testbed);
@@ -203,40 +208,7 @@ int main(int argc, char** argv) {
         if (const auto* v = engine.GetRegistry().TryGet<mage::VehicleComponent>(testbed.Vehicle()))
             maxSpeedKmh = std::max(maxSpeedKmh, engine.GetPhysics().GetVehicleTelemetry(v->vehicle).speedKmh);
 
-        if (streamTest && engine.EnvironmentEnabled()) {
-            // Every 3 s jump 700 m (far beyond the unload radius) and back; every 2 s a new weather.
-            static double nextJump = 3.0, nextWeather = 2.0, nextLog = 10.0;
-            static int jumps = 0;
-            static uint32_t rng = 7u;
-            if (elapsed >= nextJump) {
-                nextJump += 3.0;
-                const glm::vec3 where = (++jumps % 2) ? glm::vec3(700.0f, 1.5f, 700.0f) : glm::vec3(0.0f, 1.5f, -20.0f);
-                engine.SetEntityTransform(engine.GetCameraTarget(), where, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
-            }
-            if (elapsed >= nextWeather) {
-                nextWeather += 2.0;
-                rng = rng * 1664525u + 1013904223u;
-                engine.GetEnvironment().SetWeather(static_cast<mage::WeatherType>((rng >> 16) % static_cast<uint32_t>(mage::WeatherType::Count)), 120.0f);
-                engine.GetEnvironment().SetTimeScale(600.0f);
-            }
-            if (elapsed >= nextLog) {
-                nextLog += 10.0;
-                size_t privateMB = 0;
-#if defined(_WIN32)
-                PROCESS_MEMORY_COUNTERS_EX pmc{};
-                if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) privateMB = pmc.PrivateUsage >> 20;
-#endif
-                const auto& ss = engine.GetStreamer().Stats();
-                const mage::EnvironmentStats es = engine.GetEnvironment().Stats();
-                const mage::AudioStats as = engine.GetAudio().Stats();
-                mage::Log::Info("[Soak {:5.0f} s] private {} MB, {} jumps, sectors {} loaded ({} loads / {} unloads), {} entities, {} bodies, "
-                                "env chunks {} ({} active, {} dormant, {} evicted), {} vegetation ({} trunk bodies), audio {} emitters ({} real), {} weather {:.1f} h day {}",
-                                elapsed, privateMB, jumps, ss.loaded, ss.totalLoaded, ss.totalUnloaded, engine.GetRegistry().AliveCount(),
-                                engine.GetPhysics().GetStats().numBodies, es.chunks, es.activeChunks, es.dormantChunks, es.evictions, es.vegetationInstances, engine.VegetationBodies(),
-                                as.emitters, as.realVoices, mage::WeatherName(engine.GetEnvironment().State().targetWeather),
-                                engine.GetEnvironment().State().timeOfDay, engine.GetEnvironment().State().dayOfYear);
-            }
-        }
+        if (streamTest) soak.Update(engine, elapsed);
         if (envDemo) {
             demo.Update(engine, testbed, dt);
             if (demo.Finished() && quitAfterSeconds <= 0.0) quitAfterSeconds = elapsed; // autoplay done: summary and quit

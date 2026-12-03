@@ -6,6 +6,7 @@
 #include "audio/AudioEngine.h"
 #include "audio/SoundBank.h"
 #include "core/Log.h"
+#include "environment/AcousticTracing.h"
 #include "environment/EnvironmentAudio.h"
 #include "environment/WaterPhysics.h"
 #include "physics/PhysicsWorld.h"
@@ -65,76 +66,24 @@ void Engine::InitEnvironment() {
         const int n = RegisterBuiltinSounds(*m_audio);
         m_audio->maxRealVoices = static_cast<uint32_t>(m_environment->Quality().audioVoices);
         Log::Info("Audio: {} built-in sounds, {} voices", n, m_audio->maxRealVoices);
-        // Occlusion: count what lies between listener and source; each wall passes its material's
-        // transmission and dulls the sound. Paths around the obstacle (over, left, right) let some through.
-        m_audio->SetOcclusionQuery([this](const glm::vec3& listener, const glm::vec3& source) {
-            auto through = [&](const glm::vec3& a, const glm::vec3& b, float& gain, float& lp) {
-                glm::vec3 d = b - a;
-                float remaining = glm::length(d);
-                if (remaining < 0.3f) return true;
-                d /= remaining;
-                glm::vec3 from = a;
-                bool clear = true;
-                for (int hop = 0; hop < 4 && remaining > 0.6f; ++hop) {
-                    RaycastHit hit;
-                    if (!m_physics->Raycast(from, d, remaining - 0.5f, hit)) break;
-                    const Entity e = static_cast<Entity>(hit.userData);
-                    const bool moving = !(hit.userData & kVegetationBodyTag) && (m_registry.Has<CharacterComponent>(e) || m_registry.Has<VehicleComponent>(e));
-                    if (!moving) {
-                        const SurfaceMaterial& m = m_environment->Material(SurfaceOf(hit.userData));
-                        gain *= (hit.userData & kVegetationBodyTag) ? 0.85f : m.soundTransmission;
-                        lp = std::min(lp, 20000.0f * (0.05f + 0.25f * (1.0f - m.soundAbsorptionHigh)) + 300.0f);
-                        clear = false;
-                    }
-                    const float step = hit.distance + 0.35f; // through the wall
-                    from += d * step;
-                    remaining -= step;
-                }
-                return clear;
-            };
-            float gain = 1.0f, lp = 20000.0f;
-            if (through(listener, source, gain, lp)) return OcclusionResult{};
-            // Diffraction: try going over or around.
-            const glm::vec3 dir = glm::normalize(source - listener);
-            const glm::vec3 side = glm::normalize(glm::cross(dir, glm::vec3(0, 1, 0)) + glm::vec3(1e-4f));
-            const glm::vec3 corners[3] = {source + glm::vec3(0, 3.0f, 0), source + side * 3.0f, source - side * 3.0f};
-            int open = 0;
-            for (const glm::vec3& c : corners) {
-                float g = 1.0f, l = 20000.0f;
-                if (through(listener, c, g, l) && through(c, source, g, l)) ++open;
-            }
-            if (open) { gain = std::max(gain, 0.18f * static_cast<float>(open)); lp = std::max(lp, 1500.0f + 800.0f * static_cast<float>(open)); }
-            return OcclusionResult{gain, lp};
-        });
+        // Occlusion through the collision world (environment/AcousticTracing).
+        m_audio->SetOcclusionQuery([this](const glm::vec3& listener, const glm::vec3& source) { return TraceOcclusion(AcousticCtx(), listener, source); });
     }
     m_envAudio->Init(*m_audio, *m_environment);
     // "auto" acoustic zones: reverb measured from the materials around the zone's centre.
-    m_envAudio->SetZoneMeasure([this](const glm::vec3& center, const glm::vec3& half) {
-        const glm::vec3 dirs[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        float absLow = 0.0f, absHigh = 0.0f, hits = 0.0f, extent = 0.0f;
-        for (const glm::vec3& d : dirs) {
-            RaycastHit hit;
-            const float reach = glm::dot(glm::abs(d), half) * 1.3f + 1.0f;
-            if (m_physics->Raycast(center, d, reach, hit)) {
-                const SurfaceMaterial& m = m_environment->Material(SurfaceOf(hit.userData));
-                absLow += m.soundAbsorptionLow;
-                absHigh += m.soundAbsorptionHigh;
-                hits += 1.0f;
-                extent += hit.distance;
-            } else {
-                absLow += 1.0f; // open side: the sound leaves
-                absHigh += 1.0f;
-                extent += reach;
-            }
-        }
-        absLow /= 6.0f;
-        absHigh /= 6.0f;
-        ReverbParams p = ReverbPreset("room");
-        p.roomSize = std::clamp(extent / 6.0f / 12.0f, 0.2f, 0.95f);
-        p.damping = std::clamp(absHigh * 1.6f, 0.05f, 0.95f);
-        p.wet = std::clamp(0.08f + 0.35f * (1.0f - absLow) * (hits / 6.0f), 0.05f, 0.45f);
-        return p;
-    });
+    m_envAudio->SetZoneMeasure([this](const glm::vec3& center, const glm::vec3& half) { return MeasureZone(AcousticCtx(), center, half); });
+}
+
+AcousticContext Engine::AcousticCtx() const {
+    AcousticContext ctx;
+    ctx.physics = m_physics.get();
+    ctx.environment = m_environment.get();
+    ctx.surfaceOf = [this](uint64_t u) { return SurfaceOf(u); };
+    ctx.transparent = [this](uint64_t u) {
+        const Entity e = static_cast<Entity>(u);
+        return m_registry.Has<CharacterComponent>(e) || m_registry.Has<VehicleComponent>(e);
+    };
+    return ctx;
 }
 
 bool Engine::LoadEnvironment(const std::filesystem::path& file) {

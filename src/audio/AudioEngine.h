@@ -127,6 +127,8 @@ struct AudioStats {
     float mixPeakMs = 0.0f;
     float periodMs = 0.0f;          // callback period (budget)
     uint64_t callbacks = 0, lateCallbacks = 0; // mix took longer than the period (dropout risk)
+    float limiterReductionDb = 0.0f;  // deepest master limiter gain reduction since the last Stats() call
+    uint64_t clippedSamples = 0;      // output samples above full scale (the limiter keeps this at 0)
 };
 
 // ---- Pure math (shared with tests) -------------------------------------------------------------
