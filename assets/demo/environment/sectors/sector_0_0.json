@@ -1,0 +1,1652 @@
+{
+ "sector": [
+  0,
+  0
+ ],
+ "entities": [
+  {
+   "name": "Street",
+   "mesh": "cube",
+   "position": [
+    0.0,
+    -1.5,
+    0.0
+   ],
+   "scale": [
+    12,
+    3.0,
+    96
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.16,
+    0.16,
+    0.17
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "asphalt"
+  },
+  {
+   "name": "SidewalkW",
+   "mesh": "cube",
+   "position": [
+    -8.0,
+    -1.35,
+    0.0
+   ],
+   "scale": [
+    4,
+    3.0,
+    96
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "SidewalkE",
+   "mesh": "cube",
+   "position": [
+    8.0,
+    -1.35,
+    0.0
+   ],
+   "scale": [
+    4,
+    3.0,
+    96
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "PlazaE",
+   "mesh": "cube",
+   "position": [
+    29.0,
+    -1.35,
+    0.0
+   ],
+   "scale": [
+    38,
+    3.0,
+    96
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "ParkS",
+   "mesh": "cube",
+   "position": [
+    -29.0,
+    -1.4,
+    -22.0
+   ],
+   "scale": [
+    38,
+    3.0,
+    52
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.22,
+    0.34,
+    0.14
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "grass"
+  },
+  {
+   "name": "ParkN",
+   "mesh": "cube",
+   "position": [
+    -29.0,
+    -1.4,
+    34.0
+   ],
+   "scale": [
+    38,
+    3.0,
+    28
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.22,
+    0.34,
+    0.14
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "grass"
+  },
+  {
+   "name": "ParkW",
+   "mesh": "cube",
+   "position": [
+    -41.0,
+    -1.4,
+    12.0
+   ],
+   "scale": [
+    14,
+    3.0,
+    16
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.22,
+    0.34,
+    0.14
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "grass"
+  },
+  {
+   "name": "ParkE",
+   "mesh": "cube",
+   "position": [
+    -14.0,
+    -1.4,
+    12.0
+   ],
+   "scale": [
+    8,
+    3.0,
+    16
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.22,
+    0.34,
+    0.14
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "grass"
+  },
+  {
+   "name": "PondBed",
+   "mesh": "cube",
+   "position": [
+    -26,
+    -2.45,
+    12
+   ],
+   "scale": [
+    16,
+    0.5,
+    16
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.25,
+    0.22,
+    0.16
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "dirt"
+  },
+  {
+   "name": "ShopFloor",
+   "mesh": "cube",
+   "position": [
+    20.0,
+    0.165,
+    0
+   ],
+   "scale": [
+    12.0,
+    0.03,
+    12.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.45,
+    0.32,
+    0.2
+   ],
+   "roughness": 0.6,
+   "physics": "static",
+   "surface": "wood"
+  },
+  {
+   "name": "ShopWallN",
+   "mesh": "cube",
+   "position": [
+    20.0,
+    2.0,
+    5.85
+   ],
+   "scale": [
+    12.0,
+    4.0,
+    0.3
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.3,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "ShopWallS",
+   "mesh": "cube",
+   "position": [
+    20.0,
+    2.0,
+    -5.85
+   ],
+   "scale": [
+    12.0,
+    4.0,
+    0.3
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.3,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "ShopWallE",
+   "mesh": "cube",
+   "position": [
+    25.85,
+    2.0,
+    0
+   ],
+   "scale": [
+    0.3,
+    4.0,
+    12.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.3,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "ShopWallW1",
+   "mesh": "cube",
+   "position": [
+    14.15,
+    2.0,
+    -3.5
+   ],
+   "scale": [
+    0.3,
+    4.0,
+    5.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.3,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "ShopWallW2",
+   "mesh": "cube",
+   "position": [
+    14.15,
+    2.0,
+    3.5
+   ],
+   "scale": [
+    0.3,
+    4.0,
+    5.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.3,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "ShopLintel",
+   "mesh": "cube",
+   "position": [
+    14.15,
+    3.3,
+    0
+   ],
+   "scale": [
+    0.3,
+    1.4,
+    2.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.3,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "ShopRoof",
+   "mesh": "cube",
+   "position": [
+    20.0,
+    4.15,
+    0
+   ],
+   "scale": [
+    12.6,
+    0.3,
+    12.6
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.3,
+    0.3,
+    0.32
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "ShopCounter",
+   "mesh": "cube",
+   "position": [
+    23.5,
+    0.6,
+    0
+   ],
+   "scale": [
+    1.0,
+    0.9,
+    5.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.35,
+    0.22,
+    0.12
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "wood"
+  },
+  {
+   "name": "ShopLamp",
+   "mesh": "sphere",
+   "position": [
+    20.0,
+    3.6,
+    0
+   ],
+   "scale": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    6.0,
+    5.4,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "Radio",
+   "mesh": "cube",
+   "position": [
+    23.5,
+    1.2,
+    1.5
+   ],
+   "scale": [
+    0.5,
+    0.3,
+    0.25
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.1,
+    0.1,
+    0.1
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "metal",
+   "sound": "mage://radio_loop",
+   "soundVolume": 0.9,
+   "soundRange": 35.0
+  },
+  {
+   "name": "TowerS",
+   "mesh": "cube",
+   "position": [
+    38.0,
+    13.0,
+    -30.0
+   ],
+   "scale": [
+    16,
+    26,
+    28
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.62,
+    0.6,
+    0.56
+   ],
+   "roughness": 0.85,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "TowerN",
+   "mesh": "cube",
+   "position": [
+    38.0,
+    9.0,
+    30.0
+   ],
+   "scale": [
+    16,
+    18,
+    28
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.42,
+    0.47,
+    0.55
+   ],
+   "roughness": 0.85,
+   "physics": "static",
+   "surface": "glass"
+  },
+  {
+   "name": "Kiosk",
+   "mesh": "cube",
+   "position": [
+    17.0,
+    1.6,
+    29.0
+   ],
+   "scale": [
+    6,
+    3.2,
+    6
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.7,
+    0.66,
+    0.58
+   ],
+   "roughness": 0.85,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "LampE0Post",
+   "mesh": "cube",
+   "position": [
+    7.0,
+    2.0,
+    -40
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampE0Light",
+   "mesh": "sphere",
+   "position": [
+    7.0,
+    4.15,
+    -40
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampW0Post",
+   "mesh": "cube",
+   "position": [
+    -7.0,
+    2.0,
+    -32
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampW0Light",
+   "mesh": "sphere",
+   "position": [
+    -7.0,
+    4.15,
+    -32
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampE1Post",
+   "mesh": "cube",
+   "position": [
+    7.0,
+    2.0,
+    -24
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampE1Light",
+   "mesh": "sphere",
+   "position": [
+    7.0,
+    4.15,
+    -24
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampW1Post",
+   "mesh": "cube",
+   "position": [
+    -7.0,
+    2.0,
+    -16
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampW1Light",
+   "mesh": "sphere",
+   "position": [
+    -7.0,
+    4.15,
+    -16
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampE2Post",
+   "mesh": "cube",
+   "position": [
+    7.0,
+    2.0,
+    -8
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampE2Light",
+   "mesh": "sphere",
+   "position": [
+    7.0,
+    4.15,
+    -8
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampW2Post",
+   "mesh": "cube",
+   "position": [
+    -7.0,
+    2.0,
+    0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampW2Light",
+   "mesh": "sphere",
+   "position": [
+    -7.0,
+    4.15,
+    0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampE3Post",
+   "mesh": "cube",
+   "position": [
+    7.0,
+    2.0,
+    8
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampE3Light",
+   "mesh": "sphere",
+   "position": [
+    7.0,
+    4.15,
+    8
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampW3Post",
+   "mesh": "cube",
+   "position": [
+    -7.0,
+    2.0,
+    16
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampW3Light",
+   "mesh": "sphere",
+   "position": [
+    -7.0,
+    4.15,
+    16
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampE4Post",
+   "mesh": "cube",
+   "position": [
+    7.0,
+    2.0,
+    24
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampE4Light",
+   "mesh": "sphere",
+   "position": [
+    7.0,
+    4.15,
+    24
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampW4Post",
+   "mesh": "cube",
+   "position": [
+    -7.0,
+    2.0,
+    32
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampW4Light",
+   "mesh": "sphere",
+   "position": [
+    -7.0,
+    4.15,
+    32
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampE5Post",
+   "mesh": "cube",
+   "position": [
+    7.0,
+    2.0,
+    40
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampE5Light",
+   "mesh": "sphere",
+   "position": [
+    7.0,
+    4.15,
+    40
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampW5Post",
+   "mesh": "cube",
+   "position": [
+    -7.0,
+    2.0,
+    48
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampW5Light",
+   "mesh": "sphere",
+   "position": [
+    -7.0,
+    4.15,
+    48
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "Crate0",
+   "mesh": "cube",
+   "position": [
+    12.0,
+    0.7,
+    10.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.4,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "dynamic",
+   "surface": "wood",
+   "mass": 40.0
+  },
+  {
+   "name": "Crate1",
+   "mesh": "cube",
+   "position": [
+    13.1,
+    0.7,
+    10.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.4,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "dynamic",
+   "surface": "wood",
+   "mass": 40.0
+  },
+  {
+   "name": "Crate2",
+   "mesh": "cube",
+   "position": [
+    14.2,
+    0.7,
+    10.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.4,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "dynamic",
+   "surface": "wood",
+   "mass": 40.0
+  },
+  {
+   "name": "Crate3",
+   "mesh": "cube",
+   "position": [
+    12.0,
+    1.75,
+    10.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.4,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "dynamic",
+   "surface": "wood",
+   "mass": 40.0
+  },
+  {
+   "name": "Crate4",
+   "mesh": "cube",
+   "position": [
+    13.1,
+    1.75,
+    10.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.4,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "dynamic",
+   "surface": "wood",
+   "mass": 40.0
+  },
+  {
+   "name": "Crate5",
+   "mesh": "cube",
+   "position": [
+    14.2,
+    1.75,
+    10.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.4,
+    0.22
+   ],
+   "roughness": 0.8,
+   "physics": "dynamic",
+   "surface": "wood",
+   "mass": 40.0
+  },
+  {
+   "name": "Bench",
+   "mesh": "cube",
+   "position": [
+    -12.0,
+    0.55,
+    -10.0
+   ],
+   "scale": [
+    0.6,
+    0.9,
+    2.4
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.35,
+    0.25,
+    0.15
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "wood"
+  }
+ ],
+ "environment": {
+  "water": [
+   {
+    "name": "Pond",
+    "type": "lake",
+    "min": [
+     -34,
+     4
+    ],
+    "max": [
+     -18,
+     20
+    ],
+    "surfaceHeight": -0.35,
+    "bottomHeight": -2.2,
+    "waveScale": 0.6,
+    "catchment": 5.0,
+    "maxRise": 0.3
+   }
+  ],
+  "vegetationAreas": [
+   {
+    "layer": "tree",
+    "min": [
+     -47,
+     -46
+    ],
+    "max": [
+     -12,
+     2
+    ],
+    "densityScale": 2.2
+   },
+   {
+    "layer": "tree",
+    "min": [
+     -47,
+     22
+    ],
+    "max": [
+     -12,
+     46
+    ],
+    "densityScale": 1.8
+   },
+   {
+    "layer": "bush",
+    "min": [
+     -47,
+     -46
+    ],
+    "max": [
+     -11,
+     46
+    ],
+    "densityScale": 1.5
+   }
+  ],
+  "acousticZones": [
+   {
+    "name": "Shop",
+    "min": [
+     14.3,
+     0,
+     -5.7
+    ],
+    "max": [
+     25.7,
+     4.0,
+     5.7
+    ],
+    "preset": "auto",
+    "fade": 0.8,
+    "priority": 2,
+    "indoor": true
+   },
+   {
+    "name": "Avenue",
+    "min": [
+     -10,
+     0,
+     -48
+    ],
+    "max": [
+     10,
+     30,
+     48
+    ],
+    "preset": "street",
+    "fade": 6.0,
+    "priority": 0,
+    "indoor": false
+   }
+  ],
+  "fogVolumes": [
+   {
+    "name": "PondMist",
+    "min": [
+     -36,
+     -0.5,
+     2
+    ],
+    "max": [
+     -16,
+     1.6,
+     22
+    ],
+    "density": 0.02,
+    "edgeFade": 2.5,
+    "color": [
+     0.85,
+     0.88,
+     0.92
+    ]
+   }
+  ],
+  "particles": [
+   {
+    "name": "PondMist",
+    "kind": "mist",
+    "position": [
+     -26,
+     0.2,
+     12
+    ],
+    "area": [
+     7,
+     0.3,
+     7
+    ],
+    "rate": 6,
+    "lifetime": 7,
+    "velocity": [
+     0,
+     0.08,
+     0
+    ],
+    "jitter": 0.15,
+    "size": 1.6,
+    "sizeGrowth": 0.3,
+    "color": [
+     0.9,
+     0.92,
+     0.95,
+     0.12
+    ],
+    "gravity": 0,
+    "wind": 0.6,
+    "drag": 0.8,
+    "weatherScaled": true
+   }
+  ],
+  "sounds": [
+   {
+    "name": "Birds",
+    "file": "mage://birds_loop",
+    "position": [
+     -30,
+     6,
+     -20
+    ],
+    "area": [
+     16,
+     4,
+     22
+    ],
+    "volume": 0.5,
+    "maxDistance": 45,
+    "outdoor": true,
+    "timeOfDay": "day"
+   },
+   {
+    "name": "Crickets",
+    "file": "mage://crickets_loop",
+    "position": [
+     -30,
+     0.5,
+     -20
+    ],
+    "area": [
+     16,
+     1,
+     22
+    ],
+    "volume": 0.4,
+    "maxDistance": 40,
+    "outdoor": true,
+    "timeOfDay": "night"
+   }
+  ]
+ }
+}

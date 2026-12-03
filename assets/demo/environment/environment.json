@@ -1,0 +1,56 @@
+{
+ "climate": {
+  "latitude": 40.0,
+  "dayOfYear": 172,
+  "meanTemperature": 17.0,
+  "diurnalRange": 9.0,
+  "altitude": 50.0
+ },
+ "clock": {
+  "timeOfDay": 12.0,
+  "timeScale": 30.0,
+  "paused": false
+ },
+ "weather": "clear",
+ "autoWeather": false,
+ "transitionMinutes": 10.0,
+ "haze": 1.0,
+ "quality": "high",
+ "autoGrass": true,
+ "vegetationLayers": [
+  {
+   "name": "grass",
+   "kind": "grass",
+   "density": 3.0,
+   "color": [
+    0.27,
+    0.42,
+    0.14
+   ],
+   "maxDistance": 70,
+   "automatic": true,
+   "seed": 1
+  },
+  {
+   "name": "tree",
+   "kind": "tree",
+   "density": 1.2,
+   "color": [
+    0.17,
+    0.33,
+    0.11
+   ],
+   "minScale": 0.8,
+   "maxScale": 1.35,
+   "maxDistance": 600,
+   "collision": true,
+   "seed": 3
+  }
+ ],
+ "materials": [
+  {
+   "name": "glass",
+   "frictionWet": 0.6
+  }
+ ]
+}

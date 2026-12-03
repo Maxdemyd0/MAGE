@@ -218,10 +218,12 @@ void main() {
     float gust = sin(uTime * 0.6 + dot(iPosScale.xz, wdir) * 0.05) * 0.5 + 0.5;
     float h = max(aPosition.y, 0.0);
     float bend = 0.0;
-    if (uKind == 0) bend = h * h * (0.08 + 0.05 * wind) * (0.3 + 0.7 * wave) * (0.5 + gust);
-    else if (uKind == 1) bend = h * 0.012 * wind * (0.4 + 0.6 * wave);
-    else bend = h * h * 0.0004 * wind * wind * (0.5 + 0.5 * wave) * scale;
-    p.xz += wdir * bend * min(wind, 25.0) * 0.12;
+    // Tip displacement in metres (a 0.5 m blade ~0.3 m, a bush ~0.3 m, a 6 m tree ~0.6 m in a 16 m/s wind).
+    wind = min(wind, 30.0);
+    if (uKind == 0) bend = h * h * (0.15 + 0.06 * wind) * (0.4 + 0.6 * wave) * (0.6 + 0.4 * gust);
+    else if (uKind == 1) bend = h * 0.018 * wind * (0.5 + 0.5 * wave);
+    else bend = h * h * 0.0012 * wind * (0.6 + 0.4 * wave);
+    p.xz += wdir * bend;
     if (uKind == 3) p += n * sin(uTime * 4.0 + aPosition.x * 9.0 + iParams.w * 30.0) * 0.015 * min(wind, 15.0) * 0.1; // leaf flutter
     vec4 world = vec4(iPosScale.xyz + p, 1.0);
     vWorldPos = world.xyz;

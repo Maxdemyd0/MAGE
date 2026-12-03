@@ -61,6 +61,13 @@ namespace Mage
         /// <summary>Attaches a script to an entity, for example one that was just spawned.</summary>
         public static bool AttachScript<T>(uint entity) where T : Entity => InternalCalls.AttachScript(entity, typeof(T).FullName!);
 
+        /// <summary>Environment surface material ("asphalt", "grass", ...): wetness, grip, footsteps, acoustics.</summary>
+        public bool SetSurface(string material) => InternalCalls.SetSurface(ID, material);
+        /// <summary>A sound that follows this entity (looping by default) and is destroyed with it.</summary>
+        public bool AttachSound(string file, float volume = 1f, float range = 40f, bool loop = true) => InternalCalls.AttachSound(ID, file, volume, range, loop);
+        /// <summary>Hear the world from this entity instead of from the camera.</summary>
+        public void MakeAudioListener() => InternalCalls.SetListener(ID);
+
         public override string ToString() => $"{GetType().Name}#{ID}";
     }
 

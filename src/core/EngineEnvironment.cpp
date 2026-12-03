@@ -36,6 +36,7 @@ void Engine::InitEnvironment() {
     EnvironmentConfig cfg;
     std::filesystem::path file = m_config.environmentFile;
     std::error_code ec;
+    if (!file.empty() && file.is_relative() && !std::filesystem::exists(file, ec)) file = m_assetDirectory / file;
     if (file.empty() && std::filesystem::exists(m_assetDirectory / "environment" / "default.json", ec)) file = m_assetDirectory / "environment" / "default.json";
     if (!file.empty()) {
         std::string error;

@@ -664,15 +664,16 @@ void EnvironmentSystem::Update(float realDt, const glm::vec3& focus) {
     st.sunIrradiance = s.SunIrradiance(st.sunElevation, w.cloudCover);
 
     // Lightning (Poisson process in game time, flash decays in real time).
-    if (w.lightningRate > 0.01f) {
-        if (s.nextStrike < st.gameSeconds - 3600.0 || s.nextStrike < 0.0)
-            s.nextStrike = st.gameSeconds + -std::log(std::max(s.Rand(), 1e-4f)) * 60.0 / w.lightningRate;
-        while (s.nextStrike <= st.gameSeconds) {
+    if (w.lightningRate > 0.001f && gameDt > 0.0) {
+        // Poisson process with a rate that may change every frame: strikes in this step ~ Poisson(rate x dt).
+        const double expected = static_cast<double>(w.lightningRate) * gameDt / 60.0;
+        int count = 0;
+        for (double l = std::exp(-std::min(expected, 30.0)), p = s.Rand(); p > l && count < 8; p *= s.Rand()) ++count;
+        for (int i = 0; i < count; ++i) {
             const float angle = s.Rand() * 2.0f * kPi, dist = 250.0f + 2800.0f * s.Rand() * s.Rand();
             TriggerLightning(focus + glm::vec3(std::cos(angle) * dist, 0.0f, std::sin(angle) * dist));
-            s.nextStrike += -std::log(std::max(s.Rand(), 1e-4f)) * 60.0 / w.lightningRate;
         }
-    } else s.nextStrike = -1.0;
+    }
     st.lightningFlash *= std::exp(-realDt * 7.0f);
 
     // Weather history (catch-up of dormant chunks).

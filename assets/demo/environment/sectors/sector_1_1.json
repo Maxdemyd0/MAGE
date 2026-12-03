@@ -1,0 +1,184 @@
+{
+ "sector": [
+  1,
+  1
+ ],
+ "entities": [
+  {
+   "name": "Plaza",
+   "mesh": "cube",
+   "position": [
+    0.0,
+    -1.35,
+    0.0
+   ],
+   "scale": [
+    96,
+    3.0,
+    96
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "GravelLot",
+   "mesh": "cube",
+   "position": [
+    -25.0,
+    -1.32,
+    -25.0
+   ],
+   "scale": [
+    30,
+    3.0,
+    30
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.45,
+    0.43,
+    0.4
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "gravel"
+  },
+  {
+   "name": "FountainBasin",
+   "mesh": "cube",
+   "position": [
+    10,
+    0.45,
+    10
+   ],
+   "scale": [
+    6,
+    0.6,
+    6
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.6,
+    0.6,
+    0.62
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "FountainColumn",
+   "mesh": "cube",
+   "position": [
+    10,
+    1.3,
+    10
+   ],
+   "scale": [
+    0.6,
+    2.0,
+    0.6
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.6,
+    0.6,
+    0.62
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete",
+   "sound": "mage://water_lap_loop",
+   "soundVolume": 0.7,
+   "soundRange": 25.0
+  },
+  {
+   "name": "Gallery",
+   "mesh": "cube",
+   "position": [
+    32.0,
+    6.0,
+    -32.0
+   ],
+   "scale": [
+    24,
+    12,
+    24
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.8,
+    0.78,
+    0.74
+   ],
+   "roughness": 0.85,
+   "physics": "static",
+   "surface": "brick"
+  }
+ ],
+ "environment": {
+  "particles": [
+   {
+    "name": "Fountain",
+    "kind": "splash",
+    "position": [
+     10,
+     2.4,
+     10
+    ],
+    "area": [
+     0.1,
+     0.1,
+     0.1
+    ],
+    "rate": 120,
+    "lifetime": 1.2,
+    "velocity": [
+     0,
+     4.5,
+     0
+    ],
+    "jitter": 1.0,
+    "size": 0.06,
+    "sizeGrowth": 0,
+    "color": [
+     0.8,
+     0.88,
+     0.95,
+     0.5
+    ],
+    "gravity": 1.0,
+    "wind": 0.3,
+    "drag": 0.2,
+    "collide": true
+   }
+  ]
+ }
+}

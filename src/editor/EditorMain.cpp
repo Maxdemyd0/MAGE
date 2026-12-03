@@ -17,6 +17,7 @@
 #include "scene/Testbed.h"
 #include "scripting/ScriptHost.h"
 #include "streaming/SectorStreamer.h"
+#include "tools/EnvironmentPanel.h"
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -78,6 +79,7 @@ public:
         if (m_showPhysics) DrawPhysicsPanel();
         if (m_showTuning) m_testbed.DrawTuningWindow(m_engine, &m_showTuning);
         if (m_showStreaming) DrawStreamingPanel();
+        if (m_showEnvironment) DrawEnvironmentPanel(m_engine, &m_showEnvironment, m_engine.GetCamera().target);
         if (m_showRenderer) DrawRendererPanel();
         if (m_showPathTracer) m_testbed.DrawPathTracerWindow(m_engine, &m_showPathTracer);
         if (m_showProfiler) DrawProfiler();
@@ -137,6 +139,7 @@ private:
             ImGui::MenuItem("Physics", nullptr, &m_showPhysics);
             ImGui::MenuItem("Vehicle Tuning", nullptr, &m_showTuning);
             ImGui::MenuItem("Streaming", nullptr, &m_showStreaming);
+            ImGui::MenuItem("Environment", nullptr, &m_showEnvironment);
             ImGui::MenuItem("Renderer", nullptr, &m_showRenderer);
             ImGui::MenuItem("Path Tracer", nullptr, &m_showPathTracer);
             ImGui::MenuItem("Profiler", nullptr, &m_showProfiler);
@@ -675,6 +678,7 @@ private:
     bool m_showHierarchy = true, m_showInspector = true, m_showPhysics = true, m_showTuning = true;
     bool m_showStreaming = true, m_showRenderer = true, m_showProfiler = true, m_showConsole = true, m_showDemo = false;
     bool m_showPathTracer = true, m_showAssets = true, m_assetsDirty = true;
+    bool m_showEnvironment = true;
     std::vector<AssetManager::Entry> m_assetList;
     std::string m_importStatus;
     char m_importPath[512] = {};

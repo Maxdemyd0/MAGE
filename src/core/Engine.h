@@ -64,7 +64,8 @@ struct EngineConfig {
     bool enableEnvironment = true;  // time of day, weather, surface field, water, vegetation, environment audio
     bool audioDevice = true;        // false: mix silently in real time (null device)
     std::filesystem::path environmentFile;  // empty = <assets>/environment/default.json when it exists
-    std::filesystem::path sectorDirectory;  // empty = <assets>/sectors
+    std::filesystem::path sectorDirectory;  // empty = <assets>/sectors (relative paths: under the asset directory)
+    bool proceduralSectors = true;  // generate city blocks where no sector file exists
     std::filesystem::path assetDirectory;   // empty = auto (<exe>/assets, then source tree)
     std::filesystem::path scriptDirectory;  // empty = <exe>/Scripts
 };

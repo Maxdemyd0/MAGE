@@ -30,6 +30,7 @@
 //    --weather <name>     clear partly_cloudy overcast rain heavy_rain thunderstorm snow fog
 //    --quality <q>        environment quality: low medium high ultra
 //    --no-environment     disable weather, time of day, water, vegetation and environment audio
+//    --env-demo           the environment demonstration world (assets/demo/environment); --autoplay runs its timeline
 // =============================================================================
 #include "core/Engine.h"
 #include "environment/Environment.h"
@@ -39,6 +40,8 @@
 #include "raytracing/PathTracer.h"
 #include "renderer/Renderer.h"
 #include "scene/Testbed.h"
+#include "scene/EnvironmentDemo.h"
+#include "tools/EnvironmentPanel.h"
 #include "streaming/SectorStreamer.h"
 
 #include <vector>
@@ -66,6 +69,7 @@ int main(int argc, char** argv) {
     double timeOfDay = -1.0;
     float timeScaleArg = -1.0f;
     std::string weather, quality;
+    bool envDemo = false, autoplay = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--quit-after" && i + 1 < argc) quitAfterSeconds = std::atof(argv[++i]);
@@ -94,8 +98,17 @@ int main(int argc, char** argv) {
         else if (arg == "--weather" && i + 1 < argc) weather = argv[++i];
         else if (arg == "--quality" && i + 1 < argc) quality = argv[++i];
         else if (arg == "--no-environment") config.enableEnvironment = false;
+        else if (arg == "--env-demo") envDemo = true;
+        else if (arg == "--autoplay") autoplay = true;
     }
 
+    if (envDemo) {
+        config.title = "MAGE - Environment demonstration";
+        config.sectorDirectory = "demo/environment/sectors";
+        config.environmentFile = "demo/environment/environment.json";
+        config.proceduralSectors = false;
+        onFoot = true;
+    }
     mage::Engine engine;
     if (!engine.Init(config)) {
         mage::Log::Error("Engine failed to initialize");
@@ -115,7 +128,12 @@ int main(int argc, char** argv) {
     testbed.startOnFoot = onFoot;
     testbed.pedestrians = pedestrians;
     engine.drawNavMesh = showNav;
+    testbed.environmentDemo = envDemo;
     testbed.Build(engine);
+    mage::EnvironmentDemo demo;
+    demo.autoplay = autoplay;
+    if (autoplay && !screenshotPath.empty()) demo.screenshotPrefix = screenshotPath.substr(0, screenshotPath.rfind('.'));
+    if (envDemo) demo.Start(engine, testbed);
     if (!loadModel.empty()) {
         mage::SpawnDesc d;
         d.name = "ImportedModel";
@@ -140,6 +158,7 @@ int main(int argc, char** argv) {
     }
 
     bool showTuning = true;
+    bool showEnvironment = false;   // F11
     bool showPathTracer = true;
     double elapsed = 0.0;
     bool quitting = false;
@@ -173,6 +192,10 @@ int main(int argc, char** argv) {
         if (const auto* v = engine.GetRegistry().TryGet<mage::VehicleComponent>(testbed.Vehicle()))
             maxSpeedKmh = std::max(maxSpeedKmh, engine.GetPhysics().GetVehicleTelemetry(v->vehicle).speedKmh);
 
+        if (envDemo) {
+            demo.Update(engine, testbed, dt);
+            if (demo.Finished() && quitAfterSeconds <= 0.0) quitAfterSeconds = elapsed; // autoplay done: summary and quit
+        }
         if (quitAfterSeconds > 0.0 && elapsed >= quitAfterSeconds && !quitting) {
             quitting = true;
             if (!screenshotPath.empty()) engine.RequestScreenshot(screenshotPath);
@@ -211,10 +234,13 @@ int main(int argc, char** argv) {
 
         if (!config.background && input.IsKeyPressedRaw(GLFW_KEY_ESCAPE)) engine.RequestQuit();
         if (input.IsKeyPressed(GLFW_KEY_TAB)) showTuning = !showTuning;
+        if (input.IsKeyPressedRaw(GLFW_KEY_F11)) showEnvironment = !showEnvironment;
         testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
     };
     engine.OnImGui = [&] {
         testbed.DrawHud(engine);
+        if (envDemo) demo.DrawHud(engine);
+        if (showEnvironment) mage::DrawEnvironmentPanel(engine, &showEnvironment, engine.GetCamera().target);
         if (showTuning) testbed.DrawTuningWindow(engine, &showTuning);
         if (showTuning && showPathTracer) testbed.DrawPathTracerWindow(engine, &showPathTracer);
     };

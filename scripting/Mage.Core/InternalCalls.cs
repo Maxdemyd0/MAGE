@@ -41,6 +41,40 @@ namespace Mage.Interop
         public int Flags;
     }
 
+    /// <summary>Mirrors <c>mage::interop::NEnvState</c> (72 bytes).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeEnvState
+    {
+        public float TimeOfDay;
+        public int DayOfYear;
+        public Vector3 SunDirection;
+        public int Weather, TargetWeather;
+        public float Rain, Snow;
+        public Vector3 Wind;
+        public float Temperature, Humidity, Visibility;
+        public float Wetness;
+        public float Lightning;
+        public float TimeScale;
+    }
+
+    /// <summary>Mirrors <c>mage::interop::NSurfaceSample</c> (32 bytes).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeSurfaceSample
+    {
+        public int Valid, Exposed;
+        public float Wetness, Puddle, Snow, Temperature, Friction;
+        public int Material;
+    }
+
+    /// <summary>Mirrors <c>mage::interop::NWaterSample</c> (24 bytes).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeWaterSample
+    {
+        public int Inside;
+        public float SurfaceHeight, Depth;
+        public Vector3 Normal;
+    }
+
     /// <summary>Native engine functions handed to C# by ScriptHost.cpp.</summary>
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeBindings
@@ -84,6 +118,21 @@ namespace Mage.Interop
         public delegate* unmanaged<Vector3*, float, Vector3*, int> NavRandomPoint;
         public delegate* unmanaged<Vector3*, Vector3*, int> NavNearestPoint;
         public delegate* unmanaged<uint, byte*, int> AttachScript;
+        public delegate* unmanaged<NativeEnvState*, void> EnvGetState;
+        public delegate* unmanaged<float, void> EnvSetTime;
+        public delegate* unmanaged<float, void> EnvSetTimeScale;
+        public delegate* unmanaged<int, float, void> EnvSetWeather;
+        public delegate* unmanaged<Vector3*, NativeSurfaceSample*, void> EnvSampleSurface;
+        public delegate* unmanaged<Vector3*, NativeWaterSample*, void> EnvSampleWater;
+        public delegate* unmanaged<Vector3*, void> EnvLightning;
+        public delegate* unmanaged<byte*, Vector3*, float, float, int, float, float, int, uint> AudioCreate;
+        public delegate* unmanaged<uint, Vector3*, float, float, void> AudioUpdate;
+        public delegate* unmanaged<uint, void> AudioDestroy;
+        public delegate* unmanaged<uint, int> AudioIsPlaying;
+        public delegate* unmanaged<int, float, void> AudioSetBus;
+        public delegate* unmanaged<uint, byte*, int> SetSurface;
+        public delegate* unmanaged<uint, byte*, float, float, int, int> AttachSound;
+        public delegate* unmanaged<uint, void> SetListener;
     }
 
     /// <summary>Managed lifecycle entry points that C# hands back to the engine.</summary>
@@ -103,7 +152,7 @@ namespace Mage.Interop
     /// </summary>
     internal static unsafe class InternalCalls
     {
-        public const uint InteropVersion = 5;
+        public const uint InteropVersion = 6;
         public const uint InvalidEntity = 0xFFFFFFFF;
 
         private static NativeBindings s_native;
@@ -304,6 +353,49 @@ namespace Mage.Interop
             using var c = new Utf8(className);
             return s_native.AttachScript(entity, c.Ptr) != 0;
         }
+
+        public static NativeEnvState EnvState()
+        {
+            NativeEnvState s = default;
+            s_native.EnvGetState(&s);
+            return s;
+        }
+        public static void EnvSetTime(float hours) => s_native.EnvSetTime(hours);
+        public static void EnvSetTimeScale(float scale) => s_native.EnvSetTimeScale(scale);
+        public static void EnvSetWeather(int type, float seconds) => s_native.EnvSetWeather(type, seconds);
+        public static NativeSurfaceSample EnvSampleSurface(Vector3 p)
+        {
+            NativeSurfaceSample s = default;
+            s_native.EnvSampleSurface(&p, &s);
+            return s;
+        }
+        public static NativeWaterSample EnvSampleWater(Vector3 p)
+        {
+            NativeWaterSample s = default;
+            s_native.EnvSampleWater(&p, &s);
+            return s;
+        }
+        public static void EnvLightning(Vector3 p) => s_native.EnvLightning(&p);
+        public static uint AudioCreate(string file, Vector3 position, float volume, float pitch, int flags, float minDistance, float maxDistance, int bus)
+        {
+            using var f = new Utf8(file);
+            return s_native.AudioCreate(f.Ptr, &position, volume, pitch, flags, minDistance, maxDistance, bus);
+        }
+        public static void AudioUpdate(uint emitter, Vector3 position, float volume, float pitch) => s_native.AudioUpdate(emitter, &position, volume, pitch);
+        public static void AudioDestroy(uint emitter) => s_native.AudioDestroy(emitter);
+        public static bool AudioIsPlaying(uint emitter) => s_native.AudioIsPlaying(emitter) != 0;
+        public static void AudioSetBus(int bus, float volume) => s_native.AudioSetBus(bus, volume);
+        public static bool SetSurface(uint entity, string material)
+        {
+            using var m = new Utf8(material);
+            return s_native.SetSurface(entity, m.Ptr) != 0;
+        }
+        public static bool AttachSound(uint entity, string file, float volume, float range, bool loop)
+        {
+            using var f = new Utf8(file);
+            return s_native.AttachSound(entity, f.Ptr, volume, range, loop ? 1 : 0) != 0;
+        }
+        public static void SetListener(uint entity) => s_native.SetListener(entity);
 
         public static int LoadFont(string path, float size)
         {

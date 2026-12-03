@@ -73,6 +73,8 @@ set(MAGE_ENGINE_SOURCES
     src/scripting/InteropTypes.h
     src/scripting/ScriptHost.h      src/scripting/ScriptHost.cpp
     src/scene/Testbed.h             src/scene/Testbed.cpp
+    src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
+    src/tools/EnvironmentPanel.h    src/tools/EnvironmentPanel.cpp
 )
 
 if(MAGE_BUILD_SHARED)

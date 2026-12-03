@@ -46,6 +46,7 @@ struct VehicleAudioInput {
 
 struct EnvironmentAudioStats {
     float rainVolume = 0.0f, windVolume = 0.0f, birdsVolume = 0.0f, cricketsVolume = 0.0f;
+    float rainAudible = 0.0f;         // what reaches the listener (after shelter / indoor muffling)
     bool sheltered = false, underwater = false;
     uint32_t thunderScheduled = 0, footsteps = 0, splashes = 0, vehicles = 0, placedSounds = 0, zones = 0;
 };

@@ -48,17 +48,6 @@ namespace Mage
             InternalCalls.BonePosition(entity, bone, out position, out rotation);
     }
 
-    /// <summary>Sound playback (.wav .mp3 .flac .ogg).</summary>
-    public static class Audio
-    {
-        /// <param name="position">World position for 3D sound, or null for flat playback.</param>
-        /// <returns>Sound handle, 0 on failure.</returns>
-        public static uint Play(string path, float volume = 1f, float pitch = 1f, bool loop = false, Vector3? position = null) =>
-            InternalCalls.PlayAudio(path, volume, pitch, loop, position);
-
-        public static void Stop(uint sound) => InternalCalls.StopAudio(sound);
-    }
-
     /// <summary>On-screen text. Call Draw every frame from OnUpdate.</summary>
     public static class Text
     {

@@ -159,7 +159,9 @@ bool Engine::Init(const EngineConfig& config) {
     m_streamer = std::make_unique<SectorStreamer>();
     if (config.enableStreaming) {
         StreamerConfig sc;
-        sc.sectorDirectory = config.sectorDirectory.empty() ? m_assetDirectory / "sectors" : config.sectorDirectory;
+        sc.sectorDirectory = config.sectorDirectory.empty() ? m_assetDirectory / "sectors"
+                           : config.sectorDirectory.is_relative() ? m_assetDirectory / config.sectorDirectory : config.sectorDirectory;
+        sc.proceduralFallback = config.proceduralSectors;
         m_streamer->Start(
             sc, [this](const SectorData& d) { OnSectorLoaded(d); }, [this](const SectorCoord& c) { OnSectorUnloaded(c); });
     }

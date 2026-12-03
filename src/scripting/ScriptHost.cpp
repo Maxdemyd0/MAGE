@@ -251,6 +251,93 @@ int32_t Native_NavNearestPoint(const NVec3* point, NVec3* out) {
 }
 int32_t Native_AttachScript(uint32_t entity, const char* className) { return className && s_engine->AttachScript(entity, className) ? 1 : 0; }
 
+// ---- Environment and audio (interop v6) ----
+void Native_EnvGetState(NEnvState* out) {
+    if (!out) return;
+    *out = {};
+    if (!s_engine->EnvironmentEnabled()) return;
+    const EnvironmentState& st = s_engine->GetEnvironment().State();
+    out->timeOfDay = static_cast<float>(st.timeOfDay);
+    out->dayOfYear = st.dayOfYear;
+    out->sunDirection = ToNative(st.sunDirection);
+    out->weather = static_cast<int32_t>(st.currentWeather);
+    out->targetWeather = static_cast<int32_t>(st.targetWeather);
+    out->rain = st.rain;
+    out->snow = st.snow;
+    out->wind = ToNative(st.wind);
+    out->temperature = st.airTemperature;
+    out->humidity = st.humidity;
+    out->visibility = st.visibility;
+    out->wetness = st.averageWetness;
+    out->lightning = st.lightningFlash;
+    out->timeScale = s_engine->GetEnvironment().Config().clock.timeScale;
+}
+void Native_EnvSetTime(float hours) { s_engine->GetEnvironment().SetTimeOfDay(hours); }
+void Native_EnvSetTimeScale(float scale) { s_engine->GetEnvironment().SetTimeScale(scale); }
+void Native_EnvSetWeather(int32_t type, float seconds) {
+    if (type >= 0 && type < static_cast<int32_t>(WeatherType::Count)) s_engine->GetEnvironment().SetWeather(static_cast<WeatherType>(type), seconds);
+}
+void Native_EnvSampleSurface(const NVec3* p, NSurfaceSample* out) {
+    if (!p || !out) return;
+    const SurfaceSample s = s_engine->GetEnvironment().SampleSurface(ToGlm(*p));
+    *out = {s.valid ? 1 : 0, s.exposed ? 1 : 0, s.wetness, s.puddle, s.snow, s.temperature, s.friction, s.material};
+}
+void Native_EnvSampleWater(const NVec3* p, NWaterSample* out) {
+    if (!p || !out) return;
+    const WaterSample w = s_engine->GetEnvironment().SampleWater(ToGlm(*p));
+    *out = {w.inside ? 1 : 0, w.surfaceHeight, w.depth, ToNative(w.normal)};
+}
+void Native_EnvLightning(const NVec3* p) { if (p) s_engine->GetEnvironment().TriggerLightning(ToGlm(*p)); }
+uint32_t Native_AudioCreate(const char* file, const NVec3* p, float volume, float pitch, int32_t flags, float minD, float maxD, int32_t bus) {
+    if (!file) return 0;
+    EmitterDesc d;
+    d.file = file;
+    d.volume = volume;
+    d.pitch = pitch;
+    d.loop = (flags & 1) != 0;
+    d.spatial = (flags & 2) != 0;
+    d.outdoor = (flags & 4) != 0;
+    d.occlusion = (flags & 8) != 0;
+    d.destroyWhenDone = !d.loop;
+    d.bus = bus >= 0 && bus < static_cast<int32_t>(AudioBus::Count) ? static_cast<AudioBus>(bus) : AudioBus::Effects;
+    if (p) d.position = ToGlm(*p);
+    d.attenuation.minDistance = std::max(minD, 0.1f);
+    d.attenuation.maxDistance = std::max(maxD, d.attenuation.minDistance + 1.0f);
+    return s_engine->GetAudio().CreateEmitter(d);
+}
+void Native_AudioUpdate(uint32_t h, const NVec3* p, float volume, float pitch) {
+    AudioEngine& a = s_engine->GetAudio();
+    if (p) a.SetEmitterTransform(h, ToGlm(*p), {0, 0, 1});
+    a.SetEmitterVolume(h, volume);
+    a.SetEmitterPitch(h, pitch);
+}
+void Native_AudioDestroy(uint32_t h) { s_engine->GetAudio().DestroyEmitter(h); }
+int32_t Native_AudioIsPlaying(uint32_t h) { return s_engine->GetAudio().IsPlaying(h) ? 1 : 0; }
+void Native_AudioSetBus(int32_t bus, float v) { if (bus >= 0 && bus < static_cast<int32_t>(AudioBus::Count)) s_engine->GetAudio().SetBusVolume(static_cast<AudioBus>(bus), v); }
+int32_t Native_SetSurface(uint32_t e, const char* material) {
+    if (!material || !s_engine->GetRegistry().Valid(e)) return 0;
+    const SurfaceId id = s_engine->GetEnvironment().FindMaterial(material);
+    if (id == kNoSurface) return 0;
+    s_engine->GetRegistry().Add<SurfaceComponent>(e).material = id;
+    return 1;
+}
+int32_t Native_AttachSound(uint32_t e, const char* file, float volume, float range, int32_t loop) {
+    if (!file || !s_engine->GetRegistry().Valid(e)) return 0;
+    auto& a = s_engine->GetRegistry().Add<AudioSourceComponent>(e);
+    a.file = file;
+    a.volume = volume;
+    a.maxDistance = std::max(range, 2.0f);
+    a.loop = loop != 0;
+    return 1;
+}
+void Native_SetListener(uint32_t e) {
+    Registry& r = s_engine->GetRegistry();
+    std::vector<Entity> holders;
+    r.Each<AudioListenerComponent>([&](Entity x, AudioListenerComponent&) { holders.push_back(x); });
+    for (Entity x : holders) r.Remove<AudioListenerComponent>(x);
+    if (r.Valid(e)) r.Add<AudioListenerComponent>(e);
+}
+
 #ifdef MAGE_HAS_DOTNET
 
 #if defined(_WIN32)
@@ -393,6 +480,21 @@ bool ScriptHost::Init(Engine& engine, const std::filesystem::path& scriptDirecto
     bindings.NavRandomPoint = &Native_NavRandomPoint;
     bindings.NavNearestPoint = &Native_NavNearestPoint;
     bindings.AttachScript = &Native_AttachScript;
+    bindings.EnvGetState = &Native_EnvGetState;
+    bindings.EnvSetTime = &Native_EnvSetTime;
+    bindings.EnvSetTimeScale = &Native_EnvSetTimeScale;
+    bindings.EnvSetWeather = &Native_EnvSetWeather;
+    bindings.EnvSampleSurface = &Native_EnvSampleSurface;
+    bindings.EnvSampleWater = &Native_EnvSampleWater;
+    bindings.EnvLightning = &Native_EnvLightning;
+    bindings.AudioCreate = &Native_AudioCreate;
+    bindings.AudioUpdate = &Native_AudioUpdate;
+    bindings.AudioDestroy = &Native_AudioDestroy;
+    bindings.AudioIsPlaying = &Native_AudioIsPlaying;
+    bindings.AudioSetBus = &Native_AudioSetBus;
+    bindings.SetSurface = &Native_SetSurface;
+    bindings.AttachSound = &Native_AttachSound;
+    bindings.SetListener = &Native_SetListener;
 
     m_callbacks = {};
     const int32_t initResult = managedInit(&bindings, &m_callbacks);

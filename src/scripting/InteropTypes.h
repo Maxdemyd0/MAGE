@@ -11,7 +11,7 @@
 
 namespace mage::interop {
 
-inline constexpr uint32_t kInteropVersion = 5;
+inline constexpr uint32_t kInteropVersion = 6;
 
 struct NVec3 { float x, y, z; };
 struct NQuat { float x, y, z, w; };
@@ -38,6 +38,29 @@ struct NCharacterState {
     float impactSpeed;
     uint32_t impactEntity;
     int32_t flags;     // 1 enabled, 2 grounded, 4 sliding, 8 knocked down
+};
+
+struct NEnvState {
+    float timeOfDay;
+    int32_t dayOfYear;
+    NVec3 sunDirection;
+    int32_t weather, targetWeather;   // WeatherType
+    float rain, snow;                 // 0..1
+    NVec3 wind;                       // m/s
+    float temperature, humidity, visibility;
+    float wetness;                    // average around the focus
+    float lightning;                  // flash 0..1
+    float timeScale;
+};
+struct NSurfaceSample {
+    int32_t valid, exposed;
+    float wetness, puddle, snow, temperature, friction;
+    int32_t material;                 // SurfaceId, 255 = none
+};
+struct NWaterSample {
+    int32_t inside;
+    float surfaceHeight, depth;
+    NVec3 normal;
 };
 
 // ---- Native functions exposed to C# (called through `delegate* unmanaged<...>`) ----
@@ -82,6 +105,23 @@ using FnNavFindPath     = int32_t (*)(const NVec3* from, const NVec3* to, NVec3*
 using FnNavRandomPoint  = int32_t (*)(const NVec3* center, float radius, NVec3* outPoint);
 using FnNavNearestPoint = int32_t (*)(const NVec3* point, NVec3* outPoint);
 using FnAttachScript    = int32_t (*)(uint32_t entity, const char* utf8Class);
+using FnEnvGetState      = void (*)(NEnvState* out);
+using FnEnvSetTime       = void (*)(float hours);
+using FnEnvSetTimeScale  = void (*)(float gameSecondsPerSecond);
+using FnEnvSetWeather    = void (*)(int32_t type, float transitionGameSeconds);
+using FnEnvSampleSurface = void (*)(const NVec3* position, NSurfaceSample* out);
+using FnEnvSampleWater   = void (*)(const NVec3* position, NWaterSample* out);
+using FnEnvLightning     = void (*)(const NVec3* position);
+// flags: 1 loop, 2 spatial, 4 outdoor, 8 occlusion. Returns an emitter handle (0 = failed).
+using FnAudioCreate      = uint32_t (*)(const char* utf8File, const NVec3* position, float volume, float pitch, int32_t flags,
+                                        float minDistance, float maxDistance, int32_t bus);
+using FnAudioUpdate      = void (*)(uint32_t emitter, const NVec3* position, float volume, float pitch);
+using FnAudioDestroy     = void (*)(uint32_t emitter);
+using FnAudioIsPlaying   = int32_t (*)(uint32_t emitter);
+using FnAudioSetBus      = void (*)(int32_t bus, float volume);
+using FnSetSurface       = int32_t (*)(uint32_t entity, const char* utf8Material);
+using FnAttachSound      = int32_t (*)(uint32_t entity, const char* utf8File, float volume, float range, int32_t loop);
+using FnSetListener      = void (*)(uint32_t entity); // 0xFFFFFFFF = the camera
 
 struct NativeBindings {
     uint32_t structSize;
@@ -123,6 +163,21 @@ struct NativeBindings {
     FnNavRandomPoint NavRandomPoint;
     FnNavNearestPoint NavNearestPoint;
     FnAttachScript AttachScript;
+    FnEnvGetState EnvGetState;
+    FnEnvSetTime EnvSetTime;
+    FnEnvSetTimeScale EnvSetTimeScale;
+    FnEnvSetWeather EnvSetWeather;
+    FnEnvSampleSurface EnvSampleSurface;
+    FnEnvSampleWater EnvSampleWater;
+    FnEnvLightning EnvLightning;
+    FnAudioCreate AudioCreate;
+    FnAudioUpdate AudioUpdate;
+    FnAudioDestroy AudioDestroy;
+    FnAudioIsPlaying AudioIsPlaying;
+    FnAudioSetBus AudioSetBus;
+    FnSetSurface SetSurface;
+    FnAttachSound AttachSound;
+    FnSetListener SetListener;
 };
 
 // ---- Managed entry points filled in by C# ScriptEngine.Initialize ----
@@ -142,7 +197,10 @@ static_assert(sizeof(NQuat) == 16);
 static_assert(sizeof(NRaycastHit) == 32);
 static_assert(sizeof(NVehicleState) == 20);
 static_assert(sizeof(NCharacterState) == 40);
-static_assert(sizeof(NativeBindings) == 8 + 37 * sizeof(void*));
+static_assert(sizeof(NEnvState) == 72);
+static_assert(sizeof(NSurfaceSample) == 32);
+static_assert(sizeof(NWaterSample) == 24);
+static_assert(sizeof(NativeBindings) == 8 + 52 * sizeof(void*));
 static_assert(sizeof(ManagedCallbacks) == 5 * sizeof(void*));
 
 } // namespace mage::interop

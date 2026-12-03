@@ -1,0 +1,1024 @@
+{
+ "sector": [
+  1,
+  0
+ ],
+ "entities": [
+  {
+   "name": "CrossStreet",
+   "mesh": "cube",
+   "position": [
+    0.0,
+    -1.5,
+    0.0
+   ],
+   "scale": [
+    96,
+    3.0,
+    12
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.16,
+    0.16,
+    0.17
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "asphalt"
+  },
+  {
+   "name": "SidewalkS",
+   "mesh": "cube",
+   "position": [
+    0.0,
+    -1.35,
+    -8.0
+   ],
+   "scale": [
+    96,
+    3.0,
+    4
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "SidewalkN",
+   "mesh": "cube",
+   "position": [
+    0.0,
+    -1.35,
+    8.0
+   ],
+   "scale": [
+    96,
+    3.0,
+    4
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "BlockS",
+   "mesh": "cube",
+   "position": [
+    0.0,
+    -1.35,
+    -29.0
+   ],
+   "scale": [
+    96,
+    3.0,
+    38
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "BlockN",
+   "mesh": "cube",
+   "position": [
+    0.0,
+    -1.35,
+    29.0
+   ],
+   "scale": [
+    96,
+    3.0,
+    38
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.9,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "GarageWallW",
+   "mesh": "cube",
+   "position": [
+    -19.85,
+    1.8,
+    21.0
+   ],
+   "scale": [
+    0.3,
+    3.6,
+    18.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "GarageWallE",
+   "mesh": "cube",
+   "position": [
+    -6.15,
+    1.8,
+    21.0
+   ],
+   "scale": [
+    0.3,
+    3.6,
+    18.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "GarageWallN",
+   "mesh": "cube",
+   "position": [
+    -13.0,
+    1.8,
+    29.85
+   ],
+   "scale": [
+    14.0,
+    3.6,
+    0.3
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "GarageRoof",
+   "mesh": "cube",
+   "position": [
+    -13.0,
+    3.75,
+    21.0
+   ],
+   "scale": [
+    14.0,
+    0.3,
+    18.0
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.3,
+    0.3,
+    0.3
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "GarageRamp",
+   "mesh": "cube",
+   "position": [
+    -13.0,
+    0.075,
+    11.0
+   ],
+   "scale": [
+    14.0,
+    0.3,
+    2.0
+   ],
+   "rotation": [
+    -4,
+    0,
+    0
+   ],
+   "color": [
+    0.55,
+    0.55,
+    0.53
+   ],
+   "roughness": 0.8,
+   "physics": "static",
+   "surface": "concrete"
+  },
+  {
+   "name": "Office",
+   "mesh": "cube",
+   "position": [
+    23.0,
+    11.0,
+    29.0
+   ],
+   "scale": [
+    34,
+    22,
+    30
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.48,
+    0.52,
+    0.58
+   ],
+   "roughness": 0.85,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "Warehouse",
+   "mesh": "cube",
+   "position": [
+    -10.0,
+    4.5,
+    -30.0
+   ],
+   "scale": [
+    60,
+    9,
+    28
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.58,
+    0.5,
+    0.44
+   ],
+   "roughness": 0.85,
+   "physics": "static",
+   "surface": "brick"
+  },
+  {
+   "name": "LampS0Post",
+   "mesh": "cube",
+   "position": [
+    -40,
+    2.0,
+    -7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampS0Light",
+   "mesh": "sphere",
+   "position": [
+    -40,
+    4.15,
+    -7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampN0Post",
+   "mesh": "cube",
+   "position": [
+    -32,
+    2.0,
+    7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampN0Light",
+   "mesh": "sphere",
+   "position": [
+    -32,
+    4.15,
+    7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampS1Post",
+   "mesh": "cube",
+   "position": [
+    -24,
+    2.0,
+    -7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampS1Light",
+   "mesh": "sphere",
+   "position": [
+    -24,
+    4.15,
+    -7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampN1Post",
+   "mesh": "cube",
+   "position": [
+    -16,
+    2.0,
+    7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampN1Light",
+   "mesh": "sphere",
+   "position": [
+    -16,
+    4.15,
+    7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampS2Post",
+   "mesh": "cube",
+   "position": [
+    -8,
+    2.0,
+    -7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampS2Light",
+   "mesh": "sphere",
+   "position": [
+    -8,
+    4.15,
+    -7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampN2Post",
+   "mesh": "cube",
+   "position": [
+    0,
+    2.0,
+    7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampN2Light",
+   "mesh": "sphere",
+   "position": [
+    0,
+    4.15,
+    7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampS3Post",
+   "mesh": "cube",
+   "position": [
+    8,
+    2.0,
+    -7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampS3Light",
+   "mesh": "sphere",
+   "position": [
+    8,
+    4.15,
+    -7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampN3Post",
+   "mesh": "cube",
+   "position": [
+    16,
+    2.0,
+    7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampN3Light",
+   "mesh": "sphere",
+   "position": [
+    16,
+    4.15,
+    7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampS4Post",
+   "mesh": "cube",
+   "position": [
+    24,
+    2.0,
+    -7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampS4Light",
+   "mesh": "sphere",
+   "position": [
+    24,
+    4.15,
+    -7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampN4Post",
+   "mesh": "cube",
+   "position": [
+    32,
+    2.0,
+    7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampN4Light",
+   "mesh": "sphere",
+   "position": [
+    32,
+    4.15,
+    7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampS5Post",
+   "mesh": "cube",
+   "position": [
+    40,
+    2.0,
+    -7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampS5Light",
+   "mesh": "sphere",
+   "position": [
+    40,
+    4.15,
+    -7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  },
+  {
+   "name": "LampN5Post",
+   "mesh": "cube",
+   "position": [
+    48,
+    2.0,
+    7.0
+   ],
+   "scale": [
+    0.18,
+    4.0,
+    0.18
+   ],
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "color": [
+    0.12,
+    0.12,
+    0.13
+   ],
+   "roughness": 0.4,
+   "physics": "static",
+   "surface": "metal",
+   "metallic": 0.8
+  },
+  {
+   "name": "LampN5Light",
+   "mesh": "sphere",
+   "position": [
+    48,
+    4.15,
+    7.0
+   ],
+   "scale": [
+    0.45,
+    0.45,
+    0.45
+   ],
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "emissive": [
+    5.2,
+    5.0,
+    4.6
+   ],
+   "physics": "none"
+  }
+ ],
+ "environment": {
+  "acousticZones": [
+   {
+    "name": "Garage",
+    "min": [
+     -19.7,
+     0,
+     12.0
+    ],
+    "max": [
+     -6.3,
+     3.6,
+     29.7
+    ],
+    "preset": "garage",
+    "fade": 1.5,
+    "priority": 2,
+    "indoor": true
+   }
+  ],
+  "particles": [
+   {
+    "name": "Chimney",
+    "kind": "smoke",
+    "position": [
+     30,
+     23,
+     30
+    ],
+    "area": [
+     0.4,
+     0.2,
+     0.4
+    ],
+    "rate": 10,
+    "lifetime": 9,
+    "velocity": [
+     0,
+     1.6,
+     0
+    ],
+    "jitter": 0.4,
+    "size": 0.9,
+    "sizeGrowth": 0.8,
+    "color": [
+     0.55,
+     0.55,
+     0.56,
+     0.35
+    ],
+    "gravity": -0.03,
+    "wind": 1.0,
+    "drag": 0.35
+   }
+  ]
+ }
+}

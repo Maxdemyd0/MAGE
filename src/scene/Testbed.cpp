@@ -51,9 +51,22 @@ float MoveTowards(float current, float target, float maxDelta) {
 
 // ============================================================================ Scene construction
 void Testbed::Build(Engine& engine) {
-    BuildGround(engine);
-    BuildRamps(engine);
-    BuildProps(engine);
+    if (environmentDemo) {
+        m_spawnPosition = glm::vec3(2.0f, 1.2f, -34.0f);
+        SpawnDesc safety; // under the demo sectors, in case something falls through an edge
+        safety.name = "Bedrock";
+        safety.position = glm::vec3(0.0f, -3.55f, 0.0f);
+        safety.scale = glm::vec3(3000.0f, 1.0f, 3000.0f);
+        safety.albedo = glm::vec3(0.2f, 0.19f, 0.17f);
+        safety.castShadows = false;
+        safety.physics = SpawnPhysics::Static;
+        safety.surface = "dirt";
+        engine.SpawnPrimitive(safety);
+    } else {
+        BuildGround(engine);
+        BuildRamps(engine);
+        BuildProps(engine);
+    }
 
     VehicleDesc desc;
     desc.position = m_spawnPosition;
@@ -96,6 +109,7 @@ void Testbed::BuildGround(Engine& engine) {
     ground.castShadows = false;
     ground.physics = SpawnPhysics::Static;
     ground.friction = 1.0f;
+    ground.surface = "asphalt";
     engine.SpawnPrimitive(ground);
 }
 

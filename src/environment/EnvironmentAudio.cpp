@@ -206,6 +206,7 @@ void EnvironmentAudio::Update(float dt, const glm::vec3& listener, bool sheltere
         p.fade = Smooth(p.fade, target, dt, 1.0f);
         m_audio->SetEmitterVolume(p.emitter, p.config.volume * p.fade);
     }
+    m_stats.rainAudible = m_audio->EmitterAudibility(m_rain) / std::max(m_audio->BusVolume(AudioBus::Ambience), 1e-3f);
     m_stats.sheltered = m_shelterSmooth > 0.5f;
     m_stats.underwater = underwater;
     m_stats.vehicles = static_cast<uint32_t>(m_vehicles.size());
