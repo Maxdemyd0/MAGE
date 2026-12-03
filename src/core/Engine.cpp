@@ -4,6 +4,9 @@
 #include "animation/AnimationSystem.h"
 #include "assets/AssetManager.h"
 #include "audio/AudioEngine.h"
+#include "environment/EnvironmentAudio.h"
+#include "environment/WaterPhysics.h"
+#include "renderer/EnvironmentRender.h"
 #include "core/Log.h"
 #include "navigation/NavWorld.h"
 #include "core/Window.h"
@@ -141,7 +144,8 @@ bool Engine::Init(const EngineConfig& config) {
     m_navigation = std::make_unique<NavWorld>();
     if (!m_navigation->Init(*m_physics)) return false;
     m_audio = std::make_unique<AudioEngine>();
-    m_audio->Init(config.background); // automated runs stay silent
+    m_audio->Init(config.background || !config.audioDevice ? AudioOutput::Null : AudioOutput::Device); // automated runs stay silent
+    InitEnvironment();
 
     // Scripting (optional: the engine keeps running without it).
     m_scripts = std::make_unique<ScriptHost>();
@@ -155,7 +159,7 @@ bool Engine::Init(const EngineConfig& config) {
     m_streamer = std::make_unique<SectorStreamer>();
     if (config.enableStreaming) {
         StreamerConfig sc;
-        sc.sectorDirectory = m_assetDirectory / "sectors";
+        sc.sectorDirectory = config.sectorDirectory.empty() ? m_assetDirectory / "sectors" : config.sectorDirectory;
         m_streamer->Start(
             sc, [this](const SectorData& d) { OnSectorLoaded(d); }, [this](const SectorCoord& c) { OnSectorUnloaded(c); });
     }
@@ -224,6 +228,8 @@ void Engine::Shutdown() {
 #ifdef _WIN32
     if (m_assets) timeEndPeriod(1);
 #endif
+    if (m_envAudio) m_envAudio->Shutdown();
+    if (m_environment) m_environment->Shutdown();
     if (m_audio) m_audio->Shutdown();
     if (m_navigation) m_navigation->Shutdown();
     if (m_physics) m_physics->Shutdown();
@@ -313,6 +319,10 @@ void Engine::Run() {
             MAGE_PROFILE_SCOPE(m_profiler, "Navigation.Tiles");
             m_navigation->Update(focus);
         }
+        {
+            MAGE_PROFILE_SCOPE(m_profiler, "Environment");
+            UpdateEnvironment(simulationPaused ? 0.0f : static_cast<float>(frameDt) * timeScale);
+        }
         FlushDestroyQueue();
         {
             MAGE_PROFILE_SCOPE(m_profiler, "Animation");
@@ -320,11 +330,12 @@ void Engine::Run() {
             const float animDt = simulationPaused ? static_cast<float>(steps * fixedDt) : static_cast<float>(frameDt) * timeScale;
             m_animation->Update(m_registry, *m_assets, m_renderer->Meshes(), animDt);
         }
-        m_audio->Update(m_camera.position, m_camera.Forward());
         if (auto dropped = m_window->TakeDroppedFiles(); !dropped.empty() && OnFilesDropped) OnFilesDropped(dropped);
 
         // ---- Render --------------------------------------------------------------------
-        if (m_window->IsMinimized()) {
+        if (!m_config.background && m_window->IsMinimized()) {
+            if (m_minimizedFrames++ % 600 == 0) Log::Info("Window minimized: not rendering");
+            ++m_stats.frameIndex;
             m_labels.clear();
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
@@ -341,6 +352,7 @@ void Engine::Run() {
             }
         }
     }
+    Log::Info("Main loop ended ({})", m_quitRequested ? "quit requested" : "window closed");
 }
 
 void Engine::FixedStep(float dt) {
@@ -356,6 +368,7 @@ void Engine::FixedStep(float dt) {
 
     UpdateNavigation(dt);
     UpdateCharacters(dt);
+    EnvironmentFixedStep(dt);
 
     {
         MAGE_PROFILE_SCOPE(m_profiler, "Physics.Step");
@@ -462,9 +475,13 @@ void Engine::UpdateCharacters(float dt) {
             c.knockedDown = mayRise ? std::max(next, 0.0f) : std::max(c.knockedDown, 0.01f);
         }
 
+        // Grip of the ground (wet, snow, ice) and wading slow the character down.
+        float grip = 1.0f;
+        if (m_environment && c.grounded) grip = std::clamp(m_environment->SampleSurface(c.currPosition + glm::vec3(0, 0.1f, 0)).friction, 0.25f, 1.0f);
+        const float wade = std::clamp(1.0f - c.waterDepth / 1.4f, 0.35f, 1.0f);
         CharacterMove move;
-        move.velocity = down ? glm::vec3(0.0f) : c.moveVelocity;
-        move.acceleration = down ? 6.0f : c.acceleration; // slides to a halt
+        move.velocity = down ? glm::vec3(0.0f) : c.moveVelocity * wade;
+        move.acceleration = down ? 6.0f * grip : c.acceleration * grip; // slides to a halt
         move.airAcceleration = down ? 0.0f : c.airAcceleration;
         move.passThroughVehicles = down;
         move.jumpSpeed = c.jump && !down ? c.jumpSpeed : 0.0f;
@@ -484,6 +501,22 @@ void Engine::UpdateCharacters(float dt) {
         c.impactSpeed = s.impactSpeed;
         c.impactEntity = s.impactSpeed > 0.0f ? static_cast<Entity>(s.impactUserData) : NullEntity;
 
+        // Footsteps: one per stride while walking on the ground, a heavy one on landing.
+        if (c.footsteps && m_environment && !down) {
+            const float horizontal = glm::length(glm::vec2(s.velocity.x - s.groundVelocity.x, s.velocity.z - s.groundVelocity.z));
+            if (s.grounded) c.stepDistance += horizontal * dt;
+            const float stride = horizontal > 3.2f ? 1.15f : 0.72f;
+            const bool landed = s.landingSpeed > 2.0f;
+            if ((s.grounded && c.stepDistance >= stride) || landed) {
+                c.stepDistance = 0.0f;
+                FootstepEvent step;
+                step.position = s.position;
+                step.speed = landed ? s.landingSpeed : horizontal;
+                step.weight = landed ? std::clamp(s.landingSpeed / 4.0f, 1.0f, 2.0f) : 1.0f;
+                step.listenerOwned = e == m_cameraTarget;
+                m_pendingFootsteps.push_back(step);
+            }
+        }
         if (!down && glm::length(glm::vec2(c.moveVelocity.x, c.moveVelocity.z)) > 0.1f) {
             const float target = std::atan2(c.moveVelocity.x, c.moveVelocity.z);
             c.heading += std::clamp(WrapPi(target - c.heading), -c.turnSpeed * dt, c.turnSpeed * dt);
@@ -681,7 +714,13 @@ void Engine::RenderFrame() {
 
     int width = fbWidth, height = fbHeight;
     uint32_t target = 0;
-    if (m_config.editorMode) {
+    if (m_config.background && !m_config.editorMode) {
+        // Hidden window: render into an off-screen target of the configured size (screenshots read it).
+        width = m_config.width;
+        height = m_config.height;
+        RenderTarget& rt = m_renderer->GetViewportTarget(width, height);
+        target = rt.fbo;
+    } else if (m_config.editorMode) {
         RenderTarget& rt = m_renderer->GetViewportTarget(m_viewportWidth, m_viewportHeight);
         width = rt.width;
         height = rt.height;
@@ -693,6 +732,7 @@ void Engine::RenderFrame() {
         MAGE_PROFILE_SCOPE(m_profiler, "Render.Scene");
         m_renderer->BeginFrame(m_camera, width, height);
         SubmitScene();
+        SubmitEnvironment();
         if (drawNavMesh) {
             std::vector<glm::vec3> lines;
             m_navigation->DebugEdges(m_camera.target, 45.0f, lines);
@@ -731,7 +771,8 @@ void Engine::RenderFrame() {
 
     if (m_input.IsKeyPressedRaw(GLFW_KEY_F12))
         m_screenshotPath = std::format("mage_screenshot_{:03}.bmp", m_screenshotCounter++);
-    if (!m_screenshotPath.empty()) WriteScreenshot(fbWidth, fbHeight);
+    if (!m_screenshotPath.empty()) WriteScreenshot(m_config.background && !m_config.editorMode ? m_config.width : fbWidth,
+                                                   m_config.background && !m_config.editorMode ? m_config.height : fbHeight);
 
     m_window->SwapBuffers();
 }
@@ -822,10 +863,16 @@ void Engine::DrawLabels() {
 void Engine::WriteScreenshot(int width, int height) {
     using namespace gl;
     std::vector<uint8_t> pixels(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadBuffer(GL_BACK);
+    if (m_config.background && !m_config.editorMode) {
+        glBindFramebuffer(GL_FRAMEBUFFER, m_renderer->GetViewportTarget(width, height).fbo); // the scene without UI
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glReadBuffer(GL_BACK);
+    }
     glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     for (size_t i = 0; i < pixels.size(); i += 4) {
         std::swap(pixels[i], pixels[i + 2]); // RGBA -> BGRA
         pixels[i + 3] = 255;
@@ -876,6 +923,9 @@ void Engine::FlushDestroyQueue() {
 void Engine::DestroyEntityNow(Entity e) {
     if (!m_registry.Valid(e)) return;
     if (auto* s = m_registry.TryGet<ScriptComponent>(e); s && s->instantiated) m_scripts->DestroyInstance(e);
+    if (auto* a = m_registry.TryGet<AudioSourceComponent>(e); a && a->emitter) m_audio->DestroyEmitter(a->emitter);
+    if (m_envAudio && m_registry.Has<VehicleComponent>(e)) m_envAudio->RemoveVehicle(e);
+    if (m_water) m_water->Forget(e);
     if (auto* v = m_registry.TryGet<VehicleComponent>(e)) m_physics->DestroyVehicle(v->vehicle);
     if (auto* rb = m_registry.TryGet<RigidBodyComponent>(e)) m_physics->DestroyBody(rb->body);
     ReleaseNavigation(e);
@@ -973,6 +1023,17 @@ Entity Engine::SpawnPrimitive(const SpawnDesc& d) {
         rb.motion = motion;
         rb.prevPosition = rb.currPosition = t.position;
         rb.prevRotation = rb.currRotation = t.rotation;
+    }
+    if (!d.surface.empty() && m_environment) {
+        const SurfaceId id = m_environment->FindMaterial(d.surface);
+        if (id != kNoSurface) m_registry.Add<SurfaceComponent>(e).material = id;
+        else Log::Warn("Unknown surface material '{}' on '{}'", d.surface, d.name);
+    }
+    if (!d.sound.empty()) {
+        auto& a = m_registry.Add<AudioSourceComponent>(e);
+        a.file = d.sound;
+        a.volume = d.soundVolume;
+        a.maxDistance = d.soundRange;
     }
     if (!d.script.empty()) AttachScript(e, d.script);
     return e;
@@ -1092,6 +1153,10 @@ void Engine::OnSectorLoaded(const SectorData& data) {
         s.animation = d.animation;
         s.animationFiles = d.animationFiles;
         s.mass = d.mass;
+        s.surface = d.surface;
+        s.sound = d.sound;
+        s.soundVolume = d.soundVolume;
+        s.soundRange = d.soundRange;
         s.physics = d.physics == SectorPhysics::Dynamic ? SpawnPhysics::Dynamic
                   : d.physics == SectorPhysics::Character ? SpawnPhysics::Character
                   : d.physics == SectorPhysics::Static  ? SpawnPhysics::Static
@@ -1101,6 +1166,29 @@ void Engine::OnSectorLoaded(const SectorData& data) {
         m_registry.Add<SectorComponent>(e, SectorComponent{data.coord.x, data.coord.z});
         list.push_back(e);
     }
+    // Sector environment: water, vegetation, fog, sounds, zones, particles (positions relative to the centre).
+    if (!data.environment.empty() && m_environment) {
+        EnvironmentConfig local;
+        std::string error;
+        if (!ParseEnvironmentConfig(data.environment, local, &error)) {
+            Log::Error("Sector ({},{}) environment: {}", data.coord.x, data.coord.z, error);
+            return;
+        }
+        const std::string prefix = std::format("sector:{}:{}/", data.coord.x, data.coord.z);
+        const glm::vec2 o2(origin.x, origin.z);
+        EnvironmentConfig& cfg = m_environment->Config();
+        for (WaterBodyDesc w : local.water) { w.name = prefix + w.name; w.min += o2; w.max += o2; w.surfaceHeight += origin.y; w.bottomHeight += origin.y; cfg.water.push_back(w); }
+        for (VegetationArea a : local.vegetationAreas) { a.layer = a.layer; a.min += o2; a.max += o2; cfg.vegetationAreas.push_back(a); }
+        for (FogVolume f : local.fogVolumes) { f.name = prefix + f.name; f.min += origin; f.max += origin; cfg.fogVolumes.push_back(f); }
+        for (WeatherVolume w : local.weatherVolumes) { w.name = prefix + w.name; w.min += origin; w.max += origin; cfg.weatherVolumes.push_back(w); }
+        for (AudioEmitterConfig a : local.sounds) { a.name = prefix + a.name; a.position += origin; cfg.sounds.push_back(a); }
+        for (AcousticZoneConfig z : local.acousticZones) { z.name = prefix + z.name; z.min += origin; z.max += origin; cfg.acousticZones.push_back(z); }
+        for (ParticleEmitterDesc p : local.particles) { p.name = prefix + p.name; p.position += origin; cfg.particles.push_back(p); }
+        for (const SurfaceMaterial& m : local.materials) cfg.materials.push_back(m);
+        if (!local.vegetationAreas.empty()) m_sectorVegetation[SectorKey(data.coord.x, data.coord.z)] = local.vegetationAreas.size();
+        if (!local.water.empty() || !local.vegetationAreas.empty() || !local.materials.empty()) m_environment->ConfigChanged();
+        m_envAudio->ConfigChanged();
+    }
 }
 
 void Engine::OnSectorUnloaded(const SectorCoord& coord) {
@@ -1108,6 +1196,26 @@ void Engine::OnSectorUnloaded(const SectorCoord& coord) {
     if (it == m_sectorEntities.end()) return;
     for (Entity e : it->second) DestroyEntity(e);
     m_sectorEntities.erase(it);
+    if (m_environment) {
+        const std::string prefix = std::format("sector:{}:{}/", coord.x, coord.z);
+        auto own = [&](const std::string& name) { return name.rfind(prefix, 0) == 0; };
+        EnvironmentConfig& cfg = m_environment->Config();
+        const size_t before = cfg.water.size() + cfg.fogVolumes.size() + cfg.weatherVolumes.size() + cfg.sounds.size() + cfg.acousticZones.size() + cfg.particles.size();
+        std::erase_if(cfg.water, [&](const WaterBodyDesc& w) { return own(w.name); });
+        std::erase_if(cfg.fogVolumes, [&](const FogVolume& f) { return own(f.name); });
+        std::erase_if(cfg.weatherVolumes, [&](const WeatherVolume& w) { return own(w.name); });
+        std::erase_if(cfg.sounds, [&](const AudioEmitterConfig& a) { return own(a.name); });
+        std::erase_if(cfg.acousticZones, [&](const AcousticZoneConfig& z) { return own(z.name); });
+        std::erase_if(cfg.particles, [&](const ParticleEmitterDesc& p) { return own(p.name); });
+        const glm::vec3 c = m_streamer->SectorCenter(coord);
+        const float h = m_streamer->Config().sectorSize * 0.5f;
+        const glm::vec2 mn(c.x - h - 0.01f, c.z - h - 0.01f), mx(c.x + h + 0.01f, c.z + h + 0.01f);
+        const bool vegetation = m_sectorVegetation.erase(SectorKey(coord.x, coord.z)) > 0;
+        const size_t after = cfg.water.size() + cfg.fogVolumes.size() + cfg.weatherVolumes.size() + cfg.sounds.size() + cfg.acousticZones.size() + cfg.particles.size();
+        if (vegetation) m_environment->RemoveVegetationAreasIn(mn, mx);
+        else if (after != before) m_environment->ConfigChanged();
+        if (after != before) m_envAudio->ConfigChanged();
+    }
 }
 
 } // namespace mage

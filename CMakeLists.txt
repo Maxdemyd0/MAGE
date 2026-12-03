@@ -47,7 +47,7 @@ set(MAGE_ENGINE_SOURCES
     src/core/Input.h                src/core/Input.cpp
     src/core/Camera.h               src/core/Camera.cpp
     src/core/ECS.h                  src/core/ECS.cpp
-    src/core/Engine.h               src/core/Engine.cpp
+    src/core/Engine.h               src/core/Engine.cpp src/core/EngineEnvironment.cpp
     src/renderer/GL.h               src/renderer/GL.cpp
     src/renderer/Mesh.h             src/renderer/Mesh.cpp
     src/renderer/Material.h
@@ -61,7 +61,8 @@ set(MAGE_ENGINE_SOURCES
     src/core/JobSystem.h            src/core/JobSystem.cpp
     src/environment/Environment.h   src/environment/Environment.cpp src/environment/EnvironmentConfig.cpp
     src/environment/WaterPhysics.h  src/environment/WaterPhysics.cpp
-    src/renderer/EnvironmentRender.h
+    src/environment/EnvironmentAudio.h src/environment/EnvironmentAudio.cpp
+    src/renderer/EnvironmentRender.h src/renderer/EnvironmentShaders.h src/renderer/RendererEnvironment.cpp
     src/renderer/Shader.h           src/renderer/Shader.cpp
     src/renderer/Renderer.h         src/renderer/Renderer.cpp
     src/renderer/PhysicsDebugRenderer.h src/renderer/PhysicsDebugRenderer.cpp

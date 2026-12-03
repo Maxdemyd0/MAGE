@@ -228,7 +228,15 @@ vec3 SkyRadiance(vec3 dir) {
     float lightViewCos = lenXZ > 1e-5 ? dot(dirXZ / lenXZ, sideSun.xz) : 1.0;
     bool intersectGround = RaySphere(camPos, dir, BottomRadius()) >= 0.0;
     vec2 uv = SkyViewParamsToUv(intersectGround, viewZenithCos, lightViewCos, viewHeight);
-    return texture(lutTex[2], uv).rgb + ubo.night.rgb;
+    vec3 sky = texture(lutTex[2], uv).rgb + ubo.night.rgb;
+    if (ubo.weather.x > 0.0) {
+        // Overcast: the cloud deck spreads the sky's light evenly (darker for storm clouds).
+        vec3 zenith = texture(lutTex[2], SkyViewParamsToUv(false, 1.0, 0.0, viewHeight)).rgb;
+        float lum = dot(zenith, vec3(0.2126, 0.7152, 0.0722)) * 1.7 * (1.0 - 0.7 * ubo.weather.y);
+        vec3 deck = vec3(lum) * vec3(0.97, 1.0, 1.04) * mix(0.75, 1.0, clamp(viewZenithCos * 2.0, 0.0, 1.0)) + ubo.night.rgb;
+        sky = mix(sky, deck, pow(ubo.weather.x, 1.6));
+    }
+    return sky + vec3(0.13, 0.14, 0.17) * ubo.weather.z; // lightning
 }
 
 // Radiance of the sun disc (with limb darkening) for directions inside the solar cone.

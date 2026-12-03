@@ -166,6 +166,34 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
         float line = step(0.995, max(f.x, f.y)) + step(max(f.x, f.y), 0.005);
         hit.albedo *= mix(0.55, 1.0, k) * (1.0 - 0.35 * clamp(line, 0.0, 1.0));
     }
+    // Weather from the surface field: wet (darker, glossier), puddles (a smooth water coat), snow.
+    if (ubo.envField.w > 0.0 && hit.transmission < 0.5) {
+        vec3 gn = hit.geoNormal;
+        vec4 f = EnvFieldAt(hit.position);
+        float exposed = step(f.w - 0.35, hit.position.y);
+        if (gn.y < 0.6) { // walls take the weather of the cell in front of them
+            vec4 g = EnvFieldAt(hit.position + vec3(gn.x, 0.0, gn.z) * ubo.envField.z * 0.8);
+            exposed = step(g.w - 0.35, hit.position.y + 0.6);
+            f = vec4(g.x * 0.7, 0.0, 0.0, g.w);
+        }
+        float up = clamp(gn.y, 0.0, 1.0);
+        float wet = clamp(f.x, 0.0, 1.0) * exposed;
+        float puddle = smoothstep(0.4, 2.5, f.y) * exposed * smoothstep(0.85, 0.98, up);
+        float snow = smoothstep(0.4, 10.0, f.z) * exposed * smoothstep(0.3, 0.75, up);
+        float porosity = (1.0 - hit.metallic) * clamp(hit.roughness * 1.3, 0.25, 1.0);
+        hit.albedo *= mix(1.0, 0.42, wet * porosity) * mix(1.0, 0.7, puddle);
+        hit.roughness = mix(hit.roughness, 0.12, wet * 0.8);
+        float coat = max(puddle, wet * 0.5);
+        if (coat > hit.clearcoat) {
+            hit.clearcoat = coat;
+            hit.clearcoatRoughness = mix(0.12, 0.02, puddle);
+        }
+        if (puddle > 0.01) hit.normal = normalize(mix(hit.normal, gn, puddle));
+        hit.albedo = mix(hit.albedo, vec3(0.88, 0.9, 0.94), snow);
+        hit.roughness = mix(hit.roughness, 0.75, snow);
+        hit.metallic = mix(hit.metallic, 0.0, snow);
+        hit.clearcoat *= 1.0 - snow;
+    }
     return true;
 }
 

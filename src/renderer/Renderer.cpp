@@ -4,6 +4,8 @@
 #include "raytracing/PathTracer.h"
 #include "renderer/GL.h"
 #include "core/Log.h"
+#include "renderer/EnvironmentRender.h"
+#include "renderer/EnvironmentShaders.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
@@ -60,7 +62,7 @@ void main() {
 }
 )";
 
-const char* kPbrFS = "#version 410 core\n" MAGE_GLSL_COMMON R"(
+const char* kPbrFS = "#version 410 core\n" MAGE_GLSL_COMMON MAGE_GLSL_WEATHER R"(
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec2 vUV;
@@ -87,6 +89,7 @@ uniform float uFogDensity;
 uniform sampler2DShadow uShadowMap;
 uniform int uShadowsEnabled;
 uniform float uShadowTexel;
+uniform int uEnv;               // 1: environment render path (weather on materials, HDR output)
 
 const float PI = 3.14159265359;
 
@@ -145,17 +148,19 @@ void main() {
     }
 
     vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
+    vec3 geoN = N;
     if (uHasNormalMap != 0) {
         vec3 nm = texture(uNormalMap, vUV).xyz * 2.0 - 1.0;
         N = PerturbNormal(N, vec3(nm.xy * uNormalScale, nm.z));
     }
+    float roughness = clamp(uRoughness * mr.g, 0.04, 1.0);
+    if (uEnv != 0) ApplyWeather(vWorldPos, geoN, albedo, roughness, metallic, N);
     vec3 V = normalize(uCameraPos - vWorldPos);
     vec3 L = normalize(uSunDir);
     vec3 H = normalize(V + L);
     float NdotL = max(dot(N, L), 0.0);
     float NdotV = max(dot(N, V), 1e-4);
     float NdotH = max(dot(N, H), 0.0);
-    float roughness = clamp(uRoughness * mr.g, 0.04, 1.0);
 
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     vec3 F = FresnelSchlick(max(dot(H, V), 0.0), F0);
@@ -175,6 +180,7 @@ void main() {
                  + Fa * SkyColor(R) * uAmbient * (1.0 - roughness * 0.85);
 
     vec3 color = direct + ambient + uEmissive * texture(uEmissiveMap, vUV).rgb;
+    if (uEnv != 0) { FragColor = vec4(color, 1.0); return; } // fog and tonemapping happen in the composite pass
 
     float dist = length(uCameraPos - vWorldPos);
     float fog = 1.0 - exp(-pow(dist * uFogDensity, 1.6));
@@ -261,7 +267,6 @@ void main() { FragColor = vec4(texture(uImage, vUV).rgb, 1.0); }
 } // namespace
 
 // ============================================================================ Lifetime
-Renderer::~Renderer() { Shutdown(); }
 
 bool Renderer::PathTracingAvailable() const { return m_pathTracer && m_pathTracer->Available(); }
 
@@ -323,6 +328,7 @@ bool Renderer::Init(const std::filesystem::path& shaderDirectory) {
 
 void Renderer::Shutdown() {
     if (!m_initialized) return;
+    ShutdownEnvironmentGpu();
     if (m_pathTracer) m_pathTracer->Shutdown();
     m_pathTracer.reset();
     m_meshes.Destroy();
@@ -539,7 +545,12 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
 
     // ---- Hardware path tracing -------------------------------------------------------
     if (pathTracing && PathTracingAvailable()) {
+        const bool env = environment && environment->enabled;
+        const size_t ownCommands = m_commands.size();
+        if (env) SubmitEnvironmentPathTraced(); // trees and water surfaces become traced instances
+        m_pathTracer->SetEnvironment(env ? environment : nullptr);
         const uint32_t image = m_pathTracer->Render(m_commands, m_camera, lighting, m_width, m_height);
+        if (!image) m_commands.resize(ownCommands);
         if (image) {
             m_stats.pathTraced = true;
             m_stats.drawn = m_pathTracer->Stats().instances;
@@ -555,6 +566,9 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
             m_blitShader.SetInt("uImage", 0);
             glBindVertexArray(m_emptyVao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
+            if (env) OverlayPathTracedEnvironment(targetFramebuffer); // precipitation, particles, grass
+            glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
+            glDisable(GL_DEPTH_TEST);
             DrawLines(); // physics debug overlay (no depth information when path traced)
             glBindVertexArray(0);
             glEnable(GL_CULL_FACE);
@@ -570,8 +584,62 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
     glCullFace(GL_BACK);
     glDisable(GL_BLEND);
 
+    // ---- Environment render path (HDR, weather, water, vegetation, particles, fog) -------
+    if (environment && environment->enabled) {
+        RenderRasterEnvironment(targetFramebuffer);
+        return;
+    }
+
     // ---- Shadow pass -----------------------------------------------------------------
     const glm::mat4 lightVP = ComputeLightViewProjection();
+    RenderShadowPass(lightVP);
+
+    // ---- Main pass -------------------------------------------------------------------
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
+    glViewport(0, 0, m_width, m_height);
+    glClearColor(clearColor.r, clearColor.g, clearColor.b, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_MULTISAMPLE);
+    DrawOpaque(lightVP, false);
+
+    // ---- Sky (drawn last at far depth, only where nothing was rendered) ----------------
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    m_skyShader.Bind();
+    SetLightingUniforms(m_skyShader);
+    m_skyShader.SetMat4("uInvViewProj", glm::inverse(m_viewProj));
+    glBindVertexArray(m_emptyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+
+    // ---- Debug lines -------------------------------------------------------------------
+    DrawLines();
+
+    glBindVertexArray(0);
+    glEnable(GL_CULL_FACE);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Renderer::SetLightingUniforms(Shader& s) {
+    s.SetVec3("uSkyZenith", lighting.skyZenith);
+    s.SetVec3("uSkyHorizon", lighting.skyHorizon);
+    s.SetVec3("uGroundColor", lighting.groundColor);
+    s.SetVec3("uSunDir", glm::normalize(lighting.sunDirection));
+    s.SetVec3("uSunColor", lighting.sunColor);
+    s.SetFloat("uExposure", lighting.exposure);
+    s.SetFloat("uSunIntensity", lighting.sunIntensity);
+    s.SetVec3("uCameraPos", m_camera.position);
+}
+
+void Renderer::RenderShadowPass(const glm::mat4& lightVP) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glDisable(GL_BLEND);
     if (lighting.shadows) {
         Frustum lightFrustum;
         lightFrustum.Extract(lightVP);
@@ -599,30 +667,23 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
             DrawMesh(cmd);
             ++m_stats.shadowCasters;
         }
+        if (environment && environment->enabled) DrawVegetationShadows(lightVP);
         glDisable(GL_POLYGON_OFFSET_FILL);
         glEnable(GL_CULL_FACE);
     }
+}
 
-    // ---- Main pass -------------------------------------------------------------------
-    glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
-    glViewport(0, 0, m_width, m_height);
-    glClearColor(clearColor.r, clearColor.g, clearColor.b, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_MULTISAMPLE);
-
-    auto setCommonUniforms = [&](Shader& s) {
-        s.SetVec3("uSkyZenith", lighting.skyZenith);
-        s.SetVec3("uSkyHorizon", lighting.skyHorizon);
-        s.SetVec3("uGroundColor", lighting.groundColor);
-        s.SetVec3("uSunDir", glm::normalize(lighting.sunDirection));
-        s.SetVec3("uSunColor", lighting.sunColor);
-        s.SetFloat("uExposure", lighting.exposure);
-        s.SetFloat("uSunIntensity", lighting.sunIntensity);
-        s.SetVec3("uCameraPos", m_camera.position);
-    };
-
+void Renderer::DrawOpaque(const glm::mat4& lightVP, bool env) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glDisable(GL_BLEND);
     m_pbrShader.Bind();
-    setCommonUniforms(m_pbrShader);
+    SetLightingUniforms(m_pbrShader);
+    m_pbrShader.SetInt("uEnv", env ? 1 : 0);
+    if (env) BindWeatherUniforms(m_pbrShader, 5);
     m_pbrShader.SetMat4("uViewProj", m_viewProj);
     m_pbrShader.SetMat4("uLightViewProj", lightVP);
     m_pbrShader.SetFloat("uAmbient", lighting.ambientIntensity);
@@ -664,27 +725,8 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
         else glEnable(GL_CULL_FACE);
         DrawMesh(cmd);
     }
-
-    glActiveTexture(GL_TEXTURE0);
-
-    // ---- Sky (drawn last at far depth, only where nothing was rendered) ----------------
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
-    m_skyShader.Bind();
-    setCommonUniforms(m_skyShader);
-    m_skyShader.SetMat4("uInvViewProj", glm::inverse(m_viewProj));
-    glBindVertexArray(m_emptyVao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glDepthMask(GL_TRUE);
-    glDepthFunc(GL_LESS);
-
-    // ---- Debug lines -------------------------------------------------------------------
-    DrawLines();
-
-    glBindVertexArray(0);
     glEnable(GL_CULL_FACE);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 } // namespace mage

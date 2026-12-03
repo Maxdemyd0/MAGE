@@ -30,6 +30,7 @@ public:
     void GetFramebufferSize(int& width, int& height) const;
     float GetContentScale() const;
     bool IsMinimized() const;
+    void Restore();
 
     void SetVSync(bool enabled);
     bool VSync() const { return m_vsync; }

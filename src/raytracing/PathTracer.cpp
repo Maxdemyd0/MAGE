@@ -5,6 +5,9 @@
 #include "core/Log.h"
 #include "renderer/GL.h"
 #include "renderer/Renderer.h"
+#include "renderer/EnvironmentRender.h"
+
+#include <glm/gtc/packing.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -32,6 +35,7 @@ void PathTracer::Shutdown() {}
 bool PathTracer::Available() const { return false; }
 uint32_t PathTracer::Render(const std::vector<DrawCommand>&, const Camera&, const LightingSettings&, int, int) { return 0; }
 void PathTracer::ResetAccumulation() {}
+void PathTracer::SetEnvironment(const EnvRenderSettings*) {}
 const PathTracerStats& PathTracer::Stats() const { return m->stats; }
 #else
 
@@ -57,8 +61,10 @@ struct FrameUBO {
     glm::vec4 params1;
     glm::uvec4 size;
     glm::uvec4 counts;
+    glm::vec4 weather;   // x cloud cover, y cloud darkness, z lightning flash, w 1 = surface field present
+    glm::vec4 envField;  // xy field origin (m), z cell size (m), w cells across
 };
-static_assert(sizeof(FrameUBO) == 2 * 64 + 14 * 16);
+static_assert(sizeof(FrameUBO) == 2 * 64 + 16 * 16);
 
 // std430 mirror of 'Instance' in shaders/common.glsl.
 struct GpuInstance {
@@ -161,6 +167,8 @@ struct FrameSlot {
     };
     std::unordered_map<uint64_t, SkinnedBlas> skinned;
     vk::Buffer skinnedVertices, skinnedScratch;
+    vk::Buffer envField;                    // surface field (wet, puddle, snow, top height) as vec4s
+    uint64_t envFieldVersion = ~0ull;
     uint32_t instanceCapacity = 0;
     bool inFlight = false;
     uint64_t sequence = 0;          // submission order
@@ -172,6 +180,7 @@ struct PathTracer::Impl {
     vk::Context ctx;
     PathTracerStats stats;
     bool ready = false;
+    const EnvRenderSettings* environment = nullptr;
 
     // Static geometry (all meshes concatenated) + one BLAS per mesh.
     const MeshLibrary* meshLibrary = nullptr;
@@ -268,6 +277,7 @@ bool PathTracer::Impl::CreatePipelines(const std::filesystem::path& shaderDir) {
     add(23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kBloomLevels);
     add(24, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, TextureLibrary::kMaxTextures);
     add(25, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    add(26, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
 
     VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     lci.bindingCount = static_cast<uint32_t>(bindings.size());
@@ -309,7 +319,7 @@ bool PathTracer::Impl::CreatePipelines(const std::filesystem::path& shaderDir) {
     }
 
     const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kFramesInFlight},
-                                          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * kFramesInFlight},
+                                          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * kFramesInFlight},
                                           {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                           {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, (16 + 3 + kBloomLevels) * kFramesInFlight},
                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (1 + 3 + kBloomLevels + TextureLibrary::kMaxTextures) * kFramesInFlight}};
@@ -546,13 +556,15 @@ void PathTracer::Impl::CreateSlot(FrameSlot& slot) {
     slot.ubo = ctx.CreateBuffer(sizeof(FrameUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
     slot.statsReadback = ctx.CreateBuffer(16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
     slot.skinnedVertices = ctx.CreateBuffer(1 << 16, kSkinnedVertexUsage, vk::MemoryKind::Upload);
+    slot.envField = ctx.CreateBuffer(128 * 128 * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    std::memset(slot.envField.mapped, 0, 128 * 128 * sizeof(glm::vec4));
     EnsureInstanceCapacity(slot, 1024);
 }
 
 void PathTracer::Impl::DestroySlot(FrameSlot& slot) {
     ctx.DestroyAccelerationStructure(slot.tlas);
     for (auto& [id, b] : slot.skinned) ctx.DestroyAccelerationStructure(b.as);
-    for (vk::Buffer* b : {&slot.skinnedVertices, &slot.skinnedScratch, &slot.tlasScratch, &slot.instanceBuffer, &slot.instanceData, &slot.lights, &slot.ubo, &slot.readback, &slot.statsReadback})
+    for (vk::Buffer* b : {&slot.envField, &slot.skinnedVertices, &slot.skinnedScratch, &slot.tlasScratch, &slot.instanceBuffer, &slot.instanceData, &slot.lights, &slot.ubo, &slot.readback, &slot.statsReadback})
         ctx.DestroyBuffer(*b);
     if (slot.fence) vkDestroyFence(ctx.device, slot.fence, nullptr);
     if (slot.queries) vkDestroyQueryPool(ctx.device, slot.queries, nullptr);
@@ -600,23 +612,24 @@ void PathTracer::Impl::WriteSceneDescriptors(FrameSlot& slot) {
     VkWriteDescriptorSetAccelerationStructureKHR asWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     asWrite.accelerationStructureCount = 1;
     asWrite.pAccelerationStructures = &slot.tlas.handle;
-    const VkDescriptorBufferInfo bufferInfos[8] = {{vertices.buffer, 0, VK_WHOLE_SIZE},
+    const VkDescriptorBufferInfo bufferInfos[9] = {{vertices.buffer, 0, VK_WHOLE_SIZE},
                                                    {indices.buffer, 0, VK_WHOLE_SIZE},
                                                    {meshTable.buffer, 0, VK_WHOLE_SIZE},
                                                    {slot.instanceData.buffer, 0, VK_WHOLE_SIZE},
                                                    {slot.ubo.buffer, 0, sizeof(FrameUBO)},
                                                    {slot.lights.buffer, 0, VK_WHOLE_SIZE},
                                                    {exposure.buffer, 0, VK_WHOLE_SIZE},
-                                                   {slot.skinnedVertices.buffer, 0, VK_WHOLE_SIZE}};
-    const uint32_t bufferBindings[8] = {1, 2, 3, 4, 5, 16, 17, 25};
-    VkWriteDescriptorSet writes[9] = {};
+                                                   {slot.skinnedVertices.buffer, 0, VK_WHOLE_SIZE},
+                                                   {slot.envField.buffer, 0, VK_WHOLE_SIZE}};
+    const uint32_t bufferBindings[9] = {1, 2, 3, 4, 5, 16, 17, 25, 26};
+    VkWriteDescriptorSet writes[10] = {};
     writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &asWrite, slot.descriptorSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR};
-    for (uint32_t i = 0; i < 8; ++i) {
+    for (uint32_t i = 0; i < 9; ++i) {
         writes[i + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, slot.descriptorSet, bufferBindings[i], 0, 1,
                          bufferBindings[i] == 5 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
         writes[i + 1].pBufferInfo = &bufferInfos[i];
     }
-    vkUpdateDescriptorSets(ctx.device, 9, writes, 0, nullptr);
+    vkUpdateDescriptorSets(ctx.device, 10, writes, 0, nullptr);
 }
 
 void PathTracer::Impl::DestroyTargets() {
@@ -844,6 +857,7 @@ void PathTracer::Shutdown() {
 bool PathTracer::Available() const { return m->ready; }
 const PathTracerStats& PathTracer::Stats() const { return m->stats; }
 void PathTracer::ResetAccumulation() { m->resetRequested = true; }
+void PathTracer::SetEnvironment(const EnvRenderSettings* environment) { m->environment = environment; }
 
 uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Camera& camera, const LightingSettings& lighting,
                             int outputWidth, int outputHeight) {
@@ -1045,6 +1059,13 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     settingsHash.Add(settings.depthOfField);
     settingsHash.Add(settings.fStop);
     settingsHash.Add(settings.focusDistance);
+    const EnvRenderSettings* env = s.environment;
+    if (env) { // weather changes restart accumulation (quantized so slow drifts do not every frame)
+        settingsHash.Add(std::round(env->cloudCover * 50.0f));
+        settingsHash.Add(std::round(env->cloudDarkness * 20.0f));
+        settingsHash.Add(std::round(env->lightning * 20.0f));
+        settingsHash.Add(static_cast<float>(env->fieldVersion / 5));
+    }
 
     const float tol = std::max(settings.staticTolerance, 0.0f);
     const bool cameraStatic = glm::all(glm::lessThanEqual(glm::abs(camera.position - s.baselineCamPos), glm::vec3(tol))) &&
@@ -1102,6 +1123,21 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
                                  (settings.aerialPerspective ? kCameraAerial : 0u);
     ubo.counts = glm::uvec4(static_cast<uint32_t>(s.lightScratch.size()), settings.bloomIntensity > 0.0f ? kBloomLevels : 0, cameraFlags,
                             glm::floatBitsToUint(2.0f * std::tan(glm::radians(camera.fovDegrees) * 0.5f) / static_cast<float>(h)));
+    ubo.weather = glm::vec4(0.0f);
+    ubo.envField = glm::vec4(0.0f);
+    if (env) {
+        ubo.weather = glm::vec4(env->cloudCover, env->cloudDarkness, env->lightning, env->field ? 1.0f : 0.0f);
+        if (env->field && env->fieldSize == 128) {
+            ubo.envField = glm::vec4(env->fieldOrigin, env->fieldCell, 128.0f);
+            if (slot->envFieldVersion != env->fieldVersion) {
+                auto* dst = static_cast<glm::vec4*>(slot->envField.mapped);
+                for (int i = 0; i < 128 * 128; ++i)
+                    dst[i] = glm::vec4(glm::unpackHalf1x16(env->field[i * 4]), glm::unpackHalf1x16(env->field[i * 4 + 1]),
+                                       glm::unpackHalf1x16(env->field[i * 4 + 2]), glm::unpackHalf1x16(env->field[i * 4 + 3]));
+                slot->envFieldVersion = env->fieldVersion;
+            }
+        }
+    }
     std::memcpy(slot->ubo.mapped, &ubo, sizeof(ubo));
 
     // Atmosphere LUTs that only depend on the medium (not the sun): rebuild when it changes.

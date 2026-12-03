@@ -141,7 +141,7 @@ void SectorStreamer::GenerateProcedural(const SectorCoord& coord, SectorData& ou
                           (static_cast<uint64_t>(static_cast<uint32_t>(coord.z)) * 19349663ull) ^ m_config.seed;
     Rng rng(seed);
 
-    // Generate as JSON and run it through the same parser the on-disk sectors use.
+    // Generate as JSON and run it through the same parser the on-disk sectors use (surfaces are added at the end).
     json root;
     root["sector"] = json::array({coord.x, coord.z});
     json& entities = root["entities"];
@@ -227,6 +227,10 @@ void SectorStreamer::GenerateProcedural(const SectorCoord& coord, SectorData& ou
         }
     }
 
+    for (json& e : entities) { // environment surface materials
+        const std::string name = e.value("name", std::string());
+        e["surface"] = name == "Building" ? "brick" : name == "LampPost" ? "metal" : name == "Crate" ? "wood" : "concrete";
+    }
     std::string error;
     if (ParseSectorJson(root.dump(), out, &error)) out.source = SectorSource::Procedural;
     else Log::Error("Procedural sector ({},{}) failed: {}", coord.x, coord.z, error);
@@ -353,6 +357,8 @@ bool SectorStreamer::ParseSectorJson(const std::string& text, SectorData& out, s
             out.coord.z = (*it)[1].get<int32_t>();
         }
         out.entities.clear();
+        out.environment.clear();
+        if (auto it = root.find("environment"); it != root.end() && it->is_object()) out.environment = it->dump();
         if (auto it = root.find("entities"); it != root.end() && it->is_array()) {
             out.entities.reserve(it->size());
             for (const json& e : *it) {
@@ -376,6 +382,10 @@ bool SectorStreamer::ParseSectorJson(const std::string& text, SectorData& out, s
                 d.animationFiles = e.value("animationFiles", std::vector<std::string>());
                 d.physics = ParsePhysics(e.value("physics", std::string("static")));
                 d.mass = e.value("mass", 0.0f);
+                d.surface = e.value("surface", std::string());
+                d.sound = e.value("sound", std::string());
+                d.soundVolume = e.value("soundVolume", 1.0f);
+                d.soundRange = e.value("soundRange", 40.0f);
                 out.entities.push_back(std::move(d));
             }
         }
@@ -398,8 +408,15 @@ std::string SectorStreamer::SectorToJson(const SectorData& data) {
                             {"transmission", d.transmission}, {"ior", d.ior}, {"model", d.model}, {"texture", d.texture},
                             {"script", d.script}, {"animation", d.animation}, {"animationFiles", d.animationFiles},
                             {"physics", PhysicsName(d.physics)}, {"mass", d.mass}});
+        if (!d.surface.empty()) entities.back()["surface"] = d.surface;
+        if (!d.sound.empty()) {
+            entities.back()["sound"] = d.sound;
+            entities.back()["soundVolume"] = d.soundVolume;
+            entities.back()["soundRange"] = d.soundRange;
+        }
     }
     root["entities"] = std::move(entities);
+    if (!data.environment.empty()) root["environment"] = json::parse(data.environment);
     return root.dump(2);
 }
 

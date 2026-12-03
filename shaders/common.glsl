@@ -49,6 +49,8 @@ layout(std140, set = 0, binding = 5) uniform Frame {
     vec4 params1;        // x luminance scale, y max history, z color sigma, w moving min alpha
     uvec4 size;          // x width, y height, z instance count, w atrous iterations
     uvec4 counts;        // x light count, y bloom levels, z camera flags, w pixel spread angle (float bits)
+    vec4 weather;        // x cloud cover, y cloud darkness, z lightning flash, w surface field present
+    vec4 envField;       // xy origin (m), z cell size (m), w cells across (0 = none)
 } ubo;
 
 const uint FLAG_STATIC = 1u;
@@ -91,6 +93,23 @@ layout(set = 0, binding = 23) uniform sampler2D bloomTex[6];
 layout(set = 0, binding = 24) uniform sampler2D materialTex[1024];
 
 layout(std430, set = 0, binding = 25) readonly buffer SkinnedVertices { float skinnedVertices[]; };
+layout(std430, set = 0, binding = 26) readonly buffer EnvField { vec4 envField[]; }; // wet, puddle mm, snow mm, top height
+
+// Surface field (rain, puddles, snow) at a world position; w = top surface height (-1e9 outside).
+vec4 EnvFieldAt(vec3 p) {
+    if (ubo.envField.w < 1.0) return vec4(0.0, 0.0, 0.0, -1e9);
+    vec2 g = (p.xz - ubo.envField.xy) / ubo.envField.z - 0.5;
+    int n = int(ubo.envField.w);
+    ivec2 i0 = ivec2(floor(g));
+    vec2 f = g - vec2(i0);
+    if (any(lessThan(i0, ivec2(0))) || any(greaterThanEqual(i0 + 1, ivec2(n)))) return vec4(0.0, 0.0, 0.0, -1e9);
+    vec4 a = envField[i0.y * n + i0.x], b = envField[i0.y * n + i0.x + 1];
+    vec4 c = envField[(i0.y + 1) * n + i0.x], d = envField[(i0.y + 1) * n + i0.x + 1];
+    vec4 v = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    ivec2 nearest = clamp(ivec2(floor(g + 0.5)), ivec2(0), ivec2(n - 1));
+    v.w = envField[nearest.y * n + nearest.x].w;
+    return v;
+}
 
 layout(push_constant) uniform Push { ivec4 pass; } pc;
 

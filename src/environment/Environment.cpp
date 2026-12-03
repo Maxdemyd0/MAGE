@@ -26,7 +26,7 @@ constexpr int kCellsPerChunk = kChunkCells * kChunkCells;
 constexpr int kFieldTexture = 128;          // cells across the render texture
 constexpr double kHistoryStep = 300.0;      // game seconds between weather history samples
 constexpr double kHistoryLength = 7.0 * 86400.0;
-constexpr uint64_t kVegetationTag = 1ull << 62; // userData flag of tree trunk bodies
+constexpr uint64_t kVegetationTag = kVegetationBodyTag;
 
 float Smoothstep(float a, float b, float x) {
     const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);

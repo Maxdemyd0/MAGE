@@ -139,6 +139,10 @@ struct CharacterComponent {
     glm::vec3 currPosition{0.0f};
     float prevHeading = 0.0f;
     float heading = 0.0f;
+    // Footsteps (environment audio): distance walked since the last step.
+    bool footsteps = true;
+    float stepDistance = 0.0f;
+    float waterDepth = 0.0f;         // at the feet, after the last fixed step (wading / swimming)
 };
 
 // Navigation handles of a character or vehicle, managed by the engine. Characters become steered
@@ -147,6 +151,42 @@ struct NavAgentComponent {
     uint32_t handles[2] = {0xFFFFFFFFu, 0xFFFFFFFFu}; // NavWorld handles (long vehicles use two circles)
     bool steered = false;
     bool drives = false;             // wrote the character's velocity in the last step
+};
+
+// Environment surface material of a static body (wetness, puddles, snow, grip, footsteps, acoustics).
+// The id comes from EnvironmentSystem::FindMaterial; Engine::SpawnPrimitive sets it from SpawnDesc::surface.
+struct SurfaceComponent {
+    uint8_t material = 0xFF;
+};
+
+// A sound that follows the entity. The engine creates the emitter on the next frame and destroys it
+// with the entity (safe while sectors stream in and out).
+struct AudioSourceComponent {
+    std::string file;                // path or "mage://..." built-in sound
+    float volume = 1.0f, pitch = 1.0f;
+    float minDistance = 2.0f, maxDistance = 40.0f;
+    bool loop = true, spatial = true, occlusion = true, outdoor = false, playing = true;
+    uint8_t bus = 1;                 // AudioBus (1 = Effects)
+    int priority = 128;
+    glm::vec3 offset{0.0f};
+    uint32_t emitter = 0;            // AudioEngine handle (managed)
+};
+
+// The audio listener follows this entity (otherwise the camera).
+struct AudioListenerComponent {
+    glm::vec3 offset{0.0f, 1.6f, 0.0f};
+};
+
+// Environmental particles emitted at the entity (chimney smoke, sparks, a fountain's mist).
+struct ParticleEmitterComponent {
+    uint8_t kind = 1;                // ParticleKind (1 = smoke)
+    float rate = 20.0f;
+    float lifetime = 4.0f;
+    float size = 0.4f;
+    glm::vec3 offset{0.0f};
+    glm::vec3 velocity{0.0f, 1.0f, 0.0f};
+    glm::vec4 color{0.6f, 0.6f, 0.6f, 0.5f};
+    bool enabled = true;
 };
 
 struct VehicleComponent {

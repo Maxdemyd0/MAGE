@@ -25,6 +25,7 @@ class MeshLibrary;
 class TextureLibrary;
 struct DrawCommand;
 struct LightingSettings;
+struct EnvRenderSettings;
 
 struct PathTracerSettings {
     // Light transport
@@ -106,6 +107,8 @@ public:
     uint32_t Render(const std::vector<DrawCommand>& commands, const Camera& camera, const LightingSettings& lighting,
                     int outputWidth, int outputHeight);
     void ResetAccumulation();
+    // Weather for the next frames (wet / snowy materials, overcast sky, lightning); null = none.
+    void SetEnvironment(const EnvRenderSettings* environment);
 
     PathTracerSettings settings;
     const PathTracerStats& Stats() const;

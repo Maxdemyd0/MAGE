@@ -19,6 +19,7 @@ public:
     Shader& operator=(const Shader&) = delete;
 
     bool Create(const char* name, const char* vertexSource, const char* fragmentSource);
+    bool CreateCompute(const char* name, const char* computeSource); // OpenGL 4.3+
     void Destroy();
     void Bind() const;
     bool Valid() const { return m_program != 0; }
@@ -31,6 +32,8 @@ public:
     void SetVec4(const char* name, const glm::vec4& v);
     void SetMat3(const char* name, const glm::mat3& m);
     void SetMat4(const char* name, const glm::mat4& m);
+    void SetFloatArray(const char* name, const float* v, int count);
+    void SetVec4Array(const char* name, const glm::vec4* v, int count);
 
 private:
     unsigned int m_program = 0;

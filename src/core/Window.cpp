@@ -38,6 +38,7 @@ bool Window::Create(const std::string& title, int width, int height, bool vsync,
         glfwWindowHint(GLFW_SAMPLES, 4);
         glfwWindowHint(GLFW_FOCUSED, takeFocus ? GLFW_TRUE : GLFW_FALSE);
         glfwWindowHint(GLFW_FOCUS_ON_SHOW, takeFocus ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_VISIBLE, takeFocus ? GLFW_TRUE : GLFW_FALSE); // automated runs render off screen
 #ifndef NDEBUG
         glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
 #endif
@@ -90,6 +91,8 @@ float Window::GetContentScale() const {
     glfwGetWindowContentScale(m_window, &sx, &sy);
     return sx > 0.0f ? sx : 1.0f;
 }
+
+void Window::Restore() { if (m_window) glfwRestoreWindow(m_window); }
 
 bool Window::IsMinimized() const {
     return glfwGetWindowAttrib(m_window, GLFW_ICONIFIED) != 0;

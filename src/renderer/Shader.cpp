@@ -65,6 +65,31 @@ bool Shader::Create(const char* name, const char* vertexSource, const char* frag
     return true;
 }
 
+bool Shader::CreateCompute(const char* name, const char* source) {
+    Destroy();
+    m_name = name;
+    if (!glDispatchCompute) return false;
+    const GLuint cs = Compile(name, GL_COMPUTE_SHADER, source);
+    if (!cs) return false;
+    m_program = glCreateProgram();
+    glAttachShader(m_program, cs);
+    glLinkProgram(m_program);
+    glDeleteShader(cs);
+    GLint ok = 0;
+    glGetProgramiv(m_program, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        GLint len = 0;
+        glGetProgramiv(m_program, GL_INFO_LOG_LENGTH, &len);
+        std::vector<char> log(static_cast<size_t>(len > 1 ? len : 1));
+        glGetProgramInfoLog(m_program, len, nullptr, log.data());
+        Log::Error("Shader '{}' failed to link:\n{}", name, log.data());
+        glDeleteProgram(m_program);
+        m_program = 0;
+        return false;
+    }
+    return true;
+}
+
 void Shader::Destroy() {
     if (m_program && glDeleteProgram) glDeleteProgram(m_program);
     m_program = 0;
@@ -88,5 +113,7 @@ void Shader::SetVec3(const char* n, const glm::vec3& v) { glUniform3fv(Location(
 void Shader::SetVec4(const char* n, const glm::vec4& v) { glUniform4fv(Location(n), 1, glm::value_ptr(v)); }
 void Shader::SetMat3(const char* n, const glm::mat3& m) { glUniformMatrix3fv(Location(n), 1, GL_FALSE, glm::value_ptr(m)); }
 void Shader::SetMat4(const char* n, const glm::mat4& m) { glUniformMatrix4fv(Location(n), 1, GL_FALSE, glm::value_ptr(m)); }
+void Shader::SetFloatArray(const char* n, const float* v, int count) { if (glUniform1fv) glUniform1fv(Location(n), count, v); }
+void Shader::SetVec4Array(const char* n, const glm::vec4* v, int count) { glUniform4fv(Location(n), count, glm::value_ptr(v[0])); }
 
 } // namespace mage

@@ -59,6 +59,14 @@ struct LightingSettings {
     float shadowDistance = 70.0f;
 };
 
+struct EnvironmentRenderStats {
+    bool active = false;
+    uint32_t grassInstances = 0, bushInstances = 0, treeInstances = 0, vegetationDraws = 0;
+    uint32_t waterBodies = 0, particles = 0, precipitation = 0, emitterSpawns = 0;
+    bool gpuParticles = false;
+    uint32_t ptTrees = 0, ptWater = 0;   // extra path traced instances
+};
+
 struct RenderStats {
     uint32_t submitted = 0;
     uint32_t drawn = 0;
@@ -78,7 +86,8 @@ struct RenderTarget {
 
 class MAGE_API Renderer {
 public:
-    Renderer() = default;
+    struct EnvGpu; // GPU resources of the environment render path (RendererEnvironment.cpp)
+    Renderer();
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
@@ -100,6 +109,7 @@ public:
     RenderTarget& GetViewportTarget(int width, int height);
 
     const RenderStats& Stats() const { return m_stats; }
+    const EnvironmentRenderStats& EnvironmentStats() const { return m_envStats; }
     const glm::mat4& ViewProjection() const { return m_viewProj; }
 
     // Hardware path tracer (unavailable when the GPU or the build lacks Vulkan ray queries).
@@ -108,6 +118,7 @@ public:
     bool pathTracing = true; // use the path tracer when available, otherwise the raster pipeline
 
     LightingSettings lighting;
+    const struct EnvRenderSettings* environment = nullptr; // set every frame by the engine (null = no environment)
     bool frustumCulling = true;
     glm::vec3 clearColor{0.1f, 0.1f, 0.12f};
 
@@ -117,6 +128,25 @@ private:
         glm::vec3 color;
     };
 
+    void SetLightingUniforms(Shader& s);
+    void RenderShadowPass(const glm::mat4& lightVP);
+    void DrawOpaque(const glm::mat4& lightVP, bool environment);
+    // Environment render path (RendererEnvironment.cpp).
+    std::unique_ptr<EnvGpu> m_env;
+    bool EnsureEnvironmentGpu();
+    void ShutdownEnvironmentGpu();
+    void BindWeatherUniforms(Shader& s, int unit);
+    void RenderRasterEnvironment(uint32_t target);
+    void OverlayPathTracedEnvironment(uint32_t target);
+    void SubmitEnvironmentPathTraced();
+    void UpdateVegetationBuffers();
+    void DrawVegetation(const glm::mat4& lightVP, bool grassOnly);
+    void DrawVegetationShadows(const glm::mat4& lightVP);
+    void DrawEnvironmentSky();
+    void DrawWater(const glm::mat4& lightVP);
+    void SimulateParticles();
+    void DrawParticles();
+    void Composite(uint32_t target, const glm::mat4& lightVP, bool overlay);
     bool CreateShadowMap(int size);
     void DestroyRenderTarget(RenderTarget& rt);
     glm::mat4 ComputeLightViewProjection() const;
@@ -158,6 +188,7 @@ private:
     int m_width = 1;
     int m_height = 1;
     RenderStats m_stats;
+    EnvironmentRenderStats m_envStats;
     bool m_initialized = false;
 };
 

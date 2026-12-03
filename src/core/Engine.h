@@ -25,6 +25,7 @@
 #include "core/ECS.h"
 #include "core/Input.h"
 #include "core/Profiler.h"
+#include "environment/Environment.h"
 
 namespace mage {
 
@@ -37,6 +38,12 @@ class AssetManager;
 class AudioEngine;
 class AnimationSystem;
 class NavWorld;
+class EnvironmentSystem;
+class EnvironmentAudio;
+class WaterPhysics;
+struct EnvRenderSettings;
+struct FootstepEvent;
+struct ParticleBurst;
 struct SectorData;
 struct SectorCoord;
 struct VehicleDesc;
@@ -54,9 +61,15 @@ struct EngineConfig {
     bool enableStreaming = true;
     bool enablePathTracing = true;  // Vulkan RT path tracer when the GPU supports it
     bool background = false;        // don't take window focus / keyboard (automated runs)
+    bool enableEnvironment = true;  // time of day, weather, surface field, water, vegetation, environment audio
+    bool audioDevice = true;        // false: mix silently in real time (null device)
+    std::filesystem::path environmentFile;  // empty = <assets>/environment/default.json when it exists
+    std::filesystem::path sectorDirectory;  // empty = <assets>/sectors
     std::filesystem::path assetDirectory;   // empty = auto (<exe>/assets, then source tree)
     std::filesystem::path scriptDirectory;  // empty = <exe>/Scripts
 };
+
+
 
 enum class SpawnPhysics : uint8_t { None, Static, Kinematic, Dynamic, Character };
 
@@ -85,6 +98,10 @@ struct SpawnDesc {
     float mass = 0.0f;              // 0 = from volume
     float friction = 0.6f;
     float restitution = 0.1f;
+    std::string surface;            // environment surface material ("asphalt", "grass", "metal", ...)
+    std::string sound;              // looping positional sound attached to the entity
+    float soundVolume = 1.0f;
+    float soundRange = 40.0f;
 };
 
 struct FrameStats {
@@ -151,6 +168,16 @@ public:
     AudioEngine& GetAudio() { return *m_audio; }
     AnimationSystem& GetAnimation() { return *m_animation; }
     NavWorld& GetNavigation() { return *m_navigation; }
+    EnvironmentSystem& GetEnvironment() { return *m_environment; }
+    EnvironmentAudio& GetEnvironmentAudio() { return *m_envAudio; }
+    WaterPhysics& GetWaterPhysics() { return *m_water; }
+    const EnvRenderSettings& GetEnvironmentRender() const { return *m_envRender; }
+    bool EnvironmentEnabled() const { return m_config.enableEnvironment; }
+    // Surface material of a collision body's owner (entity SurfaceComponent; kNoSurface = default).
+    uint8_t SurfaceOf(uint64_t bodyUserData) const;
+    void AddParticleBurst(const ParticleBurst& burst);
+    // Loads an environment configuration file (time, weather, materials, water, vegetation, ...).
+    bool LoadEnvironment(const std::filesystem::path& file);
 
     // Walks a character to a point, around obstacles. Returns false if the entity is not a character.
     bool NavigateTo(Entity e, const glm::vec3& target, float speed, float stopDistance);
@@ -189,6 +216,8 @@ public:
     float timeScale = 1.0f;
     bool drawPhysicsDebug = false;
     bool drawNavMesh = false;
+    bool drawAudioDebug = false;     // emitters, audibility, occlusion, zones
+    bool drawEnvironmentDebug = false; // surface field cells, water bodies, weather / fog volumes
     bool drawPhysicsConstraints = true;
     bool drawPhysicsBounds = false;
 
@@ -209,6 +238,15 @@ private:
     void DestroyEntityNow(Entity entity);
     void OnSectorLoaded(const SectorData& data);
     void OnSectorUnloaded(const SectorCoord& coord);
+    void InitEnvironment();
+    void UpdateEnvironment(float dt);
+    void EnvironmentFixedStep(float dt);
+    void UpdateAudioSources(float dt);
+    void UpdateVehicleAudio();
+    void SyncTreeBodies();
+    void SubmitEnvironment();
+    void DrawEnvironmentDebug();
+    void ProcessFootsteps();
     void WriteScreenshot(int width, int height);
 
     EngineConfig m_config;
@@ -222,6 +260,18 @@ private:
     std::unique_ptr<AudioEngine> m_audio;
     std::unique_ptr<AnimationSystem> m_animation;
     std::unique_ptr<NavWorld> m_navigation;
+    std::unique_ptr<EnvironmentSystem> m_environment;
+    std::unique_ptr<EnvironmentAudio> m_envAudio;
+    std::unique_ptr<WaterPhysics> m_water;
+    std::unique_ptr<EnvRenderSettings> m_envRender;
+    std::vector<FootstepEvent> m_pendingFootsteps;
+    std::vector<ParticleBurst> m_pendingBursts;
+    std::unordered_map<uint64_t, uint32_t> m_treeBodies;     // vegetation key -> BodyHandle
+    std::vector<VegetationInstance> m_vegetationCache;
+    glm::vec3 m_vegetationCenter{1e9f};
+    uint64_t m_vegetationVersion = ~0ull;
+    glm::vec3 m_lastListener{0.0f};
+    bool m_haveListener = false;
     struct FontEntry { std::string key; std::filesystem::path file; float size; void* font = nullptr; };
     struct Label { std::string text; glm::vec2 position; float size; glm::vec4 color; int font; };
     std::vector<FontEntry> m_fonts;
@@ -236,11 +286,13 @@ private:
 
     std::vector<Entity> m_destroyQueue;
     std::unordered_map<uint64_t, std::vector<Entity>> m_sectorEntities;
+    std::unordered_map<uint64_t, size_t> m_sectorVegetation;
     Entity m_streamingFocus = NullEntity;
     Entity m_cameraTarget = NullEntity;
     bool m_scriptsStarted = false;
     std::filesystem::path m_screenshotPath;
     int m_screenshotCounter = 0;
+    uint64_t m_minimizedFrames = 0;
 
     int m_viewportWidth = 1280;
     int m_viewportHeight = 720;

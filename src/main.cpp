@@ -24,8 +24,15 @@
 //    --autodrive          demo autopilot: injects W/D key presses (exercises C++ -> C# -> Jolt)
 //    --quit-after <s>     exit after <s> seconds (smoke tests / CI)
 //    --screenshot <file>  save a .bmp of the last frame before quitting
+//    --resolution <WxH>   window size, e.g. 2560x1440
+//    --environment <file> environment configuration (time, weather, materials, water, vegetation, ...)
+//    --time <hours>       time of day;  --time-scale <x> game seconds per real second
+//    --weather <name>     clear partly_cloudy overcast rain heavy_rain thunderstorm snow fog
+//    --quality <q>        environment quality: low medium high ultra
+//    --no-environment     disable weather, time of day, water, vegetation and environment audio
 // =============================================================================
 #include "core/Engine.h"
+#include "environment/Environment.h"
 #include "navigation/NavWorld.h"
 #include "core/Log.h"
 #include "physics/PhysicsWorld.h"
@@ -56,6 +63,9 @@ int main(int argc, char** argv) {
     int modelCount = 1;                      // --model-count <n>
     std::string loadModel, fontPath; // --load-model <file>, --font <file>: preview imported assets
     std::string screenshotPath;
+    double timeOfDay = -1.0;
+    float timeScaleArg = -1.0f;
+    std::string weather, quality;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--quit-after" && i + 1 < argc) quitAfterSeconds = std::atof(argv[++i]);
@@ -77,12 +87,28 @@ int main(int argc, char** argv) {
         else if (arg == "--raster") config.enablePathTracing = false;
         else if (arg == "--background") config.background = true;
         else if (arg == "--sun-elevation" && i + 1 < argc) sunElevation = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--resolution" && i + 1 < argc) { const std::string r = argv[++i]; const auto x = r.find('x'); if (x != std::string::npos) { config.width = std::atoi(r.substr(0, x).c_str()); config.height = std::atoi(r.substr(x + 1).c_str()); } }
+        else if (arg == "--environment" && i + 1 < argc) config.environmentFile = argv[++i];
+        else if (arg == "--time" && i + 1 < argc) timeOfDay = std::atof(argv[++i]);
+        else if (arg == "--time-scale" && i + 1 < argc) timeScaleArg = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--weather" && i + 1 < argc) weather = argv[++i];
+        else if (arg == "--quality" && i + 1 < argc) quality = argv[++i];
+        else if (arg == "--no-environment") config.enableEnvironment = false;
     }
 
     mage::Engine engine;
     if (!engine.Init(config)) {
         mage::Log::Error("Engine failed to initialize");
         return 1;
+    }
+
+    if (engine.EnvironmentEnabled()) {
+        mage::EnvironmentSystem& env = engine.GetEnvironment();
+        if (timeOfDay >= 0.0) env.SetTimeOfDay(timeOfDay);
+        if (timeScaleArg >= 0.0f) env.SetTimeScale(timeScaleArg);
+        if (!weather.empty()) env.SetWeather(mage::WeatherFromName(weather), 0.0f);
+        if (!quality.empty()) env.SetQuality(quality == "low" ? mage::EnvironmentQuality::Low : quality == "medium" ? mage::EnvironmentQuality::Medium
+                                             : quality == "ultra" ? mage::EnvironmentQuality::Ultra : mage::EnvironmentQuality::High);
     }
 
     mage::Testbed testbed;
@@ -183,7 +209,7 @@ int main(int argc, char** argv) {
             engine.RequestQuit();
         }
 
-        if (input.IsKeyPressedRaw(GLFW_KEY_ESCAPE)) engine.RequestQuit();
+        if (!config.background && input.IsKeyPressedRaw(GLFW_KEY_ESCAPE)) engine.RequestQuit();
         if (input.IsKeyPressed(GLFW_KEY_TAB)) showTuning = !showTuning;
         testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
     };

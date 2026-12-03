@@ -61,6 +61,10 @@ struct SectorEntityDesc {
     std::string texture;
     SectorPhysics physics = SectorPhysics::Static;
     float mass = 0.0f;
+    std::string surface;           // environment surface material ("asphalt", "grass", ...)
+    std::string sound;             // looping positional sound attached to the entity
+    float soundVolume = 1.0f;
+    float soundRange = 40.0f;
 };
 
 enum class SectorSource : uint8_t { File, Procedural, Empty };
@@ -69,6 +73,7 @@ struct SectorData {
     SectorCoord coord;
     SectorSource source = SectorSource::Empty;
     std::vector<SectorEntityDesc> entities;
+    std::string environment;       // JSON object: water, vegetation, fog, sounds, zones, particles (sector-relative)
     double loadMs = 0.0;
 };
 

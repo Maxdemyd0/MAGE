@@ -34,6 +34,7 @@ struct EnvRenderSettings;
 // ============================================================================ Surface materials
 using SurfaceId = uint8_t;
 inline constexpr SurfaceId kNoSurface = 0xFF;
+inline constexpr uint64_t kVegetationBodyTag = 1ull << 62; // userData flag of tree trunk bodies
 
 struct SurfaceMaterial {
     std::string name = "concrete";

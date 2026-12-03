@@ -100,6 +100,28 @@ inline constexpr GLenum GL_DEBUG_SEVERITY_MEDIUM = 0x9147;
 inline constexpr GLenum GL_DEBUG_SEVERITY_LOW = 0x9148;
 inline constexpr GLenum GL_DEBUG_OUTPUT = 0x92E0;
 inline constexpr GLenum GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B;
+inline constexpr GLenum GL_RGBA16F = 0x881A;
+inline constexpr GLenum GL_RGBA32F = 0x8814;
+inline constexpr GLenum GL_R32F = 0x822E;
+inline constexpr GLenum GL_HALF_FLOAT = 0x140B;
+inline constexpr GLenum GL_READ_FRAMEBUFFER = 0x8CA8;
+inline constexpr GLenum GL_DRAW_FRAMEBUFFER = 0x8CA9;
+inline constexpr GLenum GL_ONE = 1;
+inline constexpr GLenum GL_ZERO = 0;
+inline constexpr GLenum GL_SRC_COLOR = 0x0300;
+inline constexpr GLenum GL_ALWAYS = 0x0207;
+inline constexpr GLenum GL_GREATER = 0x0204;
+inline constexpr GLenum GL_TRIANGLE_STRIP = 0x0005;
+inline constexpr GLenum GL_COMPUTE_SHADER = 0x91B9;
+inline constexpr GLenum GL_SHADER_STORAGE_BUFFER = 0x90D2;
+inline constexpr GLbitfield GL_SHADER_STORAGE_BARRIER_BIT = 0x00002000;
+inline constexpr GLbitfield GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT = 0x00000001;
+inline constexpr GLbitfield GL_TEXTURE_FETCH_BARRIER_BIT = 0x00000008;
+inline constexpr GLenum GL_MIRRORED_REPEAT = 0x8370;
+inline constexpr GLenum GL_COLOR_ATTACHMENT1 = 0x8CE1;
+inline constexpr GLenum GL_TIME_ELAPSED = 0x88BF;
+inline constexpr GLenum GL_QUERY_RESULT = 0x8866;
+inline constexpr GLenum GL_QUERY_RESULT_AVAILABLE = 0x8867;
 
 // ---- entry points (X-macro: return type, name without "gl", parameter list) ----
 #define MAGE_GL_REQUIRED_FUNCTIONS(X)                                                                         \
@@ -171,7 +193,16 @@ inline constexpr GLenum GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B;
     X(void, DeleteRenderbuffers, (GLsizei n, const GLuint* ids))                                                  X(void, PixelStorei, (GLenum pname, GLint param))                                                             X(void, ReadPixels, (GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* data))
 
 #define MAGE_GL_OPTIONAL_FUNCTIONS(X) \
-    X(void, DebugMessageCallback, (GLDEBUGPROC callback, const void* userParam))
+    X(void, DebugMessageCallback, (GLDEBUGPROC callback, const void* userParam)) \
+    X(void, BlitFramebuffer, (GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield mask, GLenum filter)) \
+    X(void, DrawElementsInstanced, (GLenum mode, GLsizei count, GLenum type, const void* indices, GLsizei instances)) \
+    X(void, DrawArraysInstanced, (GLenum mode, GLint first, GLsizei count, GLsizei instances)) \
+    X(void, VertexAttribDivisor, (GLuint index, GLuint divisor)) \
+    X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z)) \
+    X(void, BindBufferBase, (GLenum target, GLuint index, GLuint buffer)) \
+    X(void, MemoryBarrier, (GLbitfield barriers)) \
+    X(void, Uniform1fv, (GLint loc, GLsizei count, const GLfloat* v)) \
+    X(void, ColorMask, (GLboolean r, GLboolean g, GLboolean b, GLboolean a))
 
 #define MAGE_GL_DECLARE(ret, name, args)        \
     using PFN_gl##name = ret(MAGE_GLAPI*) args; \
