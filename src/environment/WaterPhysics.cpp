@@ -23,7 +23,7 @@ int WaterPhysics::Step(PhysicsWorld& physics, const EnvironmentSystem& env, floa
             glm::quat q;
             physics.GetBodyTransform(h, p, q);
             glm::vec3 normal;
-            const float surface = level + GerstnerHeight(env.Waves(static_cast<int>(b)), {p.x, p.z}, env.GameTime(), &normal);
+            const float surface = level + GerstnerHeight(env.Waves(static_cast<int>(b)), {p.x, p.z}, env.WaveTime(), &normal);
             const glm::vec3 lo = physics.GetBodyBoundsMin(h);
             if (lo.y > surface) continue;
             const glm::vec3 flow(w.flow.x, 0.0f, w.flow.y);

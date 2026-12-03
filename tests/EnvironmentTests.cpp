@@ -7,6 +7,7 @@
 #include "physics/PhysicsWorld.h"
 #include "renderer/EnvironmentRender.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -453,6 +454,87 @@ void TestVegetation() {
     CHECK(v1.size() == v2.size() && !v1.empty() && v1[0].position == v2[0].position);
 }
 
+// Sector streaming: the geometry under a cell goes away and comes back; the cell's water stays.
+void TestSectorReload() {
+    PhysicsWorld physics;
+    physics.Init(4096, 1);
+    BodyDesc base;
+    base.position = {0, -10.5f, 0};
+    base.halfExtents = {400, 0.5f, 400};
+    physics.CreateBody(base);                                   // deep bedrock
+    BodyDesc slab;
+    slab.position = {0, -0.5f, 0};
+    slab.halfExtents = {48, 0.5f, 48};
+    slab.userData = 1;
+    BodyHandle sector = physics.CreateBody(slab);
+    EnvironmentConfig cfg;
+    cfg.clock.timeScale = 1.0f;
+    cfg.clock.timeOfDay = 20.0;                                 // evening: slow drying
+    cfg.quality = EnvironmentQuality::Low;
+    EnvironmentSystem env;
+    env.Init(&physics, cfg, 0);
+    const SurfaceId asphalt = env.FindMaterial("asphalt");
+    env.SetSurfaceLookup([&](uint64_t u) { return u == 1 ? asphalt : kNoSurface; });
+    env.ConfigChanged();
+    for (int i = 0; i < 60; ++i) env.Update(0.05f, {});
+    env.SetWeather(WeatherType::Rain, 0.0f);
+    env.AdvanceGameTime(1800.0, {});
+    const float before = env.SampleSurface({5, 0.1f, 5}).water;
+    CHECK(before > 0.5f);
+    physics.DestroyBody(sector);                                // unload
+    env.SetWeather(WeatherType::Clear, 0.0f);
+    for (int i = 0; i < 60; ++i) env.Update(0.05f, {});
+    CHECK(env.SampleSurface({5, 0.1f, 5}).topHeight < -9.0f);   // only bedrock now
+    sector = physics.CreateBody(slab);                          // reload
+    for (int i = 0; i < 60; ++i) env.Update(0.05f, {});
+    const SurfaceSample after = env.SampleSurface({5, 0.1f, 5});
+    CHECK_NEAR(after.topHeight, 0.0, 0.01);
+    CHECK(after.material == asphalt);
+    CHECK(after.water > before * 0.8f);                         // a few minutes of evening drying only
+}
+
+// Long run: a month of accelerated time with changing weather stays finite and bounded.
+void TestLongRun() {
+    World w;
+    EnvironmentConfig cfg;
+    cfg.quality = EnvironmentQuality::Low;
+    cfg.autoWeather = true;
+    cfg.autoWeatherMinutes = 90.0f;
+    EnvironmentSystem env;
+    env.Init(&w.physics, cfg, 2);
+    w.Bind(env);
+    env.ConfigChanged();
+    bool finite = true;
+    float maxWater = 0, maxSnow = 0;
+    int weatherChanges = 0;
+    WeatherType last = env.State().targetWeather;
+    for (int day = 0; day < 30; ++day) {
+        // Alternate between two places so chunks go dormant and catch up.
+        env.AdvanceGameTime(86400.0, day % 2 ? glm::vec3(3000, 0, 0) : glm::vec3(0.0f));
+        const SurfaceSample s = env.SampleSurface({0, 0.1f, 0});
+        finite = finite && std::isfinite(s.water) && std::isfinite(s.snow) && std::isfinite(s.temperature) && std::isfinite(env.State().airTemperature);
+        maxWater = std::max(maxWater, s.water);
+        maxSnow = std::max(maxSnow, s.snow);
+        if (env.State().targetWeather != last) { ++weatherChanges; last = env.State().targetWeather; }
+    }
+    CHECK(finite);
+    CHECK(maxWater < 20.0f);                                    // capacity-limited
+    CHECK(env.State().dayOfYear == (172 + 30 - 1) % 365 + 1);
+    CHECK(weatherChanges >= 5);
+    CHECK(env.Stats().chunks < 600);                            // bounded: dry far chunks are forgotten
+    CHECK(env.Stats().historyEntries <= 7 * 24 * 12 + 1);
+    // Rapid changes: a new weather every frame never produces a jump.
+    float prevCloud = env.State().weather.cloudCover;
+    float maxJump = 0;
+    for (int i = 0; i < 200; ++i) {
+        env.SetWeather(static_cast<WeatherType>(i % static_cast<int>(WeatherType::Count)), 30.0f);
+        env.Update(0.05f, {});
+        maxJump = std::max(maxJump, std::fabs(env.State().weather.cloudCover - prevCloud));
+        prevCloud = env.State().weather.cloudCover;
+    }
+    CHECK(maxJump < 0.2f);
+}
+
 void TestPerformance() {
     World w;
     EnvironmentConfig cfg;
@@ -487,6 +569,8 @@ int main() {
     TestSerialization();
     TestWater();
     TestVegetation();
+    TestSectorReload();
+    TestLongRun();
     TestPerformance();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

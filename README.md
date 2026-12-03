@@ -10,6 +10,12 @@ checkerboard testbed, while a background thread streams procedural city sectors 
 On GPUs with hardware ray tracing, the scene is **path traced in real time**: Vulkan ray queries run on the RT cores,
 with an SVGF-style denoiser. Other GPUs fall back to the OpenGL PBR rasterizer.
 
+Milestone 2 adds a living environment: a world clock with sun, moon and stars, weather that blends between presets
+(rain, snow, fog, thunderstorms, wind), a persistent surface field that gets wet, forms puddles, dries and collects
+snow, lakes and rivers with waves and buoyancy, wind-blown GPU-instanced vegetation, GPU particles, volumetric fog,
+and a spatial audio engine (binaural HRTF, occlusion, reverb zones, voice virtualization) that the weather, surfaces
+and vehicles drive. See **[docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)** and try `MAGE_Runtime --env-demo`.
+
 ## Quick start
 
 Requirements: CMake 3.24+, a C++20 compiler (MSVC 19.3x+ / Clang 15+ / GCC 12+), an OpenGL 4.1+ GPU, and the
@@ -47,11 +53,16 @@ Pass `-DMAGE_BUILD_SHARED=OFF` to link it statically instead.
 | F2 | Switch between chase and free-fly camera (free-fly: hold RMB + WASD/QE) |
 | RMB drag / mouse wheel | Orbit / zoom the chase camera |
 | Tab | Show or hide the vehicle tuning panel (runtime) |
+| F11 | Environment panel (time, weather, water, vegetation, sounds, zones, materials, debug) |
+| F5 / F6 / F7 / F8 | Environment demo: next weather / +2 hours / time speed / lightning |
+| F9 / F10 | Environment demo: audio debug / surface field debug |
 | F12 | Save a screenshot (`.bmp`) |
 
 ### Runtime flags
 
-`--no-vsync`, `--max-fps <n>` (default 240), `--raster`, `--sun-elevation <deg>`, `--background` (no focus, input or sound, for automated runs), `--pedestrians <n>`, `--show-nav`, `--on-foot`, `--autowalk` (on-foot demo), `--load-model <file>`, `--animation <clip>`, `--load-animations <file>`, `--model-count <n>`, `--font <file>`, `--no-scripts`, `--no-streaming`, `--autodrive` (demo autopilot that feeds synthetic key presses through
+`--env-demo` (the environment demonstration world), `--autoplay` (its scripted timeline), `--environment <file>`,
+`--time <hours>`, `--time-scale <x>`, `--weather <name>`, `--quality low|medium|high|ultra`, `--no-environment`,
+`--resolution <WxH>`, `--stream-test` (streaming / weather soak test), `--no-vsync`, `--max-fps <n>` (default 240), `--raster`, `--sun-elevation <deg>`, `--background` (no focus, input or sound, for automated runs), `--pedestrians <n>`, `--show-nav`, `--on-foot`, `--autowalk` (on-foot demo), `--load-model <file>`, `--animation <clip>`, `--load-animations <file>`, `--model-count <n>`, `--font <file>`, `--no-scripts`, `--no-streaming`, `--autodrive` (demo autopilot that feeds synthetic key presses through
 the real C++ -> C# -> Jolt path), `--quit-after <seconds>`, `--screenshot <file.bmp>`.
 
 Automated smoke test:
@@ -141,6 +152,9 @@ To add a gameplay script, derive from `Mage.Entity` in `scripting/GameScripts`, 
 ```
 
 Positions are relative to the sector centre. The default sector size is 96 m. `physics` is one of `static`, `dynamic` or `none`.
+Entities also take `"surface"` (environment material) and `"sound"` / `"soundVolume"` / `"soundRange"`; an
+`"environment"` object adds water, vegetation areas, fog and weather volumes, sounds, acoustic zones and particle
+emitters while the sector is loaded (see [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)).
 The available meshes are `cube`, `sphere`, `cylinder`, `cone` and `plane`.
 
 ### Navigation

@@ -374,7 +374,8 @@ public:
     float FogDensityAt(const glm::vec3& point) const;          // 1/m including fog volumes
     float WaterLevel(int body) const;                          // current rest level (rain raised)
     const std::vector<WaterWave>& Waves(int body) const;
-    float GameTime() const;                                    // seconds, for wave animation
+    float GameTime() const;                                    // game seconds (wraps every 10 days)
+    float WaveTime() const;                                    // simulation seconds (real time, not scaled by the clock)
 
     // Vegetation instances near a point (from the field's surfaces + configured areas).
     void CollectVegetation(const glm::vec3& center, float radius, std::vector<VegetationInstance>& out) const;

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <thread>
 #include <unordered_map>
 
 namespace mage {
@@ -580,6 +581,7 @@ bool EnvironmentSystem::Init(PhysicsWorld* physics, const EnvironmentConfig& con
     m->config = config;
     m->RebuildTables();
     if (physics) m->staticConsumer = physics->AddStaticChangeConsumer();
+    if (workerThreads < 0) workerThreads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 1, 4); // physics owns most cores
     if (workerThreads != 0) m->jobs = std::make_unique<JobSystem>(workerThreads);
     m->state = EnvironmentState{};
     m->state.timeOfDay = config.clock.timeOfDay;
@@ -870,6 +872,7 @@ float EnvironmentSystem::Friction(SurfaceId id, float wetness, float puddle, flo
 // ============================================================================ Queries
 const EnvironmentState& EnvironmentSystem::State() const { return m->state; }
 float EnvironmentSystem::GameTime() const { return static_cast<float>(std::fmod(m->state.gameSeconds, 86400.0 * 10.0)); }
+float EnvironmentSystem::WaveTime() const { return static_cast<float>(std::fmod(m->realTime, 86400.0)); }
 
 SurfaceSample EnvironmentSystem::SampleSurface(const glm::vec3& p) const {
     SurfaceSample out;
@@ -909,7 +912,7 @@ WaterSample EnvironmentSystem::SampleWater(const glm::vec3& p) const {
         if (p.x < b.min.x || p.x > b.max.x || p.z < b.min.y || p.z > b.max.y) continue;
         const float level = b.surfaceHeight + (i < m->waterRise.size() ? m->waterRise[i] : 0.0f);
         glm::vec3 n;
-        const float h = level + (i < m->waves.size() ? GerstnerHeight(m->waves[i], {p.x, p.z}, GameTime(), &n) : 0.0f);
+        const float h = level + (i < m->waves.size() ? GerstnerHeight(m->waves[i], {p.x, p.z}, WaveTime(), &n) : 0.0f);
         if (i >= m->waves.size()) n = glm::vec3(0, 1, 0);
         if (p.y < b.bottomHeight - 2.0f) continue;
         out.inside = true;

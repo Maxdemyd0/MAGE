@@ -455,7 +455,7 @@ void Renderer::DrawWater(const glm::mat4&) {
     s.SetMat4("uInvViewProj", glm::inverse(m_viewProj));
     s.SetVec2("uScreen", glm::vec2(m_width, m_height));
     s.SetFloat("uAmbient", lighting.ambientIntensity);
-    s.SetFloat("uTime", e.gameTime);
+    s.SetFloat("uTime", e.realTime); // waves move in real time (the same clock as buoyancy)
     s.SetFloat("uRain", e.rain);
     s.SetInt("uSSR", e.quality.screenSpaceReflections ? 1 : 0);
     s.SetInt("uUnderwater", e.underwater ? 1 : 0);
@@ -834,12 +834,12 @@ void Renderer::SubmitEnvironmentPathTraced() {
                 const glm::vec2 xz = glm::mix(w.min, w.max, uv);
                 glm::vec3 n;
                 const float edge = std::min({uv.x, 1.0f - uv.x, uv.y, 1.0f - uv.y}) < 0.02f ? 0.0f : 1.0f;
-                const float h = GerstnerHeight(w.waves, xz, e.gameTime, &n) * edge;
+                const float h = GerstnerHeight(w.waves, xz, e.realTime, &n) * edge;
                 verts[static_cast<size_t>(z * (kPtWaterGrid + 1) + x)] = {{xz.x, w.level + h, xz.y}, edge > 0.0f ? n : glm::vec3(0, 1, 0), uv};
             }
         SkinnedGeometry& sg = g.ptWater[b];
         sg.id = 0x5741544552000000ull + b; // "WATER"
-        sg.version = static_cast<uint64_t>(e.gameTime * 30.0f) + 1;
+        sg.version = static_cast<uint64_t>(e.realTime * 20.0f) + 1; // 20 Hz BLAS refits
         sg.vertices = &verts;
         sg.bounds = bounds;
         DrawCommand cmd;

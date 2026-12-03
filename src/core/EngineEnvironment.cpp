@@ -408,8 +408,10 @@ void Engine::SubmitEnvironment() {
     // Raster lighting: the sun by day, the moon by night, lightning flashes.
     LightingSettings& L = m_renderer->lighting;
     const bool night = e.sunStrength < 0.01f;
-    L.sunDirection = night ? e.moonDirection : e.sunDirection;
-    if (L.sunDirection.y < 0.02f) L.sunDirection = glm::normalize(glm::vec3(L.sunDirection.x, 0.02f, L.sunDirection.z));
+    glm::vec3 light = night ? e.moonDirection : e.sunDirection;
+    if (light.y < 0.02f) light = glm::normalize(glm::vec3(light.x, 0.02f, light.z));
+    // Move the light in 0.05 degree steps: invisible, but the path tracer keeps accumulating in between.
+    if (glm::dot(light, glm::normalize(L.sunDirection)) < std::cos(glm::radians(0.05f))) L.sunDirection = light;
     const glm::vec3 sunTint = e.sunColor / std::max({e.sunColor.r, e.sunColor.g, e.sunColor.b, 1e-3f});
     L.sunColor = night ? glm::vec3(0.62f, 0.72f, 1.0f) : glm::mix(glm::vec3(1.0f), sunTint, 0.85f) * glm::vec3(1.0f, 0.97f, 0.92f);
     L.sunIntensity = night ? 0.45f * e.moonStrength : 3.4f * e.sunStrength;
