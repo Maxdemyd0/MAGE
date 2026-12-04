@@ -315,9 +315,14 @@ Automated tests check numbers, not how things look or sound. To judge quality, w
 * The raster renderer has a single directional light (sun or moon); street lamps are emissive but light nothing in
   raster. The path tracer lights from them.
 * The raster environment path has no anti-aliasing (the HDR target is not multisampled).
-* Water in the path tracer is a thin-walled dielectric surface: no refraction bending or depth absorption. Fog volumes,
-  precipitation and particles are raster-only (an overlay on path traced frames, with raster lighting).
-* Grass is not path traced; trees and bushes are traced without wind sway.
+* Path traced water is a real dielectric (exact Fresnel, Snell refraction, total internal reflection, Beer-Lambert
+  absorption, single-channel volume scattering, refracted-sun lighting underwater). Limits: no caustics, the refracted sun
+  assumes a flat surface, emitters underwater are not light-sampled, underwater views are noisy at low sample counts,
+  and the traced surface lacks fine ripple detail. Fog volumes, precipitation and particles are raster-only (an overlay
+  on path traced frames, with raster lighting).
+* Grass, trees and bushes are path traced as instances (shared BLAS, wind as a per-instance shear, density thinned by
+  distance, capped at 30000 grass instances). Grass beyond the quality grass distance is not traced; the raster path
+  draws grass itself.
 * Wetness is per 2 m cell (top surface only); vertical walls take the weather of the cell in front of them. Overhangs
   smaller than a cell are approximated.
 * Dormant chunks catch up from the global weather history, not the weather of their own region (weather volumes are

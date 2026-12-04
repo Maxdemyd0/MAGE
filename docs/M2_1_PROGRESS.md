@@ -9,7 +9,7 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
 | 1 | Reproduce M2 results (build, tests, benchmarks) | done (M2 numbers re-measured at the end of M2) |
 | 2 | Soak instrumentation: heap live / committed bytes, block counts, all resource counts, CSV | done (`src/scene/SoakTest.*`, `--stream-test --soak-csv`) |
 | 3 | 30-minute soak | done (see Results) |
-| 4 | 60-minute soak | running (started 22:34, `build/soak60.csv`) |
+| 4 | 60-minute soak | done (private memory saturates, heap flat) |
 | 5 | Repeated engine init / shutdown test | done: `--init-shutdown <n>`, 10 cycles with Vulkan + GL + .NET: private memory flat (500-512 MB, no ratchet), heap +50 KB / cycle |
 | 6 | Audio: objective signal tests (separation, impulse, curves, clipping, all directions) | done: tests/AudioSignalTests.cpp, 53 checks pass (Debug); fixed elevation cue, wall low-pass, added master limiter |
 | 7 | Audio: captured WAV listening scenarios + CEO listening procedure | done: `MAGE_AudioSignalTests --capture <dir>` (15 WAVs), docs/AUDIO_LISTENING_TEST.md; awaiting human listening |
@@ -68,3 +68,10 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
    * pathtrace.comp: keep `frontFace` before the two-sided flip (line ~108); water hit = exact Fresnel, refract / TIR, track `inWater`; Beer-Lambert + in-scatter per segment; shadow rays through the surface from below attenuated by exp(-sigma t).
    * RendererEnvironment SubmitEnvironmentPathTraced: set the water material; WaterBodyDesc gains `ior`.
 4. Then items 9 onward.
+
+## Final state (see docs/MILESTONE2_1_REPORT.md)
+
+* 60-minute soak done: heap flat, private memory saturates ~1327 MB.
+* PT water, PT grass/trees/sway, Linux (7/7 + smoke), MoltenVK detection, benchmark harness, stress demo done.
+* Items 10-13 (Vulkan raster, dynamic lights, TAA, GL removal) NOT started.
+* Benchmarks: raster 360 FPS @1440p, PT 161 traced FPS @1080p (below M2 505 / 180).
