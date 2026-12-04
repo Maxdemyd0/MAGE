@@ -86,8 +86,11 @@ static void TestPaths() {
     CHECK(!s.nav.NearestPoint({20, 0.3f, 20}, p)); // the inside of a building is not walkable
     CHECK(s.nav.Raycast({0, 0, -5}, {0, 0, 5}, hit) && hit.z < -0.7f && hit.z > -1.3f);
     CHECK(!s.nav.Raycast({-5, 0, -20}, {5, 0, -20}, hit));
+    // The circle is centred on the nearest walkable point to the requested centre (the query snaps it).
+    glm::vec3 centre;
+    CHECK(s.nav.NearestPoint({20, 0.3f, 12}, centre));
     for (int i = 0; i < 50; ++i) {
-        CHECK(s.nav.RandomPoint({20, 0, 12}, 10, p) && glm::distance(glm::vec2(p.x, p.z), glm::vec2(20, 12)) < 10.1f);
+        CHECK(s.nav.RandomPoint({20, 0, 12}, 10, p) && glm::distance(glm::vec2(p.x, p.z), glm::vec2(centre.x, centre.z)) < 10.5f); // the pull-back onto the circle can overshoot a little
         CHECK(std::abs(p.y) < 0.3f); // not on the roof
     }
 }

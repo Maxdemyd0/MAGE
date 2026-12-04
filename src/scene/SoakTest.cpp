@@ -101,7 +101,7 @@ void SoakTest::Update(Engine& engine, double elapsed) {
             m_loop = audio.CreateEmitter(d);
         }
     }
-    if (elapsed >= m_nextToggle) {
+    if (toggleRenderer && elapsed >= m_nextToggle) {
         m_nextToggle += 30.0;
         Renderer& r = engine.GetRenderer();
         if (r.PathTracingAvailable()) r.pathTracing = !r.pathTracing;

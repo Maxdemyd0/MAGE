@@ -1,0 +1,17 @@
+# MAGE Linux build + headless test image (Ubuntu 24.04).
+#   docker build -t mage-linux -f tools/docker/Dockerfile.ubuntu tools/docker
+#   docker run --rm -v <repo>:/src:ro -v mage-build:/build mage-linux
+# The source tree is mounted read-only; the build tree lives in a named volume.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build git ca-certificates curl python3 pkg-config \
+        libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
+        libwayland-dev libxkbcommon-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev \
+        libvulkan-dev libasound2-dev dotnet-sdk-8.0 \n        xvfb mesa-vulkan-drivers libgl1-mesa-dri mesa-utils \
+    && rm -rf /var/lib/apt/lists/*
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+COPY build-and-test.sh /usr/local/bin/build-and-test.sh
+RUN chmod +x /usr/local/bin/build-and-test.sh
+WORKDIR /build
+CMD ["/usr/local/bin/build-and-test.sh"]

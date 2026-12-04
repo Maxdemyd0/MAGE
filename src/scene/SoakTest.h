@@ -30,6 +30,7 @@ MAGE_API MemorySnapshot TakeMemorySnapshot();
 class MAGE_API SoakTest {
 public:
     std::string csvPath;
+    bool toggleRenderer = true;  ///< switch raster / path tracing every 30 s (off: --soak-no-toggle)
     void Update(Engine& engine, double elapsed);
     ~SoakTest();
 
