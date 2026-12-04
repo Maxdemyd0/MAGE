@@ -1059,6 +1059,7 @@ void EnvironmentSystem::FillRenderSettings(EnvRenderSettings& o) const {
         body.absorption = b.absorption;
         body.scatter = b.scatterColor;
         body.turbidity = b.turbidity;
+        body.ior = b.ior;
         body.flow = b.flow;
         body.waves = i < m->waves.size() ? m->waves[i] : std::vector<WaterWave>{};
         o.water.push_back(std::move(body));

@@ -200,7 +200,7 @@ std::string EnvironmentConfigToJson(const EnvironmentConfig& c) {
     for (const WaterBodyDesc& w : c.water)
         j["water"].push_back({{"name", w.name}, {"type", WaterTypeName(w.type)}, {"min", Vec(w.min)}, {"max", Vec(w.max)}, {"surfaceHeight", w.surfaceHeight},
                               {"bottomHeight", w.bottomHeight}, {"flow", Vec(w.flow)}, {"waveScale", w.waveScale}, {"absorption", Vec(w.absorption)},
-                              {"scatter", Vec(w.scatterColor)}, {"turbidity", w.turbidity}, {"catchment", w.catchment}, {"maxRise", w.maxRise},
+                              {"scatter", Vec(w.scatterColor)}, {"turbidity", w.turbidity}, {"ior", w.ior}, {"catchment", w.catchment}, {"maxRise", w.maxRise},
                               {"evaporationScale", w.evaporationScale}, {"buoyancy", w.buoyancy}, {"linearDrag", w.linearDrag}, {"angularDrag", w.angularDrag}});
     for (const VegetationLayer& l : c.vegetationLayers)
         j["vegetationLayers"].push_back({{"name", l.name}, {"kind", VegKindName(l.kind)}, {"density", l.density}, {"minScale", l.minScale}, {"maxScale", l.maxScale},
@@ -275,7 +275,7 @@ bool ParseEnvironmentConfig(const std::string& text, EnvironmentConfig& c, std::
             if (auto it = v.find("type"); it != v.end()) w.type = WaterTypeFromName(it->get<std::string>());
             GetVec(v, "min", w.min); GetVec(v, "max", w.max); Get(v, "surfaceHeight", w.surfaceHeight); Get(v, "bottomHeight", w.bottomHeight);
             GetVec(v, "flow", w.flow); Get(v, "waveScale", w.waveScale); GetVec(v, "absorption", w.absorption); GetVec(v, "scatter", w.scatterColor);
-            Get(v, "turbidity", w.turbidity); Get(v, "catchment", w.catchment); Get(v, "maxRise", w.maxRise); Get(v, "evaporationScale", w.evaporationScale);
+            Get(v, "turbidity", w.turbidity); Get(v, "ior", w.ior); Get(v, "catchment", w.catchment); Get(v, "maxRise", w.maxRise); Get(v, "evaporationScale", w.evaporationScale);
             Get(v, "buoyancy", w.buoyancy); Get(v, "linearDrag", w.linearDrag); Get(v, "angularDrag", w.angularDrag);
             c.water.push_back(w);
         }

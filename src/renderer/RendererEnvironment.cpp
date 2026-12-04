@@ -847,9 +847,12 @@ void Renderer::SubmitEnvironmentPathTraced() {
         cmd.model = glm::mat4(1.0f);
         cmd.skinned = &sg;
         cmd.castShadows = false;
-        cmd.material = Material{glm::vec3(0.82f, 0.93f, 0.95f), 0.0f, 0.03f};
-        cmd.material.transmission = 1.0f;
-        cmd.material.ior = 1.33f;
+        cmd.material = Material{glm::vec3(1.0f), 0.0f, 0.03f};
+        cmd.material.water = true; // dielectric surface + absorbing / scattering volume (see pathtrace.comp)
+        cmd.material.ior = w.ior;
+        cmd.material.absorption = w.absorption;
+        cmd.material.scatter = w.scatter;
+        cmd.material.turbidity = w.turbidity;
         cmd.material.doubleSided = true;
         Submit(cmd);
         ++m_envStats.ptWater;

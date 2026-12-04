@@ -31,6 +31,7 @@ const uint INSTANCE_TRANSMISSIVE = 1u;
 const uint INSTANCE_EMISSIVE = 2u;
 const uint INSTANCE_MASKED = 4u;
 const uint INSTANCE_SKINNED = 8u;   // vertices live in skinnedVertices
+const uint INSTANCE_WATER = 16u;    // water surface: emissionRoughness.rgb = absorption (1/m), layer.xyz = scattering (1/m), misc.x = ior
 
 layout(std140, set = 0, binding = 5) uniform Frame {
     mat4 invViewProj;
@@ -51,6 +52,8 @@ layout(std140, set = 0, binding = 5) uniform Frame {
     uvec4 counts;        // x light count, y bloom levels, z camera flags, w pixel spread angle (float bits)
     vec4 weather;        // x cloud cover, y cloud darkness, z lightning flash, w surface field present
     vec4 envField;       // xy origin (m), z cell size (m), w cells across (0 = none)
+    vec4 water;          // xyz absorption (1/m) of the water the camera is in, w 1 = camera underwater
+    vec4 waterScatter;   // xyz scattering (1/m) of that water, w index of refraction
 } ubo;
 
 const uint FLAG_STATIC = 1u;

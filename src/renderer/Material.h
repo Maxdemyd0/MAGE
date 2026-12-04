@@ -31,6 +31,13 @@ struct Material {
     float alpha = 1.0f;
     float alphaCutoff = 0.0f;                   // > 0: cut out texels below this alpha
     bool doubleSided = false;
+    // Water volume (path tracer): the surface is a smooth dielectric (exact Fresnel, refraction, total
+    // internal reflection) and the medium below it absorbs and scatters light (Beer-Lambert + in-scatter).
+    // 'ior' is the water's index of refraction; transmission / clearcoat are ignored for water.
+    bool water = false;
+    glm::vec3 absorption{0.45f, 0.09f, 0.06f};  // 1/m per colour channel
+    glm::vec3 scatter{0.02f, 0.09f, 0.11f};     // 1/m scattering coefficient at turbidity 1
+    float turbidity = 0.2f;                     // scales 'scatter' (0..1)
 };
 
 } // namespace mage

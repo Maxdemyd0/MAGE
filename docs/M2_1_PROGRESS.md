@@ -9,11 +9,11 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
 | 1 | Reproduce M2 results (build, tests, benchmarks) | done (M2 numbers re-measured at the end of M2) |
 | 2 | Soak instrumentation: heap live / committed bytes, block counts, all resource counts, CSV | done (`src/scene/SoakTest.*`, `--stream-test --soak-csv`) |
 | 3 | 30-minute soak | done (see Results) |
-| 4 | 60-minute soak | pending |
-| 5 | Repeated engine init / shutdown test | pending |
+| 4 | 60-minute soak | running (started 22:34, `build/soak60.csv`) |
+| 5 | Repeated engine init / shutdown test | done: `--init-shutdown <n>`, 10 cycles with Vulkan + GL + .NET: private memory flat (500-512 MB, no ratchet), heap +50 KB / cycle |
 | 6 | Audio: objective signal tests (separation, impulse, curves, clipping, all directions) | done: tests/AudioSignalTests.cpp, 53 checks pass (Debug); fixed elevation cue, wall low-pass, added master limiter |
 | 7 | Audio: captured WAV listening scenarios + CEO listening procedure | done: `MAGE_AudioSignalTests --capture <dir>` (15 WAVs), docs/AUDIO_LISTENING_TEST.md; awaiting human listening |
-| 8 | Path-traced water: dielectric refraction, IOR, Beer-Lambert, underwater, entry/exit | pending |
+| 8 | Path-traced water: dielectric refraction, IOR, Beer-Lambert, underwater, entry/exit | implemented (pathtrace.comp, Material.water); viewed above and below the pond; no automated image test |
 | 9 | Path-traced vegetation: grass/bush/tree instances, alpha, wind via instance transforms, LOD, streaming | pending |
 | 10 | Vulkan raster renderer (swapchain, pipelines, PBR, skinned, instancing, sky, water, particles, fog, post, ImGui, off-screen, timestamps) | pending |
 | 11 | Clustered dynamic lights (point, spot, directional), cascaded + local shadows, quality levels | pending |
@@ -21,7 +21,7 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
 | 13 | Remove OpenGL after parity | pending |
 | 14 | Inspect every previously unviewed effect in both renderers, fix defects | pending |
 | 15 | Environment panel functional tests (actions layer + scripted run) | pending |
-| 16 | Linux build and tests (Docker available) | authorized by the user; not started |
+| 16 | Linux build and tests (Docker available) | done: Ubuntu 24.04 / gcc, all 7 ctest suites pass, runtime smoke on Xvfb + llvmpipe (`tools/docker`) |
 | 17 | macOS / MoltenVK assessment and capability detection | pending |
 | 18 | Stress demo (lamps, headlights, interiors, dense vegetation, water, underwater, streaming, fast camera) | pending |
 | 19 | Benchmarks (avg, 1% low, percentiles, CPU/GPU, RAM/VRAM, light/vegetation/water cost) | pending |
@@ -44,6 +44,19 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
   rises 1224 -> 1268 MB (about 1.5 MB/min) while the heap does not: the growth is outside the CRT heap
   (Vulkan / driver allocations of the path tracer switching on and off every 30 s are the first suspect).
   Next: same soak raster-only and with renderer switching off, plus VMA statistics, to locate it.
+
+* Release rebuilt; ctest 7/7 pass in Release (24 s) and Debug (174 s).
+* Memory-growth investigation (Release, 15 min each, `build/soak_*.csv`):
+  * raster only, scripts on: private 342 -> 373 MB (+31, heap committed +14: allocator cache, rest is the .NET GC heap and GL driver)
+  * path traced, no toggling, scripts on: 1300 -> 1323 MB over 12 min
+  * raster, `--no-scripts`: 334 -> 342 MB over 10 min (heap committed +10)
+  * path traced, no toggling, `--no-scripts`: 1275 -> 1227 MB (a driver trim at ~190 s), then flat +4 MB
+  Heap live bytes are flat in every run. Conclusion so far: no leak in the path tracer or Vulkan code (flat or decreasing
+  without toggling); the residual rise is allocator caching plus the .NET GC heap that warms up; the 60-minute run decides
+  whether it saturates.
+* Repeated init/shutdown: `MAGE_Runtime --background --init-shutdown 10` (Debug, full engine each cycle).
+* Linux: see `tools/docker/` (Dockerfile.ubuntu, build-and-test.sh). Fixes: missing `<utility>` in WaterPhysics.cpp
+  (gcc), NavTests random-point tolerance (the circle is centred on the snapped point and the pull-back can overshoot 0.15 m).
 
 ## Next actions
 

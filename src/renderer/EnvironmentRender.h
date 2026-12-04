@@ -28,6 +28,7 @@ struct EnvWaterBody {
     glm::vec3 absorption{0.45f, 0.09f, 0.06f};
     glm::vec3 scatter{0.02f, 0.09f, 0.11f};
     float turbidity = 0.2f;
+    float ior = 1.333f;
     glm::vec2 flow{0.0f};
     std::vector<WaterWave> waves;   // up to 4 are used by the shaders
 };

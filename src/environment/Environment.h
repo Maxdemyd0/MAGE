@@ -116,6 +116,7 @@ struct WaterBodyDesc {
     glm::vec3 absorption{0.45f, 0.09f, 0.06f}; // 1/m (clear water: red goes first)
     glm::vec3 scatterColor{0.02f, 0.09f, 0.11f};
     float turbidity = 0.2f;         // 0..1
+    float ior = 1.333f;             // index of refraction (path tracer refraction / total internal reflection)
     float catchment = 6.0f;         // level rise per unit of rain (runoff from the surroundings)
     float maxRise = 0.4f;           // m above surfaceHeight
     float evaporationScale = 1.0f;

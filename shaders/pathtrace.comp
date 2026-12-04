@@ -3,7 +3,8 @@
 //
 // MAGE hardware path tracer (VK_KHR_ray_query on RT cores).
 //   Materials : Lambert + GGX (VNDF sampling, multi-scatter energy compensation), clearcoat layer,
-//               thin-walled dielectric transmission (glass) with tinted shadows
+//               thin-walled dielectric transmission (glass) with tinted shadows; water volumes: exact
+//               Fresnel, refraction / total internal reflection, Beer-Lambert absorption with in-scatter
 //   Lights    : physically based sun (atmospheric transmittance, finite disc), sky from the atmosphere
 //               LUT, every emissive surface; next-event estimation for sun + emitters combined with
 //               BSDF sampling through multiple importance sampling (power heuristic)
@@ -30,6 +31,10 @@ struct SurfaceHit {
     float ior;
     float t;
     float lightPdfArea; // area-measure pdf of sampling this point through light NEE (0 = not a light)
+    bool water;         // water surface (delta dielectric interface)
+    bool frontFace;     // the ray arrives from the outside (air side) of the surface
+    vec3 sigmaA;        // water: absorption (1/m)
+    vec3 sigmaS;        // water: scattering (1/m)
 };
 
 vec3 FetchVec3(bool skinned, uint o) {
@@ -105,6 +110,8 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
     mat3 normalMatrix = transpose(mat3(worldToObject));
     vec3 ng = normalize(normalMatrix * ngObj);
     vec3 n = normalize(normalMatrix * nObj);
+    if (dot(ng, n) < 0.0) ng = -ng;              // orient the geometric normal with the shading normal ("outside")
+    hit.frontFace = dot(ng, dir) < 0.0;          // before the two-sided flip: water needs the side
     if (dot(ng, dir) > 0.0) ng = -ng;            // two-sided
     if (dot(n, ng) < 0.0) n = reflect(n, ng);    // keep the shading normal in the ray's hemisphere
 
@@ -119,6 +126,20 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
     hit.clearcoatRoughness = clamp(inst.layer.z, 0.02, 1.0);
     hit.transmission = inst.layer.w;
     hit.ior = max(inst.misc.x, 1.0);
+    hit.water = (inst.ids.z & INSTANCE_WATER) != 0u;
+    hit.sigmaA = vec3(0.0);
+    hit.sigmaS = vec3(0.0);
+    if (hit.water) { // a smooth dielectric interface: no texture, weather, light or checker handling
+        hit.sigmaA = inst.emissionRoughness.rgb;
+        hit.sigmaS = inst.layer.xyz;
+        hit.albedo = vec3(1.0);
+        hit.emission = vec3(0.0);
+        hit.metallic = 0.0;
+        hit.clearcoat = 0.0;
+        hit.transmission = 0.0;
+        hit.lightPdfArea = 0.0;
+        return true;
+    }
     if (any(notEqual(inst.textures, uvec4(0u)))) {
         vec2 uv0 = VertexUV(inst, i0), uv1 = VertexUV(inst, i1), uv2 = VertexUV(inst, i2);
         vec2 uv = uv0 * w.x + uv1 * w.y + uv2 * w.z;
@@ -412,6 +433,56 @@ vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
     return f * NdotL * emitted * vis * w / pdfLight;
 }
 
+// ---------------------------------------------------------------------------- water
+// Exact unpolarised Fresnel reflectance of a dielectric interface (n1 -> n2). cost: cosine of the
+// transmitted angle (0 on total internal reflection, where the result is 1).
+float FresnelDielectric(float cosi, float n1, float n2, out float cost) {
+    float eta = n1 / n2;
+    float sin2t = eta * eta * (1.0 - cosi * cosi);
+    if (sin2t >= 1.0) { cost = 0.0; return 1.0; }
+    cost = sqrt(1.0 - sin2t);
+    float rs = (n1 * cosi - n2 * cost) / (n1 * cosi + n2 * cost);
+    float rp = (n2 * cosi - n1 * cost) / (n2 * cosi + n1 * cost);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
+float HenyeyGreenstein(float cosTheta, float g) {
+    float d = 1.0 + g * g - 2.0 * g * cosTheta;
+    return (1.0 - g * g) / (4.0 * PI * d * sqrt(max(d, 1e-6)));
+}
+
+// Samples a new travel direction around 'dir' from the Henyey-Greenstein phase function.
+vec3 SampleHenyeyGreenstein(vec3 dir, float g, inout uint rng) {
+    float u = Rand(rng);
+    float cosT = abs(g) < 1e-3 ? 1.0 - 2.0 * u : (1.0 + g * g - pow((1.0 - g * g) / (1.0 - g + 2.0 * g * u), 2.0)) / (2.0 * g);
+    float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+    float phi = 2.0 * PI * Rand(rng);
+    vec3 T, B;
+    Basis(dir, T, B);
+    return normalize(T * (sinT * cos(phi)) + B * (sinT * sin(phi)) + dir * cosT);
+}
+
+const float WATER_PHASE_G = 0.8;     // strongly forward scattering (typical for natural water)
+const float WATER_MAX_DISTANCE = 200.0;
+
+// Direction inside the water of a ray that leaves through a flat surface along the air direction L.
+vec3 RefractIntoWater(vec3 L, float ior) {
+    vec2 h = L.xz / ior;
+    return vec3(h.x, sqrt(max(1.0 - dot(h, h), 1e-4)), h.y);
+}
+
+// Sun visibility from a point under water: the ray towards the refracted sun direction up to the surface
+// (absorbed on the way, Fresnel loss at the surface), then the air path to the sun.
+vec3 UnderwaterSunVisibility(vec3 origin, vec3 L, vec3 Lw, vec3 sigmaT) {
+    SurfaceHit s;
+    if (!TraceClosest(origin, Lw, s) || !s.water) return vec3(0.0);
+    float cost;
+    float F = FresnelDielectric(clamp(dot(s.normal, -Lw), 1e-3, 1.0), s.ior, 1.0, cost);
+    vec3 vis = exp(-sigmaT * s.t) * (1.0 - F);
+    if (max(vis.r, max(vis.g, vis.b)) <= 0.0) return vec3(0.0);
+    return vis * Transmittance(s.position - s.geoNormal * 2e-3, L, 1e5);
+}
+
 vec3 ClampLum(vec3 c, float maxLum) {
     float l = Luminance(c);
     return l > maxLum ? c * (maxLum / l) : c;
@@ -459,12 +530,49 @@ void main() {
         vec3 throughput = vec3(1.0);
         vec3 radiance = vec3(0.0);
         float lastPdf = -1.0;      // < 0: previous event was delta (or the camera)
+        bool inWater = ubo.water.w > 0.5;     // the camera is below a water surface
+        vec3 sigmaA = ubo.water.xyz, sigmaS = ubo.waterScatter.xyz;
+        float waterIor = ubo.waterScatter.w;
+        bool suppressSun = false;  // the sun below the surface was already counted by next-event estimation
         for (uint bounce = 0u; bounce <= maxBounces; ++bounce) {
             SurfaceHit h;
-            if (!TraceClosest(origin, dir, h)) {
+            bool found = TraceClosest(origin, dir, h);
+            if (inWater) {
+                // Participating medium: sample a free-flight distance with the most transmissive channel
+                // (all weights stay <= 1 for absorption), scatter or reach the surface.
+                vec3 sigmaT = sigmaA + sigmaS;
+                float d = found ? h.t : WATER_MAX_DISTANCE;
+                float sMin = max(min(sigmaT.r, min(sigmaT.g, sigmaT.b)), 1e-4);
+                float tS = -log(max(1.0 - Rand(rng), 1e-7)) / sMin;
+                if (tS < d) {
+                    throughput *= exp(-(sigmaT - sMin) * tS) * sigmaS / sMin;
+                    vec3 x = origin + dir * tS;
+                    vec3 L = SampleSunDirection(rng);
+                    if (L.y > 0.0 && max(sunIrradiance.r, sunIrradiance.g) > 0.0) {
+                        vec3 Lw = RefractIntoWater(L, waterIor);
+                        vec3 vis = UnderwaterSunVisibility(x, L, Lw, sigmaT);
+                        vec3 c = throughput * (HenyeyGreenstein(dot(Lw, dir), WATER_PHASE_G) * (L.y / Lw.y)) * sunIrradiance * vis;
+                        radiance += ClampLum(c, clampLum);
+                    }
+                    suppressSun = true;
+                    if (bounce == maxBounces) break;
+                    dir = SampleHenyeyGreenstein(dir, WATER_PHASE_G, rng);
+                    origin = x;
+                    lastPdf = -1.0;
+                    if (bounce >= 2u) {
+                        float p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+                        if (Rand(rng) > p) break;
+                        throughput /= p;
+                    }
+                    continue;
+                }
+                throughput *= exp(-(sigmaT - sMin) * d);
+                if (!found) break; // open water with nothing behind it: nothing to see
+            }
+            if (!found) {
                 vec3 sky = SkyRadiance(dir);
                 float sunW = lastPdf < 0.0 ? 1.0 : PowerHeuristic(lastPdf, sunPdf);
-                vec3 sun = dot(dir, ubo.sunDir.xyz) >= ubo.sunDir.w ? (bounce == 0u ? SunDiscRadiance(dir) : sunRadiance) * sunW : vec3(0.0);
+                vec3 sun = !suppressSun && dot(dir, ubo.sunDir.xyz) >= ubo.sunDir.w ? (bounce == 0u ? SunDiscRadiance(dir) : sunRadiance) * sunW : vec3(0.0);
                 vec3 c = throughput * (sky + sun);
                 if (bounce > 0u) c = ClampLum(c, clampLum);
                 radiance += c;
@@ -501,7 +609,48 @@ void main() {
 
             vec3 offsetOrigin = h.position + h.geoNormal * (1e-3 + h.t * 1e-5);
 
-            if (h.transmission < 1.0) {
+            if (h.water) {
+                // Smooth dielectric interface: exact Fresnel, refraction or total internal reflection.
+                float cosi = clamp(dot(h.normal, V), 1e-4, 1.0);
+                float n1 = h.frontFace ? 1.0 : h.ior, n2 = h.frontFace ? h.ior : 1.0;
+                float cost;
+                float F = FresnelDielectric(cosi, n1, n2, cost);
+                if (Rand(rng) < F) {
+                    dir = reflect(dir, h.normal);
+                    origin = offsetOrigin;
+                } else {
+                    float eta = n1 / n2;
+                    dir = normalize(eta * dir + (eta * cosi - cost) * h.normal);
+                    origin = h.position - h.geoNormal * (1e-3 + h.t * 1e-5);
+                    throughput *= eta * eta;   // radiance scales with the squared index ratio
+                    inWater = h.frontFace;
+                    if (inWater) { sigmaA = h.sigmaA; sigmaS = h.sigmaS; waterIor = h.ior; }
+                }
+                lastPdf = -1.0;
+                if (bounce == maxBounces) break;
+                if (bounce >= 2u) {
+                    float p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+                    if (Rand(rng) > p) break;
+                    throughput /= p;
+                }
+                continue;
+            }
+
+            if (inWater) {
+                // A surface below the water: sun through the refracted path (no MIS, see suppressSun).
+                // Emitters are not sampled under water.
+                vec3 L = SampleSunDirection(rng);
+                if (L.y > 0.0 && max(sunIrradiance.r, sunIrradiance.g) > 0.0) {
+                    vec3 Lw = RefractIntoWater(L, waterIor);
+                    if (dot(Lw, h.geoNormal) > 0.0 && dot(Lw, h.normal) > 0.0) {
+                        vec3 vis = UnderwaterSunVisibility(offsetOrigin, L, Lw, sigmaA + sigmaS);
+                        if (max(vis.r, max(vis.g, vis.b)) > 0.0)
+                            radiance += ClampLum(throughput * EvalBSDF(h, V, Lw) * dot(h.normal, Lw) * (L.y / Lw.y) * sunIrradiance * vis, clampLum);
+                    }
+                }
+                suppressSun = true;
+            } else if (h.transmission < 1.0) {
+                suppressSun = false;
                 // Next-event estimation: the sun (MIS with BSDF sampling).
                 vec3 L = SampleSunDirection(rng);
                 if (dot(L, h.geoNormal) > 0.0 && dot(L, h.normal) > 0.0 && max(sunIrradiance.r, sunIrradiance.g) > 0.0) {
@@ -522,7 +671,7 @@ void main() {
             float pdf;
             if (!SampleBSDF(h, V, rng, dir, weight, pdf)) break;
             throughput *= weight;
-            lastPdf = pdf;
+            lastPdf = inWater ? -1.0 : pdf;
             // Transmitted rays continue from the far side of the (thin) surface.
             origin = dot(dir, h.geoNormal) > 0.0 ? offsetOrigin : h.position - h.geoNormal * (1e-3 + h.t * 1e-5);
 

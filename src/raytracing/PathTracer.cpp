@@ -63,8 +63,10 @@ struct FrameUBO {
     glm::uvec4 counts;
     glm::vec4 weather;   // x cloud cover, y cloud darkness, z lightning flash, w 1 = surface field present
     glm::vec4 envField;  // xy field origin (m), z cell size (m), w cells across
+    glm::vec4 water;     // xyz absorption (1/m) of the water the camera is in, w 1 = camera underwater
+    glm::vec4 waterScatter; // xyz scattering (1/m) of that water, w its index of refraction
 };
-static_assert(sizeof(FrameUBO) == 2 * 64 + 16 * 16);
+static_assert(sizeof(FrameUBO) == 2 * 64 + 18 * 16);
 
 // std430 mirror of 'Instance' in shaders/common.glsl.
 struct GpuInstance {
@@ -89,7 +91,7 @@ struct GpuLight {
 
 constexpr uint32_t kFlagStatic = 1u, kFlagReset = 2u, kFlagAccumulate = 4u;
 constexpr uint32_t kCameraAutoExposure = 1u, kCameraLightSampling = 2u, kCameraAerial = 4u;
-constexpr uint32_t kInstanceTransmissive = 1u, kInstanceEmissive = 2u, kInstanceMasked = 4u, kInstanceSkinned = 8u;
+constexpr uint32_t kInstanceTransmissive = 1u, kInstanceEmissive = 2u, kInstanceMasked = 4u, kInstanceSkinned = 8u, kInstanceWater = 16u;
 constexpr VkBufferUsageFlags kSkinnedVertexUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 constexpr int kFramesInFlight = 2;
 constexpr int kBloomLevels = 6;
@@ -961,9 +963,10 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
             skinnedHash.Add(c.skinned->version);
         }
         const Material& mat = c.material;
-        const bool transmissive = mat.transmission > 0.0f;
+        const bool water = mat.water;
+        const bool transmissive = mat.transmission > 0.0f || water; // non-opaque: the tracer decides at the hit
         const bool masked = mat.alphaCutoff > 0.0f;
-        const float emitted = Luminance(mat.emissive);
+        const float emitted = water ? 0.0f : Luminance(mat.emissive);
 
         VkAccelerationStructureInstanceKHR inst{};
         for (int r = 0; r < 3; ++r)
@@ -979,8 +982,12 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
         gi.albedoMetallic = glm::vec4(mat.albedo, mat.metallic);
         gi.emissionRoughness = glm::vec4(mat.emissive, mat.roughness);
         gi.layer = glm::vec4(mat.checkerScale, mat.clearcoat, mat.clearcoatRoughness, std::clamp(mat.transmission, 0.0f, 1.0f));
+        if (water) { // the water medium rides in the fields a water surface does not need
+            gi.emissionRoughness = glm::vec4(glm::max(mat.absorption, glm::vec3(0.0f)), mat.roughness);
+            gi.layer = glm::vec4(glm::max(mat.scatter, glm::vec3(0.0f)) * (0.25f + 4.0f * std::clamp(mat.turbidity, 0.0f, 1.0f)), 0.0f);
+        }
         gi.misc = glm::vec4(mat.ior, 0.0f, 0.0f, 0.0f);
-        gi.ids = glm::uvec4(c.mesh, s.meshTriangles[c.mesh], (transmissive ? kInstanceTransmissive : 0u) | (emitted > 0.0f ? kInstanceEmissive : 0u) | (masked ? kInstanceMasked : 0u) | (c.skinned ? kInstanceSkinned : 0u), vertexOffset);
+        gi.ids = glm::uvec4(c.mesh, s.meshTriangles[c.mesh], (transmissive ? kInstanceTransmissive : 0u) | (emitted > 0.0f ? kInstanceEmissive : 0u) | (masked ? kInstanceMasked : 0u) | (water ? kInstanceWater : 0u) | (c.skinned ? kInstanceSkinned : 0u), vertexOffset);
         gi.row0 = glm::vec4(c.model[0][0], c.model[1][0], c.model[2][0], c.model[3][0]);
         gi.row1 = glm::vec4(c.model[0][1], c.model[1][1], c.model[2][1], c.model[3][1]);
         gi.row2 = glm::vec4(c.model[0][2], c.model[1][2], c.model[2][2], c.model[3][2]);
@@ -1125,6 +1132,13 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
                             glm::floatBitsToUint(2.0f * std::tan(glm::radians(camera.fovDegrees) * 0.5f) / static_cast<float>(h)));
     ubo.weather = glm::vec4(0.0f);
     ubo.envField = glm::vec4(0.0f);
+    ubo.water = glm::vec4(0.0f);
+    ubo.waterScatter = glm::vec4(0.0f, 0.0f, 0.0f, 1.333f);
+    if (env && env->underwater && env->underwaterBody >= 0 && env->underwaterBody < static_cast<int>(env->water.size())) {
+        const EnvWaterBody& wb = env->water[static_cast<size_t>(env->underwaterBody)];
+        ubo.water = glm::vec4(glm::max(wb.absorption, glm::vec3(0.0f)), 1.0f);
+        ubo.waterScatter = glm::vec4(glm::max(wb.scatter, glm::vec3(0.0f)) * (0.25f + 4.0f * std::clamp(wb.turbidity, 0.0f, 1.0f)), std::max(wb.ior, 1.0f));
+    }
     if (env) {
         ubo.weather = glm::vec4(env->cloudCover, env->cloudDarkness, env->lightning, env->field ? 1.0f : 0.0f);
         if (env->field && env->fieldSize == 128) {

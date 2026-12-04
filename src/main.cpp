@@ -29,6 +29,7 @@
 //    --time <hours>       time of day;  --time-scale <x> game seconds per real second
 //    --weather <name>     clear partly_cloudy overcast rain heavy_rain thunderstorm snow fog
 //    --quality <q>        environment quality: low medium high ultra
+//    --camera x y z tx ty tz  fixed camera position and look-at point (screenshots)
 //    --no-environment     disable weather, time of day, water, vegetation and environment audio
 //    --env-demo           the environment demonstration world (assets/demo/environment); --autoplay runs its timeline
 //    --stream-test        soak test: teleports between distant places (sector unload / reload), changes the
@@ -82,6 +83,10 @@ int main(int argc, char** argv) {
     std::string weather, quality;
     bool envDemo = false, autoplay = false, streamTest = false;
     std::string soakCsv;
+    bool soakNoToggle = false;
+    bool fixedCamera = false;                // --camera x y z tx ty tz
+    glm::vec3 fixedCameraPos{0.0f}, fixedCameraTarget{0.0f};
+    int initShutdownCycles = 0;              // --init-shutdown <n>: create, run 30 frames and destroy the engine n times
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--quit-after" && i + 1 < argc) quitAfterSeconds = std::atof(argv[++i]);
@@ -113,6 +118,14 @@ int main(int argc, char** argv) {
         else if (arg == "--env-demo") envDemo = true;
         else if (arg == "--autoplay") autoplay = true;
         else if (arg == "--stream-test") streamTest = true;
+        else if (arg == "--init-shutdown" && i + 1 < argc) initShutdownCycles = std::atoi(argv[++i]);
+        else if (arg == "--camera" && i + 6 < argc) {
+            fixedCamera = true;
+            fixedCameraPos = {std::atof(argv[i + 1]), std::atof(argv[i + 2]), std::atof(argv[i + 3])};
+            fixedCameraTarget = {std::atof(argv[i + 4]), std::atof(argv[i + 5]), std::atof(argv[i + 6])};
+            i += 6;
+        }
+        else if (arg == "--soak-no-toggle") soakNoToggle = true;
         else if (arg == "--soak-csv" && i + 1 < argc) soakCsv = argv[++i];
     }
 
@@ -122,6 +135,33 @@ int main(int argc, char** argv) {
         config.environmentFile = "demo/environment/environment.json";
         config.proceduralSectors = false;
         onFoot = true;
+    }
+    if (initShutdownCycles > 0) {
+        // Repeated engine lifecycle: every cycle builds the whole engine (window, GL, Vulkan path tracer,
+        // audio, streaming, scripting), renders a few frames and tears it down. Memory must not ratchet up.
+        const mage::MemorySnapshot first = mage::TakeMemorySnapshot();
+        for (int cycle = 1; cycle <= initShutdownCycles; ++cycle) {
+            {
+                mage::Engine e;
+                if (!e.Init(config)) {
+                    mage::Log::Error("init/shutdown cycle {}: Init failed", cycle);
+                    return 1;
+                }
+                int frames = 0;
+                e.OnUpdate = [&](float) { if (++frames >= 30) e.RequestQuit(); };
+                e.Run();
+                e.Shutdown();
+            }
+            const mage::MemorySnapshot m = mage::TakeMemorySnapshot();
+            mage::Log::Info("[InitShutdown] cycle {}/{}: private {:.1f} MB, heap live {:.1f} MB in {} blocks", cycle, initShutdownCycles,
+                            m.privateBytes / 1048576.0, m.heapAllocated / 1048576.0, m.heapBlocks);
+        }
+        const mage::MemorySnapshot last = mage::TakeMemorySnapshot();
+        mage::Log::Info("[InitShutdown] {} cycles: private {:+.1f} MB, heap live {:+.1f} MB, blocks {:+d} vs. before the first cycle", initShutdownCycles,
+                        (static_cast<double>(last.privateBytes) - first.privateBytes) / 1048576.0,
+                        (static_cast<double>(last.heapAllocated) - first.heapAllocated) / 1048576.0,
+                        static_cast<int>(last.heapBlocks) - static_cast<int>(first.heapBlocks));
+        return 0;
     }
     mage::Engine engine;
     if (!engine.Init(config)) {
@@ -139,6 +179,7 @@ int main(int argc, char** argv) {
     mage::EnvironmentDemo demo;
     mage::SoakTest soak;
     soak.csvPath = soakCsv;
+    soak.toggleRenderer = !soakNoToggle;
     demo.autoplay = autoplay;
     if (autoplay && !screenshotPath.empty()) demo.screenshotPrefix = screenshotPath.substr(0, screenshotPath.rfind('.'));
     if (envDemo) demo.Start(engine, testbed);
@@ -266,6 +307,10 @@ int main(int argc, char** argv) {
         if (input.IsKeyPressed(GLFW_KEY_TAB)) showTuning = !showTuning;
         if (input.IsKeyPressedRaw(GLFW_KEY_F11)) showEnvironment = !showEnvironment;
         testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
+        if (fixedCamera) { // --camera: a fixed viewpoint for screenshots and inspection
+            engine.GetCamera().position = fixedCameraPos;
+            engine.GetCamera().target = fixedCameraTarget;
+        }
     };
     engine.OnImGui = [&] {
         testbed.DrawHud(engine);
