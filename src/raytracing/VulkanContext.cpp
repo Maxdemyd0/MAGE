@@ -18,18 +18,24 @@ const char* kDeviceExtensions[] = {
     VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
 };
 
-bool HasExtensions(VkPhysicalDevice pd) {
+// Lists the required extensions a device lacks (empty = all present); 'portability' is set for
+// VK_KHR_portability_subset devices (MoltenVK: Vulkan on top of Metal, which has no ray query).
+std::string MissingExtensions(VkPhysicalDevice pd, bool& portability) {
     uint32_t count = 0;
     vkEnumerateDeviceExtensionProperties(pd, nullptr, &count, nullptr);
     std::vector<VkExtensionProperties> props(count);
     vkEnumerateDeviceExtensionProperties(pd, nullptr, &count, props.data());
+    portability = false;
+    for (const auto& p : props)
+        if (std::strcmp(p.extensionName, "VK_KHR_portability_subset") == 0) portability = true;
+    std::string missing;
     for (const char* wanted : kDeviceExtensions) {
         bool found = false;
         for (const auto& p : props)
             if (std::strcmp(p.extensionName, wanted) == 0) { found = true; break; }
-        if (!found) return false;
+        if (!found) missing += std::string(missing.empty() ? "" : ", ") + wanted;
     }
-    return true;
+    return missing;
 }
 } // namespace
 
@@ -62,6 +68,24 @@ bool Context::Init(std::string& error) {
     app.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
+#if defined(__APPLE__)
+    // MoltenVK only shows its devices to instances that opt in to portability enumeration. They still
+    // lack ray queries, so this makes the failure an explained capability message instead of "no device".
+    std::vector<const char*> instanceExtensions;
+    {
+        uint32_t n = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> available(n);
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, available.data());
+        for (const auto& e : available)
+            if (std::strcmp(e.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0) {
+                instanceExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+                ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+            }
+    }
+    ici.enabledExtensionCount = static_cast<uint32_t>(instanceExtensions.size());
+    ici.ppEnabledExtensionNames = instanceExtensions.data();
+#endif
     ici.enabledLayerCount = static_cast<uint32_t>(layers.size());
     ici.ppEnabledLayerNames = layers.data();
     if (vkCreateInstance(&ici, nullptr, &instance) != VK_SUCCESS) {
@@ -79,7 +103,16 @@ bool Context::Init(std::string& error) {
     for (VkPhysicalDevice pd : devices) {
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(pd, &props);
-        if (props.apiVersion < VK_API_VERSION_1_2 || !HasExtensions(pd)) continue;
+        bool portability = false;
+        if (props.apiVersion < VK_API_VERSION_1_2) {
+            Log::Info("Vulkan device '{}' skipped for ray tracing: API {}.{} (1.2 required)", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
+            continue;
+        }
+        if (const std::string missing = MissingExtensions(pd, portability); !missing.empty()) {
+            Log::Info("Vulkan device '{}' skipped for ray tracing: missing {}{}", props.deviceName, missing,
+                      portability ? " (portability layer such as MoltenVK: Metal has no hardware ray query; the OpenGL raster renderer is used)" : "");
+            continue;
+        }
 
         VkPhysicalDeviceRayQueryFeaturesKHR rq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
         VkPhysicalDeviceAccelerationStructureFeaturesKHR as{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &rq};
@@ -88,8 +121,12 @@ bool Context::Init(std::string& error) {
         vkGetPhysicalDeviceFeatures2(pd, &f2);
         if (!rq.rayQuery || !as.accelerationStructure || !v12.bufferDeviceAddress || !v12.shaderSampledImageArrayNonUniformIndexing ||
             props.limits.maxPerStageDescriptorSamplers < 1100 || props.limits.maxPerStageDescriptorSampledImages < 1100 ||
-            !f2.features.shaderStorageImageArrayDynamicIndexing || !f2.features.shaderSampledImageArrayDynamicIndexing)
+            !f2.features.shaderStorageImageArrayDynamicIndexing || !f2.features.shaderSampledImageArrayDynamicIndexing) {
+            Log::Info("Vulkan device '{}' skipped for ray tracing: a required feature or limit is missing (rayQuery {}, accelerationStructure {}, bufferDeviceAddress {}, "
+                      "descriptor indexing {}, sampled-image limit {})", props.deviceName, rq.rayQuery, as.accelerationStructure, v12.bufferDeviceAddress,
+                      v12.shaderSampledImageArrayNonUniformIndexing, props.limits.maxPerStageDescriptorSampledImages);
             continue;
+        }
 
         uint32_t qfCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &qfCount, nullptr);

@@ -850,7 +850,18 @@ void Renderer::SubmitEnvironmentPathTraced() {
         if (near.size() > 400) near.resize(400);
         for (const auto& [d, v] : near) {
             const VegetationLayer& L = e.vegetationLayers[v->layer];
-            const glm::mat4 model = glm::scale(glm::rotate(glm::translate(glm::mat4(1.0f), v->position), v->rotation, glm::vec3(0, 1, 0)), glm::vec3(v->scale));
+            // Wind sway as a per-frame shear of the instance (the BLAS is shared and never rebuilt): the raster shader's
+            // bend (tree h^2 * 0.0012 w, bush h * 0.018 w) linearised at a typical height.
+            const float windSpeed = std::min(glm::length(e.wind), 30.0f);
+            const glm::vec2 windDir = windSpeed > 0.01f ? glm::vec2(e.wind.x, e.wind.z) / glm::length(e.wind) : glm::vec2(1.0f, 0.0f);
+            const float swayWave = std::sin(e.realTime * 1.7f + (v->position.x * windDir.x + v->position.z * windDir.y) * 0.35f + v->rotation * 6.0f) * 0.5f + 0.5f;
+            const float swayShear = (L.kind == VegetationKind::Tree ? 3.0f * 0.0012f * windSpeed * (0.6f + 0.4f * swayWave)
+                                                                    : 0.018f * windSpeed * (0.5f + 0.5f * swayWave)) / std::max(v->scale, 0.05f);
+            glm::mat4 sway(1.0f);
+            sway[1][0] = windDir.x * swayShear;
+            sway[1][2] = windDir.y * swayShear;
+            const glm::mat4 model = glm::translate(glm::mat4(1.0f), v->position) * sway * glm::rotate(glm::mat4(1.0f), v->rotation, glm::vec3(0, 1, 0)) *
+                                    glm::scale(glm::mat4(1.0f), glm::vec3(v->scale));
             const glm::vec3 leaf = L.color * (1.0f + v->tint * 0.18f);
             DrawCommand cmd;
             cmd.model = model;
