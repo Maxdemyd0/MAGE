@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 Maxdemyd0 and MAGE contributors
 #include "tools/EnvironmentPanel.h"
+#include "tools/EnvironmentActions.h"
 #include "audio/AudioEngine.h"
 #include "core/Engine.h"
 #include "environment/EnvironmentAudio.h"
@@ -11,18 +12,18 @@
 #include <algorithm>
 #include <cstdio>
 #include <format>
+#include <memory>
 #include <string>
 
 namespace mage {
 
 namespace {
 
-const char* kWeatherNames[] = {"Clear", "Partly cloudy", "Overcast", "Rain", "Heavy rain", "Thunderstorm", "Snow", "Fog"};
-const char* kQualityNames[] = {"Low", "Medium", "High", "Ultra"};
-const char* kParticleNames[] = {"Dust", "Smoke", "Mist", "Sparks", "Splash", "Steam", "Custom"};
-const char* kReverbNames[] = {"room", "hall", "garage", "tunnel", "street", "outdoor", "underwater", "auto"};
-const char* kSounds[] = {"mage://radio_loop", "mage://water_lap_loop", "mage://birds_loop", "mage://crickets_loop", "mage://city_loop",
-                         "mage://engine_loop", "mage://wind_loop", "mage://rain_loop", "mage://tone_loop"};
+const char* const* kWeatherNames = PanelChoices::Weather();
+const char* const* kQualityNames = PanelChoices::Quality();
+const char* const* kParticleNames = PanelChoices::Particles();
+const char* const* kReverbNames = PanelChoices::Reverb();
+const char* const* kSounds = PanelChoices::Sounds();
 
 struct PanelState {
     int weather = 0;
@@ -40,27 +41,24 @@ struct PanelState {
     int particleKind = 1;
     float particleRate = 20.0f;
     glm::vec3 waterSize{12.0f, 2.0f, 12.0f};
-    int counter = 0;
 };
 PanelState& State() {
     static PanelState s;
     return s;
 }
 
+// A list with a "remove" button per row; returns the index to remove (-1 = none).
 template <class T, class Name>
-void ListWithRemove(std::vector<T>& items, Name name, bool& changed) {
+int ListWithRemove(const std::vector<T>& items, Name name) {
+    int remove = -1;
     for (size_t i = 0; i < items.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
         ImGui::BulletText("%s", name(items[i]).c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton("remove")) {
-            items.erase(items.begin() + static_cast<std::ptrdiff_t>(i));
-            changed = true;
-            ImGui::PopID();
-            break;
-        }
+        if (ImGui::SmallButton("remove")) remove = static_cast<int>(i);
         ImGui::PopID();
     }
+    return remove;
 }
 
 } // namespace
@@ -76,25 +74,38 @@ void DrawEnvironmentPanel(Engine& engine, bool* open, const glm::vec3& at) {
     EnvironmentConfig& cfg = env.Config();
     const EnvironmentState& st = env.State();
     PanelState& p = State();
-    bool changed = false, audioChanged = false;
+    // Every control below calls an action of the testable layer (tools/EnvironmentActions); the panel only draws.
+    static std::unique_ptr<EnvironmentActions> actions;
+    static Engine* actionsEngine = nullptr;
+    if (!actions || actionsEngine != &engine) {
+        actionsEngine = &engine;
+        actions = std::make_unique<EnvironmentActions>(env, [&engine](bool audio) { if (audio) engine.GetEnvironmentAudio().ConfigChanged(); });
+    }
+    EnvironmentActions& act = *actions;
+    auto report = [&](const ActionResult& r) { if (!r.ok || !r.message.empty()) p.status = r.message; };
 
     if (ImGui::CollapsingHeader("Time", ImGuiTreeNodeFlags_DefaultOpen)) {
         float hours = static_cast<float>(st.timeOfDay);
-        if (ImGui::SliderFloat("Time of day (h)", &hours, 0.0f, 23.99f, "%.2f")) env.SetTimeOfDay(hours);
-        ImGui::SliderFloat("Speed (game s / s)", &cfg.clock.timeScale, 0.0f, 3600.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
-        ImGui::Checkbox("Paused", &cfg.clock.paused);
+        if (ImGui::SliderFloat("Time of day (h)", &hours, 0.0f, 23.99f, "%.2f")) report(act.SetTimeOfDay(hours));
+        float scale = cfg.clock.timeScale;
+        if (ImGui::SliderFloat("Speed (game s / s)", &scale, 0.0f, 3600.0f, "%.0f", ImGuiSliderFlags_Logarithmic)) report(act.SetTimeScale(scale));
+        bool paused = cfg.clock.paused;
+        if (ImGui::Checkbox("Paused", &paused)) report(act.SetPaused(paused));
         int day = st.dayOfYear;
-        if (ImGui::SliderInt("Day of year", &day, 1, 365)) env.SetDayOfYear(day);
-        ImGui::SliderFloat("Latitude", &cfg.climate.latitude, -66.0f, 66.0f, "%.1f");
-        ImGui::SliderFloat("Mean temperature (C)", &cfg.climate.meanTemperature, -25.0f, 40.0f, "%.1f");
+        if (ImGui::SliderInt("Day of year", &day, 1, 365)) report(act.SetDayOfYear(day));
+        float lat = cfg.climate.latitude;
+        if (ImGui::SliderFloat("Latitude", &lat, -66.0f, 66.0f, "%.1f")) report(act.SetLatitude(lat));
+        float temp = cfg.climate.meanTemperature;
+        if (ImGui::SliderFloat("Mean temperature (C)", &temp, -25.0f, 40.0f, "%.1f")) report(act.SetMeanTemperature(temp));
         ImGui::Text("Sun %+.1f deg, moon phase %.2f, air %.1f C, humidity %.0f %%", st.sunElevation, st.moonPhase, st.airTemperature, st.humidity * 100.0f);
     }
     if (ImGui::CollapsingHeader("Weather", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Combo("Preset", &p.weather, kWeatherNames, IM_ARRAYSIZE(kWeatherNames));
+        ImGui::Combo("Preset", &p.weather, kWeatherNames, kPanelWeatherCount);
         ImGui::SliderFloat("Transition (game s)", &p.transition, 0.0f, 3600.0f, "%.0f");
-        if (ImGui::Button("Apply preset")) env.SetWeather(static_cast<WeatherType>(p.weather), p.transition);
+        if (ImGui::Button("Apply preset")) report(act.ApplyWeatherPreset(p.weather, p.transition));
         ImGui::SameLine();
-        if (ImGui::Checkbox("Automatic weather", &cfg.autoWeather)) env.SetAutoWeather(cfg.autoWeather);
+        bool autoWeather = cfg.autoWeather;
+        if (ImGui::Checkbox("Automatic weather", &autoWeather)) report(act.SetAutomaticWeather(autoWeather));
         ImGui::Text("Now: %s -> %s (%.0f %%)", WeatherName(st.currentWeather), WeatherName(st.targetWeather), st.transition * 100.0f);
         if (ImGui::TreeNode("Custom weather")) {
             if (ImGui::Button("Copy current")) p.custom = st.weather;
@@ -110,42 +121,38 @@ void DrawEnvironmentPanel(Engine& engine, bool* open, const glm::vec3& at) {
             edit |= ImGui::SliderFloat("Temperature offset (C)", &p.custom.temperatureOffset, -30.0f, 15.0f);
             edit |= ImGui::SliderFloat("Humidity", &p.custom.humidity, 0.0f, 1.0f);
             ImGui::Checkbox("Live", &p.customLive);
-            if ((edit && p.customLive) || ImGui::Button("Apply custom")) env.SetWeatherState(p.custom, p.customLive ? 0.0f : p.transition);
+            if ((edit && p.customLive) || ImGui::Button("Apply custom")) report(act.ApplyCustomWeather(p.custom, p.customLive ? 0.0f : p.transition));
             ImGui::TreePop();
         }
-        if (ImGui::Button("Lightning strike")) env.TriggerLightning(at + glm::vec3(500.0f, 0.0f, 700.0f));
+        if (ImGui::Button("Lightning strike")) report(act.TriggerLightning(at + glm::vec3(500.0f, 0.0f, 700.0f)));
     }
     if (ImGui::CollapsingHeader("Atmosphere and quality")) {
-        ImGui::SliderFloat("Haze", &cfg.haze, 0.1f, 6.0f);
-        ImGui::SliderFloat("Sun intensity", &cfg.sunIntensity, 0.0f, 3.0f);
-        ImGui::SliderFloat("Night brightness", &cfg.nightBrightness, 0.0f, 4.0f);
+        float haze = cfg.haze, sun = cfg.sunIntensity, night = cfg.nightBrightness;
+        if (ImGui::SliderFloat("Haze", &haze, 0.1f, 6.0f)) report(act.SetHaze(haze));
+        if (ImGui::SliderFloat("Sun intensity", &sun, 0.0f, 3.0f)) report(act.SetSunIntensity(sun));
+        if (ImGui::SliderFloat("Night brightness", &night, 0.0f, 4.0f)) report(act.SetNightBrightness(night));
         int q = static_cast<int>(cfg.quality);
-        if (ImGui::Combo("Quality", &q, kQualityNames, IM_ARRAYSIZE(kQualityNames))) env.SetQuality(static_cast<EnvironmentQuality>(q));
-        changed |= ImGui::Checkbox("Automatic grass", &cfg.autoGrass);
+        if (ImGui::Combo("Quality", &q, kQualityNames, kPanelQualityCount)) report(act.SetQuality(q));
+        bool grass = cfg.autoGrass;
+        if (ImGui::Checkbox("Automatic grass", &grass)) report(act.SetAutomaticGrass(grass));
     }
     if (ImGui::CollapsingHeader("Water")) {
         ImGui::DragFloat3("New size (x, depth, z)", &p.waterSize.x, 0.2f, 1.0f, 500.0f);
-        if (ImGui::Button("Add lake at target")) {
-            WaterBodyDesc w;
-            w.name = std::format("Water {}", ++p.counter);
-            w.min = glm::vec2(at.x, at.z) - glm::vec2(p.waterSize.x, p.waterSize.z) * 0.5f;
-            w.max = glm::vec2(at.x, at.z) + glm::vec2(p.waterSize.x, p.waterSize.z) * 0.5f;
-            w.surfaceHeight = at.y;
-            w.bottomHeight = at.y - p.waterSize.y;
-            env.AddWater(w);
-            audioChanged = true;
-        }
+        if (ImGui::Button("Add lake at target")) report(act.AddLake(at, p.waterSize));
         for (size_t i = 0; i < cfg.water.size(); ++i) {
-            WaterBodyDesc& w = cfg.water[i];
+            WaterBodyDesc w = cfg.water[i];
             ImGui::PushID(static_cast<int>(i) + 1000);
             if (ImGui::TreeNode(w.name.c_str())) {
-                changed |= ImGui::DragFloat("Surface height", &w.surfaceHeight, 0.02f);
-                ImGui::SliderFloat("Wave scale", &w.waveScale, 0.0f, 4.0f);
-                ImGui::DragFloat2("Flow (m/s)", &w.flow.x, 0.05f, -5.0f, 5.0f);
-                ImGui::SliderFloat("Turbidity", &w.turbidity, 0.0f, 1.0f);
-                ImGui::ColorEdit3("Absorption", &w.absorption.x);
+                bool edit = false;
+                edit |= ImGui::DragFloat("Surface height", &w.surfaceHeight, 0.02f);
+                edit |= ImGui::SliderFloat("Wave scale", &w.waveScale, 0.0f, 4.0f);
+                edit |= ImGui::DragFloat2("Flow (m/s)", &w.flow.x, 0.05f, -5.0f, 5.0f);
+                edit |= ImGui::SliderFloat("Turbidity", &w.turbidity, 0.0f, 1.0f);
+                edit |= ImGui::ColorEdit3("Absorption", &w.absorption.x);
+                edit |= ImGui::SliderFloat("Refractive index", &w.ior, 1.0f, 2.5f);
+                if (edit) report(act.EditWater(static_cast<int>(i), w.surfaceHeight, w.waveScale, w.flow, w.turbidity, w.absorption, w.ior));
                 ImGui::Text("Level now %.2f m (rain rise)", env.WaterLevel(static_cast<int>(i)));
-                if (ImGui::Button("Remove")) { env.RemoveWater(static_cast<int>(i)); audioChanged = true; ImGui::TreePop(); ImGui::PopID(); break; }
+                if (ImGui::Button("Remove")) { report(act.RemoveWater(static_cast<int>(i))); ImGui::TreePop(); ImGui::PopID(); break; }
                 ImGui::TreePop();
             }
             ImGui::PopID();
@@ -159,43 +166,32 @@ void DrawEnvironmentPanel(Engine& engine, bool* open, const glm::vec3& at) {
         ImGui::Combo("Layer", &p.vegLayer, names.c_str());
         ImGui::SliderFloat("Area size (m)", &p.vegSize, 2.0f, 200.0f);
         ImGui::SliderFloat("Density scale", &p.vegDensity, 0.1f, 5.0f);
-        if (ImGui::Button("Plant area at target") && p.vegLayer < static_cast<int>(layers.size())) {
-            VegetationArea a;
-            a.layer = layers[static_cast<size_t>(p.vegLayer)].name;
-            a.min = glm::vec2(at.x, at.z) - p.vegSize * 0.5f;
-            a.max = glm::vec2(at.x, at.z) + p.vegSize * 0.5f;
-            a.densityScale = p.vegDensity;
-            a.anySurface = true;
-            env.AddVegetationArea(a);
+        if (ImGui::Button("Plant area at target")) report(act.PlantArea(p.vegLayer, at, p.vegSize, p.vegDensity));
+        const int rm = ListWithRemove(cfg.vegetationAreas, [](const VegetationArea& a) { return std::format("{} ({:.0f},{:.0f})-({:.0f},{:.0f}) x{:.1f}", a.layer, a.min.x, a.min.y, a.max.x, a.max.y, a.densityScale); });
+        if (rm >= 0) report(act.RemoveVegetationArea(rm));
+        for (size_t i = 0; i < cfg.vegetationLayers.size(); ++i) {
+            glm::vec3 c = cfg.vegetationLayers[i].color;
+            if (ImGui::ColorEdit3(cfg.vegetationLayers[i].name.c_str(), &c.x)) report(act.SetVegetationColor(static_cast<int>(i), c));
         }
-        ListWithRemove(cfg.vegetationAreas, [](const VegetationArea& a) { return std::format("{} ({:.0f},{:.0f})-({:.0f},{:.0f}) x{:.1f}", a.layer, a.min.x, a.min.y, a.max.x, a.max.y, a.densityScale); }, changed);
-        for (size_t i = 0; i < cfg.vegetationLayers.size(); ++i) ImGui::ColorEdit3(cfg.vegetationLayers[i].name.c_str(), &cfg.vegetationLayers[i].color.x);
     }
     if (ImGui::CollapsingHeader("Sounds and acoustics")) {
         AudioEngine& audio = engine.GetAudio();
-        float master = 1.0f;
         for (int b = 0; b < static_cast<int>(AudioBus::Count); ++b) {
             float v = audio.BusVolume(static_cast<AudioBus>(b));
             if (ImGui::SliderFloat(AudioBusName(static_cast<AudioBus>(b)), &v, 0.0f, 2.0f)) audio.SetBusVolume(static_cast<AudioBus>(b), v);
         }
-        (void)master;
-        ImGui::Combo("Sound", &p.soundIndex, kSounds, IM_ARRAYSIZE(kSounds));
+        ImGui::Combo("Sound", &p.soundIndex, kSounds, kPanelSoundCount);
         ImGui::SliderFloat("Volume", &p.soundVolume, 0.0f, 2.0f);
         ImGui::SliderFloat("Range (m)", &p.soundRange, 5.0f, 200.0f);
-        if (ImGui::Button("Place sound at target")) {
-            cfg.sounds.push_back({std::format("Sound {}", ++p.counter), kSounds[p.soundIndex], at, {0, 0, 0}, p.soundVolume, 2.0f, p.soundRange, false, "Ambience", ""});
-            audioChanged = true;
-        }
-        ListWithRemove(cfg.sounds, [](const AudioEmitterConfig& s) { return std::format("{}: {}", s.name, s.file); }, audioChanged);
+        if (ImGui::Button("Place sound at target")) report(act.PlaceSound(p.soundIndex, at, p.soundVolume, p.soundRange));
+        const int rs = ListWithRemove(cfg.sounds, [](const AudioEmitterConfig& s) { return std::format("{}: {}", s.name, s.file); });
+        if (rs >= 0) report(act.RemoveSound(rs));
         ImGui::Separator();
-        ImGui::Combo("Reverb", &p.reverbIndex, kReverbNames, IM_ARRAYSIZE(kReverbNames));
+        ImGui::Combo("Reverb", &p.reverbIndex, kReverbNames, kPanelReverbCount);
         ImGui::DragFloat3("Zone size", &p.zoneSize.x, 0.2f, 1.0f, 200.0f);
-        if (ImGui::Button("Add acoustic zone at target")) {
-            cfg.acousticZones.push_back({std::format("Zone {}", ++p.counter), at - p.zoneSize * glm::vec3(0.5f, 0.0f, 0.5f),
-                                         at + p.zoneSize * glm::vec3(0.5f, 1.0f, 0.5f), kReverbNames[p.reverbIndex], 1.5f, 1, true});
-            audioChanged = true;
-        }
-        ListWithRemove(cfg.acousticZones, [](const AcousticZoneConfig& z) { return std::format("{} ({})", z.name, z.preset); }, audioChanged);
+        if (ImGui::Button("Add acoustic zone at target")) report(act.AddAcousticZone(p.reverbIndex, at, p.zoneSize));
+        const int rz = ListWithRemove(cfg.acousticZones, [](const AcousticZoneConfig& z) { return std::format("{} ({})", z.name, z.preset); });
+        if (rz >= 0) report(act.RemoveAcousticZone(rz));
         EnvironmentAudio& ea = engine.GetEnvironmentAudio();
         ImGui::SliderFloat("Rain", &ea.rainGain, 0.0f, 2.0f);
         ImGui::SliderFloat("Wind", &ea.windGain, 0.0f, 2.0f);
@@ -205,27 +201,22 @@ void DrawEnvironmentPanel(Engine& engine, bool* open, const glm::vec3& at) {
         ImGui::SliderFloat("Vehicles", &ea.vehicleGain, 0.0f, 2.0f);
     }
     if (ImGui::CollapsingHeader("Volumes and particles")) {
-        if (ImGui::Button("Fog volume at target")) cfg.fogVolumes.push_back({std::format("Fog {}", ++p.counter), at - glm::vec3(8, 0, 8), at + glm::vec3(8, 3, 8), 0.04f, 2.0f, {0.85f, 0.88f, 0.92f}});
+        if (ImGui::Button("Fog volume at target")) report(act.AddFogVolume(at));
         ImGui::SameLine();
-        if (ImGui::Button("Snow volume at target")) cfg.weatherVolumes.push_back({std::format("Snow {}", ++p.counter), at - glm::vec3(30, 50, 30), at + glm::vec3(30, 100, 30), 15.0f, WeatherPreset(WeatherType::Snow)});
-        for (FogVolume& f : cfg.fogVolumes) ImGui::SliderFloat(std::format("{} density", f.name).c_str(), &f.density, 0.0f, 0.3f);
-        ListWithRemove(cfg.fogVolumes, [](const FogVolume& f) { return f.name; }, changed);
-        ListWithRemove(cfg.weatherVolumes, [](const WeatherVolume& w) { return w.name; }, changed);
-        ImGui::Combo("Particle kind", &p.particleKind, kParticleNames, IM_ARRAYSIZE(kParticleNames));
-        ImGui::SliderFloat("Rate (/s)", &p.particleRate, 1.0f, 500.0f);
-        if (ImGui::Button("Particle emitter at target")) {
-            ParticleEmitterDesc d;
-            d.name = std::format("{} {}", kParticleNames[p.particleKind], ++p.counter);
-            d.kind = static_cast<ParticleKind>(p.particleKind);
-            d.position = at;
-            d.rate = p.particleRate;
-            d.gravity = d.kind == ParticleKind::Sparks || d.kind == ParticleKind::Splash ? 1.0f : d.kind == ParticleKind::Smoke ? -0.04f : 0.0f;
-            d.emissive = d.kind == ParticleKind::Sparks;
-            d.collide = d.kind == ParticleKind::Sparks || d.kind == ParticleKind::Splash;
-            if (d.kind == ParticleKind::Sparks) { d.velocity = {0, 3, 0}; d.velocityJitter = 2.5f; d.size = 0.05f; d.lifetime = 1.5f; d.color = {1.0f, 0.6f, 0.2f, 1.0f}; }
-            cfg.particles.push_back(d);
+        if (ImGui::Button("Snow volume at target")) report(act.AddSnowVolume(at));
+        for (size_t i = 0; i < cfg.fogVolumes.size(); ++i) {
+            float d = cfg.fogVolumes[i].density;
+            if (ImGui::SliderFloat(std::format("{} density", cfg.fogVolumes[i].name).c_str(), &d, 0.0f, 0.3f)) report(act.SetFogDensity(static_cast<int>(i), d));
         }
-        ListWithRemove(cfg.particles, [](const ParticleEmitterDesc& d) { return std::format("{} ({:.0f}/s)", d.name, d.rate); }, changed);
+        const int rf = ListWithRemove(cfg.fogVolumes, [](const FogVolume& f) { return f.name; });
+        if (rf >= 0) report(act.RemoveFogVolume(rf));
+        const int rw = ListWithRemove(cfg.weatherVolumes, [](const WeatherVolume& w) { return w.name; });
+        if (rw >= 0) report(act.RemoveWeatherVolume(rw));
+        ImGui::Combo("Particle kind", &p.particleKind, kParticleNames, kPanelParticleCount);
+        ImGui::SliderFloat("Rate (/s)", &p.particleRate, 1.0f, 500.0f);
+        if (ImGui::Button("Particle emitter at target")) report(act.AddParticleEmitter(p.particleKind, at, p.particleRate));
+        const int rp = ListWithRemove(cfg.particles, [](const ParticleEmitterDesc& d) { return std::format("{} ({:.0f}/s)", d.name, d.rate); });
+        if (rp >= 0) report(act.RemoveParticleEmitter(rp));
     }
     if (ImGui::CollapsingHeader("Surface materials")) {
         for (size_t i = 0; i < env.Materials().size(); ++i) {
@@ -241,12 +232,7 @@ void DrawEnvironmentPanel(Engine& engine, bool* open, const glm::vec3& at) {
                 edit |= ImGui::SliderFloat("Grip ice", &m.frictionIce, 0.02f, 1.0f);
                 edit |= ImGui::SliderFloat("Sound transmission", &m.soundTransmission, 0.0f, 1.0f);
                 edit |= ImGui::SliderFloat("Absorption (high)", &m.soundAbsorptionHigh, 0.0f, 1.0f);
-                if (edit) {
-                    auto it = std::find_if(cfg.materials.begin(), cfg.materials.end(), [&](const SurfaceMaterial& x) { return x.name == m.name; });
-                    if (it != cfg.materials.end()) *it = m;
-                    else cfg.materials.push_back(m);
-                    changed = true;
-                }
+                if (edit) report(act.EditSurfaceMaterial(m));
                 ImGui::TreePop();
             }
             ImGui::PopID();
@@ -271,20 +257,18 @@ void DrawEnvironmentPanel(Engine& engine, bool* open, const glm::vec3& at) {
     if (ImGui::CollapsingHeader("Save / load")) {
         ImGui::InputText("File (assets)", p.file, sizeof(p.file));
         const std::filesystem::path path = engine.AssetDirectory() / p.file;
-        if (ImGui::Button("Save")) {
-            std::error_code ec;
-            std::filesystem::create_directories(path.parent_path(), ec);
-            const auto u8 = path.u8string();
-            p.status = SaveEnvironmentConfig(std::string(u8.begin(), u8.end()), cfg) ? "saved " + path.string() : "could not save " + path.string();
+        const auto u8 = path.u8string();
+        const std::string pathText(u8.begin(), u8.end());
+        if (ImGui::Button("Save")) report(act.Save(pathText));
+        ImGui::SameLine();
+        if (ImGui::Button("Load")) {
+            report(act.Load(pathText));
+            engine.GetAudio().maxRealVoices = static_cast<uint32_t>(env.Quality().audioVoices);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Load")) p.status = engine.LoadEnvironment(path) ? "loaded " + path.string() : "could not load " + path.string();
-        ImGui::SameLine();
         if (ImGui::Button("Copy state")) ImGui::SetClipboardText(env.SaveState().c_str());
-        if (!p.status.empty()) ImGui::TextWrapped("%s", p.status.c_str());
     }
-    if (changed) env.ConfigChanged();
-    if (changed || audioChanged) engine.GetEnvironmentAudio().ConfigChanged();
+    if (!p.status.empty()) ImGui::TextWrapped("%s", p.status.c_str());
     ImGui::End();
 }
 

@@ -6,6 +6,7 @@
 #include "audio/AudioEngine.h"
 #include "audio/SoundBank.h"
 #include "core/Log.h"
+#include "tools/EnvironmentActions.h"
 #include "environment/AcousticTracing.h"
 #include "environment/EnvironmentAudio.h"
 #include "environment/WaterPhysics.h"
@@ -87,23 +88,13 @@ AcousticContext Engine::AcousticCtx() const {
 }
 
 bool Engine::LoadEnvironment(const std::filesystem::path& file) {
-    EnvironmentConfig cfg;
-    std::string error;
     const auto u8 = file.u8string();
-    if (!LoadEnvironmentConfig(std::string(u8.begin(), u8.end()), cfg, &error)) {
-        Log::Error("Environment file '{}': {}", file.string(), error);
+    EnvironmentActions actions(*m_environment, [this](bool audio) { if (audio) m_envAudio->ConfigChanged(); });
+    const ActionResult r = actions.Load(std::string(u8.begin(), u8.end()));
+    if (!r.ok) {
+        Log::Error("Environment file '{}': {}", file.string(), r.message);
         return false;
     }
-    // Keep what the loaded sectors contributed.
-    const EnvironmentConfig& old = m_environment->Config();
-    auto sectorOwned = [](const std::string& n) { return n.rfind("sector:", 0) == 0; };
-    for (const auto& w : old.water) if (sectorOwned(w.name)) cfg.water.push_back(w);
-    for (const auto& f : old.fogVolumes) if (sectorOwned(f.name)) cfg.fogVolumes.push_back(f);
-    for (const auto& s : old.sounds) if (sectorOwned(s.name)) cfg.sounds.push_back(s);
-    for (const auto& z : old.acousticZones) if (sectorOwned(z.name)) cfg.acousticZones.push_back(z);
-    for (const auto& p : old.particles) if (sectorOwned(p.name)) cfg.particles.push_back(p);
-    m_environment->ApplyConfig(cfg);
-    m_envAudio->ConfigChanged();
     m_audio->maxRealVoices = static_cast<uint32_t>(m_environment->Quality().audioVoices);
     return true;
 }

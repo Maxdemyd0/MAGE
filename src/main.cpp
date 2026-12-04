@@ -29,6 +29,7 @@
 //    --time <hours>       time of day;  --time-scale <x> game seconds per real second
 //    --weather <name>     clear partly_cloudy overcast rain heavy_rain thunderstorm snow fog
 //    --quality <q>        environment quality: low medium high ultra
+//    --open-env-panel     start with the Environment panel (F11) open
 //    --camera x y z tx ty tz  fixed camera position and look-at point (screenshots)
 //    --no-environment     disable weather, time of day, water, vegetation and environment audio
 //    --env-demo           the environment demonstration world (assets/demo/environment); --autoplay runs its timeline
@@ -83,7 +84,7 @@ int main(int argc, char** argv) {
     std::string weather, quality;
     bool envDemo = false, autoplay = false, streamTest = false;
     std::string soakCsv;
-    bool soakNoToggle = false;
+    bool soakNoToggle = false, openEnvPanel = false;
     bool fixedCamera = false;                // --camera x y z tx ty tz
     glm::vec3 fixedCameraPos{0.0f}, fixedCameraTarget{0.0f};
     int initShutdownCycles = 0;              // --init-shutdown <n>: create, run 30 frames and destroy the engine n times
@@ -125,6 +126,7 @@ int main(int argc, char** argv) {
             fixedCameraTarget = {std::atof(argv[i + 4]), std::atof(argv[i + 5]), std::atof(argv[i + 6])};
             i += 6;
         }
+        else if (arg == "--open-env-panel") openEnvPanel = true;
         else if (arg == "--soak-no-toggle") soakNoToggle = true;
         else if (arg == "--soak-csv" && i + 1 < argc) soakCsv = argv[++i];
     }
@@ -215,7 +217,7 @@ int main(int argc, char** argv) {
     }
 
     bool showTuning = true;
-    bool showEnvironment = false;   // F11
+    bool showEnvironment = openEnvPanel;   // F11
     bool showPathTracer = true;
     double elapsed = 0.0;
     bool quitting = false;

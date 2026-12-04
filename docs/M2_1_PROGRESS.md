@@ -20,7 +20,7 @@ Persistent checklist. If a session is interrupted, continue from "Next actions".
 | 12 | TAA (jitter, motion vectors, history rejection, sharpening) + FXAA option | pending |
 | 13 | Remove OpenGL after parity | pending |
 | 14 | Inspect every previously unviewed effect in both renderers, fix defects | pending |
-| 15 | Environment panel functional tests (actions layer + scripted run) | pending |
+| 15 | Environment panel functional tests (actions layer + scripted run) | done for the actions layer: `src/tools/EnvironmentActions.*`, 72 checks in tests/EnvironmentTests.cpp (every control, clamping, invalid input, JSON save/load, sector items kept); widget wiring not covered by automated tests (`--open-env-panel` smoke run only, no crash, panel not visible in the screenshot path) |
 | 16 | Linux build and tests (Docker available) | done: Ubuntu 24.04 / gcc, all 7 ctest suites pass, runtime smoke on Xvfb + llvmpipe (`tools/docker`) |
 | 17 | macOS / MoltenVK assessment and capability detection | pending |
 | 18 | Stress demo (lamps, headlights, interiors, dense vegetation, water, underwater, streaming, fast camera) | pending |

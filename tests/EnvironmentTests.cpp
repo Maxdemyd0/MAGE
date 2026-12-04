@@ -6,11 +6,15 @@
 #include "environment/WaterPhysics.h"
 #include "physics/PhysicsWorld.h"
 #include "renderer/EnvironmentRender.h"
+#include "tools/EnvironmentActions.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 
 using namespace mage;
 
@@ -560,6 +564,158 @@ void TestPerformance() {
     CHECK(total / 300 < 4.0);
 }
 
+// Every control of the Environment panel is an action of tools/EnvironmentActions: exercise each one with
+// valid input, out-of-range input (clamped), invalid input (refused, nothing changed), and persistence.
+void TestPanelActions() {
+    const float kNaN = std::numeric_limits<float>::quiet_NaN();
+    EnvironmentConfig cfg;
+    EnvironmentSystem env;
+    CHECK(env.Init(nullptr, cfg, 0));
+    int notified = 0, audioNotified = 0;
+    EnvironmentActions act(env, [&](bool audio) { ++notified; audioNotified += audio ? 1 : 0; });
+    const glm::vec3 at(10.0f, 1.0f, -5.0f);
+
+    // Time.
+    CHECK(act.SetTimeOfDay(26.0) && std::fabs(env.State().timeOfDay - 2.0) < 1e-9);
+    CHECK(!act.SetTimeOfDay(std::numeric_limits<double>::infinity()) && std::fabs(env.State().timeOfDay - 2.0) < 1e-9);
+    CHECK(act.SetTimeScale(1e9f) && env.Config().clock.timeScale == 3600.0f);
+    CHECK(act.SetTimeScale(-5.0f) && env.Config().clock.timeScale == 0.0f);
+    CHECK(!act.SetTimeScale(kNaN) && env.Config().clock.timeScale == 0.0f);
+    CHECK(act.SetPaused(true) && env.Config().clock.paused);
+    CHECK(act.SetPaused(false) && !env.Config().clock.paused);
+    CHECK(act.SetDayOfYear(1000) && env.State().dayOfYear == 365);
+    CHECK(act.SetDayOfYear(-4) && env.State().dayOfYear == 1);
+    CHECK(act.SetLatitude(200.0f) && env.Config().climate.latitude == 66.0f);
+    CHECK(!act.SetLatitude(kNaN) && env.Config().climate.latitude == 66.0f);
+    CHECK(act.SetMeanTemperature(-90.0f) && env.Config().climate.meanTemperature == -25.0f);
+
+    // Weather.
+    CHECK(act.ApplyWeatherPreset(3, 0.0f));
+    env.Update(0.1f, {});
+    CHECK(env.State().targetWeather == WeatherType::Rain);
+    CHECK(!act.ApplyWeatherPreset(8, 0.0f) && !act.ApplyWeatherPreset(-1, 0.0f) && !act.ApplyWeatherPreset(0, kNaN));
+    CHECK(env.State().targetWeather == WeatherType::Rain);
+    CHECK(act.SetAutomaticWeather(true) && env.Config().autoWeather);
+    CHECK(act.SetAutomaticWeather(false) && !env.Config().autoWeather);
+    WeatherState w = WeatherPreset(WeatherType::Clear);
+    w.cloudCover = 5.0f; w.precipitation = 1000.0f; w.windSpeed = -3.0f; w.humidity = 0.5f;
+    CHECK(act.ApplyCustomWeather(w, 0.0f));
+    env.Update(0.1f, {});
+    CHECK(env.State().weather.cloudCover <= 1.0f && env.State().weather.precipitation <= 40.0f && env.State().weather.windSpeed >= 0.0f);
+    w.fog = kNaN;
+    CHECK(!act.ApplyCustomWeather(w, 0.0f));
+    CHECK(act.TriggerLightning(at) && !act.TriggerLightning({kNaN, 0, 0}));
+
+    // Atmosphere and quality.
+    CHECK(act.SetHaze(100.0f) && env.Config().haze == 6.0f && act.SetHaze(0.0f) && env.Config().haze == 0.1f && !act.SetHaze(kNaN));
+    CHECK(act.SetSunIntensity(9.0f) && env.Config().sunIntensity == 3.0f);
+    CHECK(act.SetNightBrightness(-1.0f) && env.Config().nightBrightness == 0.0f);
+    CHECK(act.SetQuality(0) && env.Config().quality == EnvironmentQuality::Low);
+    CHECK(act.SetQuality(3) && env.Config().quality == EnvironmentQuality::Ultra);
+    CHECK(!act.SetQuality(4) && !act.SetQuality(-1) && env.Config().quality == EnvironmentQuality::Ultra);
+    CHECK(act.SetAutomaticGrass(false) && !env.Config().autoGrass);
+
+    // Water.
+    const size_t waterBefore = env.Config().water.size();
+    const ActionResult lake = act.AddLake(at, {12.0f, 2.0f, 12.0f});
+    CHECK(lake && env.Config().water.size() == waterBefore + 1 && audioNotified > 0);
+    const WaterBodyDesc& body = env.Config().water[static_cast<size_t>(lake.index)];
+    CHECK_NEAR(body.max.x - body.min.x, 12.0, 1e-4);
+    CHECK_NEAR(body.surfaceHeight - body.bottomHeight, 2.0, 1e-4);
+    CHECK(!act.AddLake({kNaN, 0, 0}, {1, 1, 1}) && env.Config().water.size() == waterBefore + 1);
+    CHECK(act.AddLake(at, {-5.0f, 0.0f, 99999.0f}) && env.Config().water.back().max.y - env.Config().water.back().min.y <= 500.001f);
+    CHECK(act.EditWater(lake.index, 3.0f, 99.0f, {50.0f, -50.0f}, 5.0f, {-1.0f, 2.0f, 3.0f}, 9.0f));
+    const WaterBodyDesc& edited = env.Config().water[static_cast<size_t>(lake.index)];
+    CHECK(edited.surfaceHeight == 3.0f && edited.waveScale == 4.0f && edited.flow == glm::vec2(5.0f, -5.0f) && edited.turbidity == 1.0f);
+    CHECK(edited.absorption == glm::vec3(0.0f, 2.0f, 3.0f) && edited.ior == 2.5f);
+    CHECK(!act.EditWater(99, 0, 0, {}, 0, {}, 1.3f) && !act.EditWater(lake.index, kNaN, 0, {}, 0, {}, 1.3f));
+    CHECK(act.RemoveWater(lake.index) && env.Config().water.size() == waterBefore + 1 && !act.RemoveWater(-1) && !act.RemoveWater(1000));
+    CHECK(act.RemoveWater(static_cast<int>(env.Config().water.size()) - 1) && env.Config().water.size() == waterBefore);
+
+    // Vegetation.
+    const int layers = static_cast<int>(env.VegetationLayers().size());
+    CHECK(layers > 0);
+    const size_t areasBefore = env.Config().vegetationAreas.size();
+    CHECK(act.PlantArea(0, at, 20.0f, 1.0f) && env.Config().vegetationAreas.size() == areasBefore + 1);
+    CHECK(act.PlantArea(0, at, 1e9f, 99.0f) && env.Config().vegetationAreas.back().max.x - env.Config().vegetationAreas.back().min.x <= 200.001f);
+    CHECK(env.Config().vegetationAreas.back().densityScale == 5.0f);
+    CHECK(!act.PlantArea(layers, at, 20.0f, 1.0f) && !act.PlantArea(-1, at, 20.0f, 1.0f) && !act.PlantArea(0, at, kNaN, 1.0f));
+    CHECK(env.Config().vegetationAreas.size() == areasBefore + 2);
+    CHECK(act.RemoveVegetationArea(static_cast<int>(areasBefore)) && env.Config().vegetationAreas.size() == areasBefore + 1);
+    CHECK(!act.RemoveVegetationArea(1000) && act.RemoveVegetationArea(static_cast<int>(areasBefore)) && env.Config().vegetationAreas.size() == areasBefore);
+    env.Config().vegetationLayers.push_back(VegetationLayer{}); // the panel edits the config's own layers
+    CHECK(act.SetVegetationColor(0, {5.0f, -1.0f, 0.5f}) && env.Config().vegetationLayers[0].color == glm::vec3(1.0f, 0.0f, 0.5f));
+    CHECK(!act.SetVegetationColor(1000, {0, 0, 0}) && !act.SetVegetationColor(0, {kNaN, 0, 0}));
+
+    // Sounds and acoustic zones.
+    const int audioBefore = audioNotified;
+    const size_t soundsBefore = env.Config().sounds.size(), zonesBefore = env.Config().acousticZones.size();
+    for (int i = 0; i < kPanelSoundCount; ++i) CHECK(act.PlaceSound(i, at, 1.0f, 40.0f));
+    CHECK(env.Config().sounds.size() == soundsBefore + kPanelSoundCount && audioNotified > audioBefore);
+    CHECK(!act.PlaceSound(kPanelSoundCount, at, 1.0f, 40.0f) && !act.PlaceSound(0, at, kNaN, 40.0f));
+    CHECK(act.PlaceSound(0, at, 99.0f, 1e9f) && env.Config().sounds.back().volume == 2.0f && env.Config().sounds.back().maxDistance == 200.0f);
+    CHECK(env.Config().sounds[soundsBefore].file == "mage://radio_loop");
+    CHECK(act.RemoveSound(static_cast<int>(soundsBefore)) && !act.RemoveSound(100000));
+    for (int i = 0; i < kPanelReverbCount; ++i) CHECK(act.AddAcousticZone(i, at, {8, 4, 8}) && env.Config().acousticZones.back().preset == PanelChoices::Reverb()[i]);
+    CHECK(!act.AddAcousticZone(kPanelReverbCount, at, {8, 4, 8}) && !act.AddAcousticZone(0, at, {kNaN, 4, 8}));
+    CHECK(env.Config().acousticZones.size() == zonesBefore + kPanelReverbCount);
+    CHECK(act.RemoveAcousticZone(static_cast<int>(zonesBefore)) && !act.RemoveAcousticZone(-3));
+
+    // Volumes and particles.
+    CHECK(act.AddFogVolume(at) && act.AddSnowVolume(at) && !act.AddFogVolume({kNaN, 0, 0}) && !act.AddSnowVolume({0, kNaN, 0}));
+    const int fog = static_cast<int>(env.Config().fogVolumes.size()) - 1, snow = static_cast<int>(env.Config().weatherVolumes.size()) - 1;
+    CHECK(act.SetFogDensity(fog, 5.0f) && env.Config().fogVolumes[static_cast<size_t>(fog)].density == 0.3f && !act.SetFogDensity(fog, kNaN) && !act.SetFogDensity(99, 0.1f));
+    CHECK(act.RemoveFogVolume(fog) && !act.RemoveFogVolume(fog) && act.RemoveWeatherVolume(snow) && !act.RemoveWeatherVolume(snow));
+    for (int k = 0; k < kPanelParticleCount; ++k) CHECK(act.AddParticleEmitter(k, at, 20.0f) && static_cast<int>(env.Config().particles.back().kind) == k);
+    CHECK(env.Config().particles.back().rate == 20.0f);
+    CHECK(act.AddParticleEmitter(3, at, 1e9f) && env.Config().particles.back().rate == 500.0f && env.Config().particles.back().emissive);
+    CHECK(!act.AddParticleEmitter(7, at, 20.0f) && !act.AddParticleEmitter(-1, at, 20.0f) && !act.AddParticleEmitter(0, at, kNaN));
+    const size_t particles = env.Config().particles.size();
+    CHECK(act.RemoveParticleEmitter(0) && env.Config().particles.size() == particles - 1 && !act.RemoveParticleEmitter(1000));
+
+    // Surface materials.
+    SurfaceMaterial m = env.Materials()[0];
+    m.porosity = 7.0f; m.frictionWet = 0.0f; m.puddleCapacity = 500.0f;
+    CHECK(act.EditSurfaceMaterial(m));
+    const SurfaceMaterial& stored = env.Materials()[static_cast<size_t>(env.FindMaterial(m.name))];
+    CHECK(stored.porosity == 1.0f && stored.frictionWet == 0.05f && stored.puddleCapacity == 20.0f);
+    SurfaceMaterial unknown = m;
+    unknown.name = "unobtainium";
+    CHECK(!act.EditSurfaceMaterial(unknown));
+    m.filmCapacity = kNaN;
+    CHECK(!act.EditSurfaceMaterial(m));
+
+    // Persistence: save, change, load -> the saved state returns; invalid files are refused and change nothing.
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "mage_panel_actions";
+    std::filesystem::create_directories(dir);
+    const std::string file = (dir / "env.json").string();
+    act.SetHaze(2.5f);
+    act.SetQuality(1);
+    CHECK(act.Save(file) && std::filesystem::exists(file));
+    act.SetHaze(1.0f);
+    act.SetQuality(3);
+    CHECK(act.Load(file) && std::fabs(env.Config().haze - 2.5f) < 1e-4f && env.Config().quality == EnvironmentQuality::Medium);
+    const float hazeBefore = env.Config().haze;
+    CHECK(!act.Load((dir / "missing.json").string()) && env.Config().haze == hazeBefore);
+    { std::ofstream bad(dir / "bad.json"); bad << "{ this is not json"; }
+    CHECK(!act.Load((dir / "bad.json").string()) && env.Config().haze == hazeBefore);
+    { std::ofstream odd(dir / "odd.json"); odd << R"({"haze": "loud", "quality": 99, "water": 5})"; }
+    const bool oddLoaded = act.Load((dir / "odd.json").string()).ok; // wrong types: either refused, or loaded with defaults - never a crash
+    CHECK(oddLoaded || env.Config().haze == hazeBefore);
+    CHECK(!act.Save("") && !act.Load(""));
+    // Items owned by loaded sectors survive a load.
+    WaterBodyDesc owned;
+    owned.name = "sector:test";
+    env.AddWater(owned);
+    CHECK(act.Load(file));
+    bool kept = false;
+    for (const auto& b : env.Config().water) kept |= b.name == "sector:test";
+    CHECK(kept);
+    CHECK(notified > 50);
+    std::filesystem::remove_all(dir);
+    std::printf("  panel actions: %d notifications\n", notified);
+}
+
 int main() {
     TestSunAndClock();
     TestWeather();
@@ -572,6 +728,7 @@ int main() {
     TestSectorReload();
     TestLongRun();
     TestPerformance();
+    TestPanelActions();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -77,6 +77,7 @@ set(MAGE_ENGINE_SOURCES
     src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
     src/scene/SoakTest.h            src/scene/SoakTest.cpp
     src/tools/EnvironmentPanel.h    src/tools/EnvironmentPanel.cpp
+    src/tools/EnvironmentActions.h  src/tools/EnvironmentActions.cpp
 )
 
 if(MAGE_BUILD_SHARED)
