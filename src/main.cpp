@@ -30,6 +30,9 @@
 //    --weather <name>     clear partly_cloudy overcast rain heavy_rain thunderstorm snow fog
 //    --quality <q>        environment quality: low medium high ultra
 //    --open-env-panel     start with the Environment panel (F11) open
+//    --overlay-grass      path tracing: draw grass as a raster overlay instead of traced instances
+//    --benchmark <s>      frame-time benchmark (3 s warm-up, then <s> s): avg FPS, percentiles, 1 % lows;  --bench-csv <file>, --bench-label <text>
+//    --flythrough         the camera orbits fast around the player (stress / benchmark view)
 //    --camera x y z tx ty tz  fixed camera position and look-at point (screenshots)
 //    --no-environment     disable weather, time of day, water, vegetation and environment audio
 //    --env-demo           the environment demonstration world (assets/demo/environment); --autoplay runs its timeline
@@ -46,6 +49,7 @@
 #include "scene/Testbed.h"
 #include "scene/EnvironmentDemo.h"
 #include "tools/EnvironmentPanel.h"
+#include "scene/Benchmark.h"
 #include "scene/SoakTest.h"
 #include "audio/AudioEngine.h"
 #include "environment/EnvironmentAudio.h"
@@ -84,7 +88,9 @@ int main(int argc, char** argv) {
     std::string weather, quality;
     bool envDemo = false, autoplay = false, streamTest = false;
     std::string soakCsv;
-    bool soakNoToggle = false, openEnvPanel = false;
+    bool soakNoToggle = false, openEnvPanel = false, overlayGrass = false, flythrough = false;
+    double benchSeconds = 0.0;               // --benchmark <s>: record frame times for <s> after a 3 s warm-up, print the summary
+    std::string benchCsv, benchLabel = "run";
     bool fixedCamera = false;                // --camera x y z tx ty tz
     glm::vec3 fixedCameraPos{0.0f}, fixedCameraTarget{0.0f};
     int initShutdownCycles = 0;              // --init-shutdown <n>: create, run 30 frames and destroy the engine n times
@@ -127,6 +133,11 @@ int main(int argc, char** argv) {
             i += 6;
         }
         else if (arg == "--open-env-panel") openEnvPanel = true;
+        else if (arg == "--overlay-grass") overlayGrass = true;
+        else if (arg == "--benchmark" && i + 1 < argc) { benchSeconds = std::atof(argv[++i]); quitAfterSeconds = benchSeconds + 3.0; }
+        else if (arg == "--bench-csv" && i + 1 < argc) benchCsv = argv[++i];
+        else if (arg == "--bench-label" && i + 1 < argc) benchLabel = argv[++i];
+        else if (arg == "--flythrough") flythrough = true;
         else if (arg == "--soak-no-toggle") soakNoToggle = true;
         else if (arg == "--soak-csv" && i + 1 < argc) soakCsv = argv[++i];
     }
@@ -134,7 +145,7 @@ int main(int argc, char** argv) {
     if (envDemo) {
         config.title = "MAGE - Environment demonstration";
         config.sectorDirectory = "demo/environment/sectors";
-        config.environmentFile = "demo/environment/environment.json";
+        if (config.environmentFile.empty()) config.environmentFile = "demo/environment/environment.json";
         config.proceduralSectors = false;
         onFoot = true;
     }
@@ -172,6 +183,7 @@ int main(int argc, char** argv) {
     }
 
 
+    engine.GetRenderer().pathTracedGrass = !overlayGrass;
     mage::Testbed testbed;
     testbed.startOnFoot = onFoot;
     testbed.pedestrians = pedestrians;
@@ -220,6 +232,8 @@ int main(int argc, char** argv) {
     bool showEnvironment = openEnvPanel;   // F11
     bool showPathTracer = true;
     double elapsed = 0.0;
+    mage::Benchmark bench;
+    size_t benchStartPrivate = 0;
     bool quitting = false;
     float maxSpeedKmh = 0.0f;
 
@@ -251,6 +265,12 @@ int main(int argc, char** argv) {
         if (const auto* v = engine.GetRegistry().TryGet<mage::VehicleComponent>(testbed.Vehicle()))
             maxSpeedKmh = std::max(maxSpeedKmh, engine.GetPhysics().GetVehicleTelemetry(v->vehicle).speedKmh);
 
+        if (benchSeconds > 0.0 && elapsed > 3.0) {
+            if (bench.Frames() == 0) benchStartPrivate = mage::TakeMemorySnapshot().privateBytes;
+            const auto* pt = engine.GetRenderer().GetPathTracer();
+            const bool traced = pt && engine.GetRenderer().Stats().pathTraced;
+            bench.Add(engine.GetFrameStats().frameMs, traced ? pt->Stats().gpuMs : 0.0);
+        }
         if (streamTest) soak.Update(engine, elapsed);
         if (envDemo) {
             demo.Update(engine, testbed, dt);
@@ -263,6 +283,16 @@ int main(int argc, char** argv) {
             const auto& fs = engine.GetFrameStats();
             const auto& ss = engine.GetStreamer().Stats();
             const auto ps = engine.GetPhysics().GetStats();
+            if (benchSeconds > 0.0 && bench.Frames() > 0) {
+                const auto& as = engine.GetAudio().Stats();
+                bench.extra.privateStartMB = benchStartPrivate >> 20;
+                bench.extra.privateMB = mage::TakeMemorySnapshot().privateBytes >> 20;
+                bench.extra.lateAudioCallbacks = as.lateCallbacks;
+                if (const auto* pt = engine.GetRenderer().GetPathTracer(); pt && engine.GetRenderer().Stats().pathTraced) bench.extra.tracedFps = pt->Stats().tracedFps;
+                const mage::BenchmarkSummary sum = bench.Summarize();
+                mage::Log::Info("{}", mage::Benchmark::Format(sum, benchLabel));
+                if (!benchCsv.empty()) bench.WriteCsv(benchCsv, benchLabel, sum);
+            }
             mage::Log::Info("--quit-after: {} frames, {:.1f} s simulated, {:.0f} FPS, {} entities, {} bodies, {} sectors loaded",
                             fs.frameIndex, fs.simulationTime, fs.fps, engine.GetRegistry().AliveCount(), ps.numBodies, ss.loaded);
             if (const auto* v = engine.GetRegistry().TryGet<mage::VehicleComponent>(testbed.Vehicle())) {
@@ -309,6 +339,15 @@ int main(int argc, char** argv) {
         if (input.IsKeyPressed(GLFW_KEY_TAB)) showTuning = !showTuning;
         if (input.IsKeyPressedRaw(GLFW_KEY_F11)) showEnvironment = !showEnvironment;
         testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
+        if (flythrough) { // fast orbit around the player: the camera turns 1.1 rad/s, bobs and changes distance
+            glm::vec3 centre(0.0f);
+            glm::quat q;
+            engine.GetEntityTransform(engine.GetCameraTarget(), centre, q);
+            const float a = static_cast<float>(elapsed) * 1.1f;
+            const float r = 14.0f + 8.0f * std::sin(static_cast<float>(elapsed) * 0.4f);
+            engine.GetCamera().position = centre + glm::vec3(std::cos(a) * r, 2.2f + 1.6f * std::sin(static_cast<float>(elapsed) * 0.9f), std::sin(a) * r);
+            engine.GetCamera().target = centre + glm::vec3(0.0f, 1.2f, 0.0f);
+        }
         if (fixedCamera) { // --camera: a fixed viewpoint for screenshots and inspection
             engine.GetCamera().position = fixedCameraPos;
             engine.GetCamera().target = fixedCameraTarget;

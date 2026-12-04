@@ -1,0 +1,493 @@
+{
+ "climate": {
+  "latitude": 40.0,
+  "dayOfYear": 172,
+  "meanTemperature": 17.0,
+  "diurnalRange": 9.0,
+  "altitude": 50.0
+ },
+ "clock": {
+  "timeOfDay": 12.0,
+  "timeScale": 30.0,
+  "paused": false
+ },
+ "weather": "clear",
+ "autoWeather": false,
+ "transitionMinutes": 10.0,
+ "haze": 1.0,
+ "quality": "high",
+ "autoGrass": true,
+ "vegetationLayers": [
+  {
+   "name": "grass",
+   "kind": "grass",
+   "density": 3.0,
+   "color": [
+    0.27,
+    0.42,
+    0.14
+   ],
+   "maxDistance": 70,
+   "automatic": true,
+   "seed": 1
+  },
+  {
+   "name": "tree",
+   "kind": "tree",
+   "density": 1.2,
+   "color": [
+    0.17,
+    0.33,
+    0.11
+   ],
+   "minScale": 0.8,
+   "maxScale": 1.35,
+   "maxDistance": 600,
+   "collision": true,
+   "seed": 3
+  }
+ ],
+ "materials": [
+  {
+   "name": "glass",
+   "frictionWet": 0.6
+  }
+ ],
+ "water": [
+  {
+   "name": "Pond2",
+   "type": "lake",
+   "min": [
+    -70,
+    -10
+   ],
+   "max": [
+    -50,
+    10
+   ],
+   "surfaceHeight": 0.05,
+   "bottomHeight": -3,
+   "waveScale": 1.0
+  },
+  {
+   "name": "River",
+   "type": "river",
+   "min": [
+    40,
+    -80
+   ],
+   "max": [
+    52,
+    -30
+   ],
+   "surfaceHeight": 0.05,
+   "bottomHeight": -2.0,
+   "flow": [
+    0,
+    1.5
+   ],
+   "waveScale": 0.5,
+   "turbidity": 0.35
+  }
+ ],
+ "particles": [
+  {
+   "name": "E0",
+   "kind": "smoke",
+   "position": [
+    18.0,
+    0.3,
+    -24.0
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E1",
+   "kind": "steam",
+   "position": [
+    17.4,
+    0.3,
+    -19.3
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E2",
+   "kind": "sparks",
+   "position": [
+    15.6,
+    0.3,
+    -15.0
+   ],
+   "rate": 30,
+   "velocity": [
+    0,
+    3,
+    0
+   ],
+   "velocityJitter": 2.5,
+   "size": 0.05,
+   "lifetime": 1.5,
+   "color": [
+    1.0,
+    0.6,
+    0.2,
+    1.0
+   ],
+   "gravity": 1.0,
+   "emissive": true,
+   "collide": true,
+   "sizeGrowth": 0
+  },
+  {
+   "name": "E3",
+   "kind": "mist",
+   "position": [
+    12.7,
+    0.3,
+    -11.3
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E4",
+   "kind": "smoke",
+   "position": [
+    9.0,
+    0.3,
+    -8.4
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E5",
+   "kind": "steam",
+   "position": [
+    4.7,
+    0.3,
+    -6.6
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E6",
+   "kind": "sparks",
+   "position": [
+    -0.0,
+    0.3,
+    -6.0
+   ],
+   "rate": 30,
+   "velocity": [
+    0,
+    3,
+    0
+   ],
+   "velocityJitter": 2.5,
+   "size": 0.05,
+   "lifetime": 1.5,
+   "color": [
+    1.0,
+    0.6,
+    0.2,
+    1.0
+   ],
+   "gravity": 1.0,
+   "emissive": true,
+   "collide": true,
+   "sizeGrowth": 0
+  },
+  {
+   "name": "E7",
+   "kind": "mist",
+   "position": [
+    -4.7,
+    0.3,
+    -6.6
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E8",
+   "kind": "smoke",
+   "position": [
+    -9.0,
+    0.3,
+    -8.4
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E9",
+   "kind": "steam",
+   "position": [
+    -12.7,
+    0.3,
+    -11.3
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E10",
+   "kind": "sparks",
+   "position": [
+    -15.6,
+    0.3,
+    -15.0
+   ],
+   "rate": 30,
+   "velocity": [
+    0,
+    3,
+    0
+   ],
+   "velocityJitter": 2.5,
+   "size": 0.05,
+   "lifetime": 1.5,
+   "color": [
+    1.0,
+    0.6,
+    0.2,
+    1.0
+   ],
+   "gravity": 1.0,
+   "emissive": true,
+   "collide": true,
+   "sizeGrowth": 0
+  },
+  {
+   "name": "E11",
+   "kind": "mist",
+   "position": [
+    -17.4,
+    0.3,
+    -19.3
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E12",
+   "kind": "smoke",
+   "position": [
+    -18.0,
+    0.3,
+    -24.0
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E13",
+   "kind": "steam",
+   "position": [
+    -17.4,
+    0.3,
+    -28.7
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E14",
+   "kind": "sparks",
+   "position": [
+    -15.6,
+    0.3,
+    -33.0
+   ],
+   "rate": 30,
+   "velocity": [
+    0,
+    3,
+    0
+   ],
+   "velocityJitter": 2.5,
+   "size": 0.05,
+   "lifetime": 1.5,
+   "color": [
+    1.0,
+    0.6,
+    0.2,
+    1.0
+   ],
+   "gravity": 1.0,
+   "emissive": true,
+   "collide": true,
+   "sizeGrowth": 0
+  },
+  {
+   "name": "E15",
+   "kind": "mist",
+   "position": [
+    -12.7,
+    0.3,
+    -36.7
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E16",
+   "kind": "smoke",
+   "position": [
+    -9.0,
+    0.3,
+    -39.6
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E17",
+   "kind": "steam",
+   "position": [
+    -4.7,
+    0.3,
+    -41.4
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E18",
+   "kind": "sparks",
+   "position": [
+    0.0,
+    0.3,
+    -42.0
+   ],
+   "rate": 30,
+   "velocity": [
+    0,
+    3,
+    0
+   ],
+   "velocityJitter": 2.5,
+   "size": 0.05,
+   "lifetime": 1.5,
+   "color": [
+    1.0,
+    0.6,
+    0.2,
+    1.0
+   ],
+   "gravity": 1.0,
+   "emissive": true,
+   "collide": true,
+   "sizeGrowth": 0
+  },
+  {
+   "name": "E19",
+   "kind": "mist",
+   "position": [
+    4.7,
+    0.3,
+    -41.4
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E20",
+   "kind": "smoke",
+   "position": [
+    9.0,
+    0.3,
+    -39.6
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E21",
+   "kind": "steam",
+   "position": [
+    12.7,
+    0.3,
+    -36.7
+   ],
+   "rate": 30
+  },
+  {
+   "name": "E22",
+   "kind": "sparks",
+   "position": [
+    15.6,
+    0.3,
+    -33.0
+   ],
+   "rate": 30,
+   "velocity": [
+    0,
+    3,
+    0
+   ],
+   "velocityJitter": 2.5,
+   "size": 0.05,
+   "lifetime": 1.5,
+   "color": [
+    1.0,
+    0.6,
+    0.2,
+    1.0
+   ],
+   "gravity": 1.0,
+   "emissive": true,
+   "collide": true,
+   "sizeGrowth": 0
+  },
+  {
+   "name": "E23",
+   "kind": "mist",
+   "position": [
+    17.4,
+    0.3,
+    -28.7
+   ],
+   "rate": 30
+  }
+ ],
+ "fogVolumes": [
+  {
+   "name": "Fog1",
+   "min": [
+    -30,
+    0,
+    -50
+   ],
+   "max": [
+    30,
+    10,
+    -10
+   ],
+   "density": 0.03,
+   "edgeFade": 3,
+   "color": [
+    0.85,
+    0.88,
+    0.92
+   ]
+  }
+ ],
+ "vegetationAreas": [
+  {
+   "layer": "grass",
+   "min": [
+    -120,
+    -120
+   ],
+   "max": [
+    120,
+    120
+   ],
+   "densityScale": 2.0,
+   "anySurface": false
+  },
+  {
+   "layer": "tree",
+   "min": [
+    -120,
+    -120
+   ],
+   "max": [
+    120,
+    120
+   ],
+   "densityScale": 2.0,
+   "anySurface": false
+  }
+ ]
+}

@@ -544,6 +544,16 @@ void main() {
                 float d = found ? h.t : WATER_MAX_DISTANCE;
                 float sMin = max(min(sigmaT.r, min(sigmaT.g, sigmaT.b)), 1e-4);
                 float tS = -log(max(1.0 - Rand(rng), 1e-7)) / sMin;
+                if (bounce == 0u && s == 0u && (tS < d || !found)) {
+                    // The primary ray scatters in the water: give the denoiser a stable pseudo-surface
+                    // (a fixed distance along the ray) instead of leaving the previous frame's G-buffer.
+                    float pd = min(d, 24.0);
+                    imageStore(gAlbedo, px, vec4(1.0));
+                    imageStore(gEmission, px, vec4(0.0));
+                    imageStore(gNormal[cur], px, vec4(-dir, 1.0));
+                    imageStore(gPos[cur], px, vec4(origin + dir * pd, 1.0));
+                    imageStore(gGuide, px, vec4(-dir, pd));
+                }
                 if (tS < d) {
                     throughput *= exp(-(sigmaT - sMin) * tS) * sigmaS / sMin;
                     vec3 x = origin + dir * tS;

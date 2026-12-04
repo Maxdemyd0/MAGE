@@ -268,7 +268,7 @@ ActionResult EnvironmentActions::AddParticleEmitter(int kindIndex, const glm::ve
     d.gravity = d.kind == ParticleKind::Sparks || d.kind == ParticleKind::Splash ? 1.0f : d.kind == ParticleKind::Smoke ? -0.04f : 0.0f;
     d.emissive = d.kind == ParticleKind::Sparks;
     d.collide = d.kind == ParticleKind::Sparks || d.kind == ParticleKind::Splash;
-    if (d.kind == ParticleKind::Sparks) { d.velocity = {0, 3, 0}; d.velocityJitter = 2.5f; d.size = 0.05f; d.lifetime = 1.5f; d.color = {1.0f, 0.6f, 0.2f, 1.0f}; }
+    if (d.kind == ParticleKind::Sparks) { d.sizeGrowth = 0.0f; d.velocity = {0, 3, 0}; d.velocityJitter = 2.5f; d.size = 0.05f; d.lifetime = 1.5f; d.color = {1.0f, 0.6f, 0.2f, 1.0f}; }
     m_env.Config().particles.push_back(d);
     m_env.ConfigChanged();
     return Done("emitter added: " + d.name, false, static_cast<int>(m_env.Config().particles.size()) - 1);

@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <unordered_map>
 #include <map>
 
 namespace mage {
@@ -31,7 +33,8 @@ constexpr GLenum GL_UNSIGNED_INT_24_8_ = 0x84FA;
 constexpr int kInstanceFloats = 8;
 constexpr int kParticleFloats = 20;
 constexpr int kWaterGrid = 128;
-constexpr int kPtWaterGrid = 40;
+constexpr int kPtWaterMinGrid = 40, kPtWaterMaxGrid = 192; // quads per side of a path traced water grid
+constexpr float kPtWaterCell = 1.5f;                       // target cell size (m): large bodies get finer grids
 
 uint32_t HashU(uint32_t x) { x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x; }
 float Rand01(uint32_t& s) { s = HashU(s + 0x9E3779B9u); return static_cast<float>(s & 0xFFFFFF) / 16777216.0f; }
@@ -110,7 +113,7 @@ struct Renderer::EnvGpu {
     // Water.
     GLuint waterVao = 0, waterVbo = 0, waterIbo = 0;
     GLsizei waterIndices = 0;
-    MeshHandle ptWaterMesh = InvalidMesh;
+    std::unordered_map<int, MeshHandle> ptWaterMeshes; // grid resolution -> unit-square grid mesh
     std::vector<std::vector<Vertex>> ptWaterVerts;
     std::vector<SkinnedGeometry> ptWater;
     // Particles.
@@ -198,17 +201,6 @@ void main() {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(idx.size() * sizeof(uint32_t)), idx.data(), GL_STATIC_DRAW);
     g.waterIndices = static_cast<GLsizei>(idx.size());
     glBindVertexArray(0);
-    // Path traced water: a CPU-animated grid (its BLAS is rebuilt like a skinned mesh).
-    MeshData pt;
-    for (int z = 0; z <= kPtWaterGrid; ++z)
-        for (int x = 0; x <= kPtWaterGrid; ++x)
-            pt.vertices.push_back({{static_cast<float>(x) / kPtWaterGrid, 0.0f, static_cast<float>(z) / kPtWaterGrid}, {0, 1, 0}, {static_cast<float>(x) / kPtWaterGrid, static_cast<float>(z) / kPtWaterGrid}});
-    for (int z = 0; z < kPtWaterGrid; ++z)
-        for (int x = 0; x < kPtWaterGrid; ++x) {
-            const uint32_t a = static_cast<uint32_t>(z * (kPtWaterGrid + 1) + x), b = a + 1, c = a + kPtWaterGrid + 1, d = c + 1;
-            for (uint32_t i : {a, c, b, b, c, d}) pt.indices.push_back(i);
-        }
-    g.ptWaterMesh = m_meshes.Add("water_pt_grid", pt);
     glGenVertexArrays(1, &g.particleVao);
     Log::Info("Environment render path ready (GPU particles {})", g.gpuParticles ? "on" : "off");
     return true;
@@ -538,7 +530,7 @@ void Renderer::SimulateParticles() {
             const glm::vec3 p = em.position + jitter(1.0f) * em.areaHalfExtents;
             const glm::vec3 v = em.velocity + jitter(em.velocityJitter);
             spawn(3 + static_cast<int>(em.kind), p, v, em.size * (0.7f + 0.6f * Rand01(g.rng)), em.lifetime * (0.7f + 0.6f * Rand01(g.rng)), em.color,
-                  em.gravity, (em.collide ? 1 : 0) | (em.emissive ? 2 : 0), em.sizeGrowth, em.drag, em.windInfluence);
+                  em.gravity, (em.collide ? 1 : 0) | (em.emissive ? 2 : 0), em.kind == ParticleKind::Sparks ? 0.0f : em.sizeGrowth, em.drag, em.windInfluence); // sparks keep their size
         }
     }
     if (g.emitterAccum.size() > 512) g.emitterAccum.clear();
@@ -748,7 +740,11 @@ void Renderer::RenderRasterEnvironment(uint32_t target) {
 }
 
 void Renderer::OverlayPathTracedEnvironment(uint32_t target) {
+    const EnvironmentRenderStats traced = m_envStats; // what SubmitEnvironmentPathTraced counted this frame
     m_envStats = EnvironmentRenderStats{};
+    m_envStats.ptTrees = traced.ptTrees;
+    m_envStats.ptWater = traced.ptWater;
+    m_envStats.ptGrass = traced.ptGrass;
     if (!EnsureEnvironmentGpu()) return;
     m_envStats.active = true;
     EnvGpu& g = *m_env;
@@ -775,7 +771,7 @@ void Renderer::OverlayPathTracedEnvironment(uint32_t target) {
         DrawMesh(cmd);
     }
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    DrawVegetation(m_viewProj, true); // grass is not traced
+    if (!pathTracedGrass) DrawVegetation(m_viewProj, true); // grass as an overlay (not traced)
     glBindFramebuffer(GL_READ_FRAMEBUFFER, g.fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g.copyFbo);
     glBlitFramebuffer(0, 0, m_width, m_height, 0, 0, m_width, m_height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
@@ -792,6 +788,56 @@ void Renderer::SubmitEnvironmentPathTraced() {
     if (!EnsureEnvironmentGpu()) return;
     EnvGpu& g = *m_env;
     const EnvRenderSettings& e = *environment;
+    m_envStats = EnvironmentRenderStats{};
+    // Grass: thousands of instances of one shared clump BLAS (never rebuilt); wind is a per-frame shear in
+    // the instance transform. Density thins out with distance exactly like the raster shader does.
+    if (e.vegetation && pathTracedGrass) {
+        const float maxD = std::max(e.quality.grassDistance, 10.0f);
+        const float wind = std::min(glm::length(e.wind), 30.0f);
+        const glm::vec2 wdir = wind > 0.01f ? glm::vec2(e.wind.x, e.wind.z) / glm::length(e.wind) : glm::vec2(1.0f, 0.0f);
+        const float gust = std::sin(e.realTime * 0.6f) * 0.5f + 0.5f; // (the raster shader adds a spatial phase; here per frame)
+        struct Cand { float d; const VegetationInstance* v; };
+        std::vector<Cand> grass;
+        const uint32_t cap = 30000;
+        for (const VegetationInstance& v : *e.vegetation) {
+            if (v.layer >= e.vegetationLayers.size() || e.vegetationLayers[v.layer].kind != VegetationKind::Grass) continue;
+            const float d = glm::distance(glm::vec2(v.position.x, v.position.z), glm::vec2(m_camera.position.x, m_camera.position.z));
+            if (d > maxD) continue;
+            const float keep = 1.0f - glm::smoothstep(0.25f, 1.0f, d / maxD);
+            uint32_t bx, bz;
+            std::memcpy(&bx, &v.position.x, 4);
+            std::memcpy(&bz, &v.position.z, 4);
+            uint32_t seed = HashU(bx ^ HashU(bz));
+            if (Rand01(seed) > keep * keep + 0.05f) continue;
+            grass.push_back({d, &v});
+        }
+        if (grass.size() > cap) {
+            std::nth_element(grass.begin(), grass.begin() + cap, grass.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
+            grass.resize(cap);
+        }
+        for (const Cand& c : grass) {
+            const VegetationInstance& v = *c.v;
+            const VegetationLayer& L = e.vegetationLayers[v.layer];
+            const float phase = static_cast<float>(v.rotation) * 6.0f;
+            const float wave = std::sin(e.realTime * 1.7f + (v.position.x * wdir.x + v.position.z * wdir.y) * 0.35f + phase) * 0.5f + 0.5f;
+            // Tip displacement of the raster shader (bend = h^2 * k), linearised as a shear at a typical blade height.
+            const float k = (0.15f + 0.06f * wind) * (0.4f + 0.6f * wave) * (0.6f + 0.4f * gust);
+            const float shear = 0.45f * k / std::max(v.scale, 0.05f);
+            glm::mat4 model = glm::translate(glm::mat4(1.0f), v.position);
+            glm::mat4 sh(1.0f);
+            sh[1][0] = wdir.x * shear;
+            sh[1][2] = wdir.y * shear;
+            model = model * sh * glm::rotate(glm::mat4(1.0f), v.rotation, glm::vec3(0, 1, 0)) * glm::scale(glm::mat4(1.0f), glm::vec3(v.scale));
+            DrawCommand cmd;
+            cmd.model = model;
+            cmd.mesh = g.grass;
+            cmd.material = Material{L.color * (1.0f + v.tint * 0.18f), 0.0f, 0.8f};
+            cmd.material.doubleSided = true;
+            cmd.castShadows = false; // (the raster shadow map is not used in traced frames)
+            Submit(cmd);
+            ++m_envStats.ptGrass;
+        }
+    }
     // Trees and bushes near the camera become traced instances.
     if (e.vegetation) {
         std::vector<std::pair<float, const VegetationInstance*>> near;
@@ -826,24 +872,38 @@ void Renderer::SubmitEnvironmentPathTraced() {
     for (size_t b = 0; b < e.water.size(); ++b) {
         const EnvWaterBody& w = e.water[b];
         std::vector<Vertex>& verts = g.ptWaterVerts[b];
-        verts.resize(static_cast<size_t>((kPtWaterGrid + 1) * (kPtWaterGrid + 1)));
+        const int grid = std::clamp(static_cast<int>(std::ceil(std::max(w.max.x - w.min.x, w.max.y - w.min.y) / kPtWaterCell)), kPtWaterMinGrid, kPtWaterMaxGrid);
+        MeshHandle& gridMesh = g.ptWaterMeshes[grid];
+        if (gridMesh == InvalidMesh) { // a CPU-animated unit grid (its BLAS is rebuilt like a skinned mesh)
+            MeshData pt;
+            for (int z = 0; z <= grid; ++z)
+                for (int x = 0; x <= grid; ++x)
+                    pt.vertices.push_back({{static_cast<float>(x) / grid, 0.0f, static_cast<float>(z) / grid}, {0, 1, 0}, {static_cast<float>(x) / grid, static_cast<float>(z) / grid}});
+            for (int z = 0; z < grid; ++z)
+                for (int x = 0; x < grid; ++x) {
+                    const uint32_t a = static_cast<uint32_t>(z * (grid + 1) + x), b = a + 1, c = a + grid + 1, d = c + 1;
+                    for (uint32_t i : {a, c, b, b, c, d}) pt.indices.push_back(i);
+                }
+            gridMesh = m_meshes.Add(std::format("water_pt_grid_{}", grid), pt);
+        }
+        verts.resize(static_cast<size_t>((grid + 1) * (grid + 1)));
         AABB bounds{glm::vec3(w.min.x, w.level - 1.0f, w.min.y), glm::vec3(w.max.x, w.level + 1.0f, w.max.y)};
-        for (int z = 0; z <= kPtWaterGrid; ++z)
-            for (int x = 0; x <= kPtWaterGrid; ++x) {
-                const glm::vec2 uv(static_cast<float>(x) / kPtWaterGrid, static_cast<float>(z) / kPtWaterGrid);
+        for (int z = 0; z <= grid; ++z)
+            for (int x = 0; x <= grid; ++x) {
+                const glm::vec2 uv(static_cast<float>(x) / grid, static_cast<float>(z) / grid);
                 const glm::vec2 xz = glm::mix(w.min, w.max, uv);
                 glm::vec3 n;
                 const float edge = std::min({uv.x, 1.0f - uv.x, uv.y, 1.0f - uv.y}) < 0.02f ? 0.0f : 1.0f;
                 const float h = GerstnerHeight(w.waves, xz, e.realTime, &n) * edge;
-                verts[static_cast<size_t>(z * (kPtWaterGrid + 1) + x)] = {{xz.x, w.level + h, xz.y}, edge > 0.0f ? n : glm::vec3(0, 1, 0), uv};
+                verts[static_cast<size_t>(z * (grid + 1) + x)] = {{xz.x, w.level + h, xz.y}, edge > 0.0f ? n : glm::vec3(0, 1, 0), uv};
             }
         SkinnedGeometry& sg = g.ptWater[b];
-        sg.id = 0x5741544552000000ull + b; // "WATER"
+        sg.id = 0x5741544552000000ull + (static_cast<uint64_t>(grid) << 16) + b; // "WATER" (the grid size is part of the identity)
         sg.version = static_cast<uint64_t>(e.realTime * 20.0f) + 1; // 20 Hz BLAS refits
         sg.vertices = &verts;
         sg.bounds = bounds;
         DrawCommand cmd;
-        cmd.mesh = g.ptWaterMesh;
+        cmd.mesh = gridMesh;
         cmd.model = glm::mat4(1.0f);
         cmd.skinned = &sg;
         cmd.castShadows = false;

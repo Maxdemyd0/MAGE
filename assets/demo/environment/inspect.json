@@ -1,0 +1,166 @@
+{
+ "climate": {
+  "latitude": 40.0,
+  "dayOfYear": 172,
+  "meanTemperature": 17.0,
+  "diurnalRange": 9.0,
+  "altitude": 50.0
+ },
+ "clock": {
+  "timeOfDay": 12.0,
+  "timeScale": 30.0,
+  "paused": false
+ },
+ "weather": "clear",
+ "autoWeather": false,
+ "transitionMinutes": 10.0,
+ "haze": 1.0,
+ "quality": "high",
+ "autoGrass": true,
+ "vegetationLayers": [
+  {
+   "name": "grass",
+   "kind": "grass",
+   "density": 3.0,
+   "color": [
+    0.27,
+    0.42,
+    0.14
+   ],
+   "maxDistance": 70,
+   "automatic": true,
+   "seed": 1
+  },
+  {
+   "name": "tree",
+   "kind": "tree",
+   "density": 1.2,
+   "color": [
+    0.17,
+    0.33,
+    0.11
+   ],
+   "minScale": 0.8,
+   "maxScale": 1.35,
+   "maxDistance": 600,
+   "collision": true,
+   "seed": 3
+  }
+ ],
+ "materials": [
+  {
+   "name": "glass",
+   "frictionWet": 0.6
+  }
+ ],
+ "water": [
+  {
+   "name": "Ocean",
+   "type": "ocean",
+   "min": [
+    120,
+    -300
+   ],
+   "max": [
+    520,
+    300
+   ],
+   "surfaceHeight": 0.05,
+   "bottomHeight": -40,
+   "waveScale": 1.6,
+   "turbidity": 0.3
+  },
+  {
+   "name": "River",
+   "type": "river",
+   "min": [
+    -30,
+    -70
+   ],
+   "max": [
+    -18,
+    -30
+   ],
+   "surfaceHeight": 0.05,
+   "bottomHeight": -2.0,
+   "flow": [
+    0,
+    1.5
+   ],
+   "waveScale": 0.5,
+   "turbidity": 0.35
+  }
+ ],
+ "particles": [
+  {
+   "name": "Sparks",
+   "kind": "sparks",
+   "position": [
+    0,
+    0.6,
+    -24
+   ],
+   "rate": 60,
+   "velocity": [
+    0,
+    3,
+    0
+   ],
+   "velocityJitter": 2.5,
+   "size": 0.05,
+   "lifetime": 1.5,
+   "color": [
+    1.0,
+    0.6,
+    0.2,
+    1.0
+   ],
+   "gravity": 1.0,
+   "emissive": true,
+   "collide": true
+  },
+  {
+   "name": "Steam",
+   "kind": "steam",
+   "position": [
+    4,
+    0.2,
+    -24
+   ],
+   "rate": 30
+  },
+  {
+   "name": "Smoke",
+   "kind": "smoke",
+   "position": [
+    8,
+    0.2,
+    -24
+   ],
+   "rate": 25,
+   "gravity": -0.04
+  }
+ ],
+ "fogVolumes": [
+  {
+   "name": "LightShaftFog",
+   "min": [
+    -12,
+    0,
+    -48
+   ],
+   "max": [
+    12,
+    12,
+    -20
+   ],
+   "density": 0.03,
+   "edgeFade": 3,
+   "color": [
+    0.85,
+    0.88,
+    0.92
+   ]
+  }
+ ]
+}

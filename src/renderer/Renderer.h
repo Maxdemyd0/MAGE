@@ -64,7 +64,7 @@ struct EnvironmentRenderStats {
     uint32_t grassInstances = 0, bushInstances = 0, treeInstances = 0, vegetationDraws = 0;
     uint32_t waterBodies = 0, particles = 0, precipitation = 0, emitterSpawns = 0;
     bool gpuParticles = false;
-    uint32_t ptTrees = 0, ptWater = 0;   // extra path traced instances
+    uint32_t ptTrees = 0, ptWater = 0, ptGrass = 0;   // extra path traced instances
 };
 
 struct RenderStats {
@@ -116,6 +116,7 @@ public:
     PathTracer* GetPathTracer() { return m_pathTracer.get(); }
     bool PathTracingAvailable() const;
     bool pathTracing = true; // use the path tracer when available, otherwise the raster pipeline
+    bool pathTracedGrass = true; // grass as traced instances (shadows, reflections, GI); false: raster overlay on top of the traced image
 
     LightingSettings lighting;
     const struct EnvRenderSettings* environment = nullptr; // set every frame by the engine (null = no environment)
