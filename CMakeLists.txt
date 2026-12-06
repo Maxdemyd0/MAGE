@@ -234,13 +234,13 @@ if(BUILD_TESTING)
     # The real runtime through the Vulkan display path (falls back to OpenGL on machines without Vulkan); writes a scene screenshot.
     add_test(NAME vulkan_display_smoke COMMAND MAGE_Runtime --vulkan --raster --background --no-scripts --no-streaming --quit-after 4
              --screenshot ${CMAKE_BINARY_DIR}/vulkan_display_smoke.bmp)
-    set_tests_properties(vulkan_display_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
+    set_tests_properties(vulkan_display_smoke PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "Screenshot saved")
     add_test(NAME vulkan_editor_smoke COMMAND MAGE_Editor --vulkan --background --quit-after 4 --screenshot ${CMAKE_BINARY_DIR}/vulkan_editor_smoke.bmp)
-    set_tests_properties(vulkan_editor_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
+    set_tests_properties(vulkan_editor_smoke PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "Screenshot saved")
     # Path tracing (when the GPU has ray queries) shown through the Vulkan display path.
     add_test(NAME vulkan_pt_smoke COMMAND MAGE_Runtime --vulkan --background --no-scripts --no-streaming --weather rain --quit-after 5
              --screenshot ${CMAKE_BINARY_DIR}/vulkan_pt_smoke.bmp)
-    set_tests_properties(vulkan_pt_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
+    set_tests_properties(vulkan_pt_smoke PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "Screenshot saved")
 endif()
 
 # -----------------------------------------------------------------------------
