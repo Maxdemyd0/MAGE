@@ -78,7 +78,7 @@ bool GameplayDriver::RequestVehicle(Engine& engine, Entity candidate, size_t req
     auto* c = registry.TryGet<CharacterComponent>(player);
     const Seat seat = FindSeat(engine, candidate);
     if (phase != DriverPhase::OnFoot || !c || c->character == InvalidCharacter || !c->grounded ||
-        c->knockedDown > 0.0f || !seat) return false;
+        c->knockedDown > 0.0f || registry.Valid(c->interactionVehicle) || !seat) return false;
     auto& physics = engine.GetPhysics();
     if (seat.Speed(physics) > kParkSpeed * 3.6f) return false;
     const auto self = physics.GetCharacterBody(c->character);
@@ -108,6 +108,7 @@ bool GameplayDriver::RequestVehicle(Engine& engine, Entity candidate, size_t req
     if (!slot) return false;
     vehicle = candidate;
     seatIndex = selected;
+    c->interactionVehicle = candidate;
     side = selectedSide;
     slot->occupant = player;
     if (slot->driver) seat.vehicle->driver = player;
@@ -122,7 +123,8 @@ bool GameplayDriver::RequestVehicle(Engine& engine, Entity candidate, size_t req
 bool GameplayDriver::BoardAtSpawn(Engine& engine, Entity candidate, size_t requested) {
     const Seat seat = FindSeat(engine, candidate);
     auto& registry = engine.GetRegistry();
-    if (!seat || phase != DriverPhase::OnFoot || !registry.Valid(player)) return false;
+    auto* c = registry.TryGet<CharacterComponent>(player);
+    if (!seat || phase != DriverPhase::OnFoot || !c || registry.Valid(c->interactionVehicle)) return false;
     for (size_t i = 0; i < seat.vehicle->seats.size(); ++i) {
         auto& slot = seat.vehicle->seats[i];
         if (requested == DefaultDriverSeat ? !slot.driver : requested == AnyPassengerSeat ? slot.driver : i != requested) continue;
@@ -132,9 +134,10 @@ bool GameplayDriver::BoardAtSpawn(Engine& engine, Entity candidate, size_t reque
         if (slot.driver) seat.vehicle->driver = player;
         vehicle = candidate;
         seatIndex = i;
+        c->interactionVehicle = candidate;
         side = slot.access.x < 0.0f ? -1 : 1;
         phase = slot.driver ? DriverPhase::Driving : DriverPhase::Passenger;
-        engine.SetCameraTarget(vehicle);
+        if (ownsCamera) engine.SetCameraTarget(vehicle);
         return true;
     }
     return false;
@@ -181,9 +184,11 @@ void GameplayDriver::Cancel(Engine& engine) {
     phase = DriverPhase::OnFoot;
     vehicle = NullEntity;
     seatIndex = DefaultDriverSeat;
+    if (auto* c = engine.GetRegistry().TryGet<CharacterComponent>(player)) c->interactionVehicle = NullEntity;
 }
 
 void GameplayDriver::UpdateInput(Engine& engine) {
+    if (!localInput) return;
     const auto& input = engine.GetInput();
     const bool interaction = input.IsKeyPressed(GLFW_KEY_F) || input.IsGamepadPressed(GLFW_GAMEPAD_BUTTON_Y);
     if (interaction) {
@@ -216,7 +221,7 @@ void GameplayDriver::Step(Engine& engine, float dt) {
             RaycastHit ground;
             if (physics.Raycast(point, {0, -1, 0}, 6.0f, ground)) point = ground.point + glm::vec3(0, 0.025f, 0);
             if (!engine.SetCharacterEnabled(player, true, point)) return;
-            engine.SetCameraTarget(player);
+            if (ownsCamera) engine.SetCameraTarget(player);
         }
         if (phase == DriverPhase::Entering) RestoreLocomotion(engine, player, savedAutoAnimate);
         phase = DriverPhase::OnFoot;
@@ -228,7 +233,7 @@ void GameplayDriver::Step(Engine& engine, float dt) {
         if (closing->door == 0.0f) closingVehicle = NullEntity;
     } else closingVehicle = NullEntity;
     const auto& input = engine.GetInput();
-    const glm::vec2 axes = MoveInput(input);
+    const glm::vec2 axes = localInput ? MoveInput(input) : glm::vec2(0.0f);
     if (use) {
         use = false;
         if (phase == DriverPhase::Driving || phase == DriverPhase::Passenger) RequestExit(engine);
@@ -266,6 +271,7 @@ void GameplayDriver::Step(Engine& engine, float dt) {
             return;
         }
         if (phase == DriverPhase::Driving) {
+            if (!localInput) return;
             const float forward = std::clamp(axes.y + input.GamepadTrigger(true) - input.GamepadTrigger(false), -1.0f, 1.0f);
             const float speed = physics.GetVehicleTelemetry(car.vehicle).forwardSpeed;
             const bool opposing = forward * speed < -0.25f;
@@ -297,7 +303,7 @@ void GameplayDriver::Step(Engine& engine, float dt) {
             closingSeat = seatIndex;
             seatIndex = DefaultDriverSeat;
             vehicle = NullEntity;
-            engine.SetCameraTarget(player);
+            if (ownsCamera) engine.SetCameraTarget(player);
             return;
         }
         c->moveVelocity = glm::vec3(0.0f);
@@ -321,7 +327,7 @@ void GameplayDriver::Step(Engine& engine, float dt) {
             if (glm::length(delta) > 0.4f || !engine.SetCharacterEnabled(player, false, {})) { Cancel(engine); return; }
             RestoreLocomotion(engine, player, savedAutoAnimate);
             phase = slot->driver ? DriverPhase::Driving : DriverPhase::Passenger;
-            engine.SetCameraTarget(vehicle);
+            if (ownsCamera) engine.SetCameraTarget(vehicle);
         }
         return;
     }

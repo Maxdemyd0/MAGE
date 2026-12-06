@@ -23,6 +23,8 @@ public:
     DriverPhase phase = DriverPhase::OnFoot;
     PlayerMovementTuning tuning;
     bool strafe = false;
+    bool ownsCamera = true;
+    bool localInput = true;
 
     static constexpr size_t AnyPassengerSeat = static_cast<size_t>(-2);
     static constexpr size_t DefaultDriverSeat = static_cast<size_t>(-1);

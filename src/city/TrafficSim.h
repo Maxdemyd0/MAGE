@@ -37,6 +37,7 @@ struct Vehicle {
     LaneId laneChangeTo = kNone;
     bool blockedByObstacle = false, needReplan = false;
     uint32_t externalObstacle = kNone;
+    bool boardingHold = false;
 };
 
 struct TrafficStats {

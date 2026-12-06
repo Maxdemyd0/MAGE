@@ -69,6 +69,8 @@
 
 #include <vector>
 #include <algorithm>
+#include <filesystem>
+#include <format>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 
@@ -104,7 +106,7 @@ int main(int argc, char** argv) {
     bool cityMode = false;                   // --city
     bool cityGameplayCheck = false, cityEditTest = false, cityOpenEditor = false, cityInCar = false;
     bool cityLineup = false, citySoak = false;
-    std::string citySoakCsv;
+    std::string citySoakCsv, cityRecordDirectory;
     float cityStart = 0.0f, cityPlayerX = 0.0f, cityPlayerZ = 0.0f;
     bool cityHasPlayer = false;
     std::string cityModeArg = "menu", cityFile, cityShowcase;
@@ -165,6 +167,7 @@ int main(int argc, char** argv) {
         else if (arg == "--city-mode" && i + 1 < argc) { cityMode = true; cityModeArg = argv[++i]; }
         else if (arg == "--city-showcase" && i + 1 < argc) cityShowcase = argv[++i];
         else if (arg == "--city-file" && i + 1 < argc) cityFile = argv[++i];
+        else if (arg == "--city-gameplay-frames" && i + 1 < argc) cityRecordDirectory = argv[++i];
         else if (arg == "--city-gameplay-check") { cityMode = true; cityModeArg = "explore"; cityGameplayCheck = true; }
         else if (arg == "--city-edit-test") cityEditTest = true;
         else if (arg == "--city-editor") cityOpenEditor = true;
@@ -228,6 +231,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         config.enableStreaming = false;
+    }
+    if (!cityRecordDirectory.empty()) {
+        std::error_code error;
+        if (!cityGameplayCheck || !std::filesystem::create_directory(cityRecordDirectory, error)) {
+            mage::Log::Error("Gameplay frame capture needs --city-gameplay-check and a fresh directory: {}", cityRecordDirectory);
+            return 1;
+        }
     }
     mage::Engine engine;
     if (!engine.Init(config)) {
@@ -323,6 +333,8 @@ int main(int argc, char** argv) {
     double benchLastTracedFps = 0.0;
     bool quitting = false;
     float maxSpeedKmh = 0.0f;
+    unsigned captureFrame = 0;
+    double nextCapture = 0.0;
 
     engine.OnRender = [&] { if (cityMode) city.SubmitLights(engine, testbed); };
     engine.OnFixedUpdate = [&](float dt) {
@@ -332,6 +344,10 @@ int main(int argc, char** argv) {
     };
     engine.OnUpdate = [&](float dt) {
         elapsed += dt;
+        if (!cityRecordDirectory.empty() && elapsed >= nextCapture && captureFrame < 240) {
+            nextCapture += 1.0 / 12.0;
+            engine.RequestScreenshot(std::filesystem::path(cityRecordDirectory) / std::format("frame_{:04}.bmp", captureFrame++));
+        }
         if (previewFont) engine.DrawLabel("MAGE font import \xC3\x9C \xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD1\x96\xD1\x82", {430.0f, 20.0f}, 40.0f, {1, 1, 1, 1}, previewFont);
         mage::Input& input = engine.GetInput();
 

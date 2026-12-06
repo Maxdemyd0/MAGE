@@ -334,7 +334,7 @@ bool TrafficSim::Depart(Vehicle& v) {
 
 void TrafficSim::UpdateParked(float dt) {
     for (Vehicle& v : m_veh) {
-        if (v.state != Vehicle::State::Parked) continue;
+        if (v.state != Vehicle::State::Parked || v.boardingHold) continue;
         v.dwell -= dt;
         if (v.dwell <= 0.0f && !Depart(v)) v.dwell = 1.0f;
     }
@@ -443,6 +443,13 @@ void TrafficSim::ArbitrateClaims(const std::vector<uint32_t>& due) {
 }
 
 void TrafficSim::Plan(Vehicle& v) const {
+    if (v.boardingHold) {
+        v.planAcc = -8.0f;
+        v.maxAdvance = 0.0f;
+        v.laneChangeTo = kNone;
+        v.blockedByObstacle = v.needReplan = false;
+        return;
+    }
     const auto& lanes = m_net->Lanes();
     const Lane& L = lanes[v.lane];
     const float front = v.s + v.length * 0.5f;
@@ -753,6 +760,7 @@ bool TrafficSim::TakeControl(uint32_t id) {
     v.atSpot = v.destSpot = kNone;
     v.nextLane = v.lane = kNone;
     v.state = Vehicle::State::External;
+    v.boardingHold = false;
     v.route.clear();
     v.accDt = 0.0f;
     RebuildOccupancy();

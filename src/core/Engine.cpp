@@ -1276,6 +1276,20 @@ void Engine::FlushDestroyQueue() {
 }
 
 void Engine::DestroyEntityNow(Entity e) {
+    if (const auto* c = m_registry.TryGet<CharacterComponent>(e); c && c->interactionVehicle != NullEntity) {
+        if (auto* v = m_registry.TryGet<VehicleComponent>(c->interactionVehicle)) {
+            for (auto& seat : v->seats) {
+                if (seat.occupant != e) continue;
+                seat.occupant = NullEntity;
+                seat.door = 0.0f;
+            }
+            if (v->driver == e) {
+                v->driver = NullEntity;
+                v->throttle = v->steering = v->handBrake = 0.0f;
+                v->brake = 1.0f;
+            }
+        }
+    }
     if (const auto* ragdoll = m_registry.TryGet<CharacterRagdollComponent>(e)) m_physics->DestroyRagdoll(ragdoll->handle);
     if (!m_registry.Valid(e)) return;
     if (auto* s = m_registry.TryGet<ScriptComponent>(e); s && s->instantiated) m_scripts->DestroyInstance(e);

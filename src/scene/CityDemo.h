@@ -148,11 +148,13 @@ private:
     ThirdPersonCameraController m_follow;
     bool m_firstPerson = false;
     float m_walkZoom = 4.2f, m_carZoom = 7.2f;
-    Entity m_gameplayCheckCar = NullEntity;
+    Entity m_gameplayCheckCar = NullEntity, m_gameplaySecondOccupant = NullEntity;
     uint32_t m_gameplayCheckAi = city::kNone;
     uint32_t m_pedRig = 0xFFFFFFFFu;
     int m_gameplayCheckStage = 0;
     float m_gameplayCheckTime = 0.0f;
+    bool m_ragdollCaptured = false;
+    glm::vec2 m_passengerStart{0.0f};
     city::ShowcaseSequence m_showcase;
     double m_modeTime = 0.0;
     float m_fade = 0.0f;

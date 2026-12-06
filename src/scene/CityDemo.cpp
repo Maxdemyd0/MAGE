@@ -493,6 +493,11 @@ void CityDemo::SyncAgents(Engine& engine) {
                 case CityPartsComponent::Part::Brakelight: emissive = p.baseEmissive * (vv && vv->brakeLights ? 1.0f : 0.1f + 0.05f * night); break;
                 default: extra.y = agent.kind == AgentKind::Pedestrian ? pose.bob : 0.0f; break;
             }
+            if (physical && (p.role == CityPartsComponent::Part::Wheel || p.role == CityPartsComponent::Part::WheelFront)) {
+                const int index = (p.role == CityPartsComponent::Part::WheelFront ? 0 : 2) + (p.pivot.x < 0 ? 1 : 0);
+                const auto wheel = engine.GetPhysics().GetWheelLocalTransform(interaction->vehicle, index);
+                extra.y = wheel[3].y + parts.bodyLift - p.pivot.y;
+            }
             const glm::quat rot = root * local;
             TransformComponent& pt = reg.Get<TransformComponent>(p.entity);
             pt.rotation = rot;
@@ -589,6 +594,15 @@ void CityDemo::SyncTrafficOwnership(Engine& engine) {
     auto& reg = engine.GetRegistry();
     auto& physics = engine.GetPhysics();
     auto& traffic = m_sim->Traffic();
+    reg.Each<CityAgentComponent, VehicleComponent>([&](Entity, CityAgentComponent& agent, VehicleComponent& car) {
+        if (car.vehicle != InvalidVehicle || car.aiInteractionBody == InvalidBody) return;
+        bool boarding = false;
+        for (const auto& seat : car.seats) {
+            const auto* c = reg.TryGet<CharacterComponent>(seat.occupant);
+            boarding |= c && (c->driverPhase == DriverPhase::Approaching || c->driverPhase == DriverPhase::Entering || c->driverPhase == DriverPhase::Exiting);
+        }
+        traffic.MutableVehicle(agent.simId).boardingHold = boarding;
+    });
     std::vector<Entity> returned;
     reg.Each<CityAgentComponent, VehicleComponent, RigidBodyComponent>(
         [&](Entity entity, CityAgentComponent& agent, VehicleComponent& vehicle, RigidBodyComponent& rigid) {
@@ -628,13 +642,21 @@ void CityDemo::SyncTrafficOwnership(Engine& engine) {
         physics.DestroyVehicle(vehicle.vehicle);
         physics.DestroyBody(rb.body);
         parts.body = physics.CreateBody(b);
-        reg.Remove<VehicleComponent>(e);
+        vehicle.vehicle = InvalidVehicle;
+        vehicle.aiInteractionBody = parts.body;
+        vehicle.aiSpeedKmh = 0.0f;
         reg.Remove<RigidBodyComponent>(e);
     }
 }
 
 void CityDemo::FixedGameplay(Engine& engine, float dt) {
-    if (m_mode != Mode::Explore || m_editorCamera) return;
+    if (m_mode != Mode::Explore || m_editorCamera) {
+        if (auto* car = engine.GetRegistry().TryGet<VehicleComponent>(m_driver.vehicle); car && car->driver == m_driver.player) {
+            car->throttle = car->steering = 0.0f;
+            car->brake = 1.0f;
+        }
+        return;
+    }
     m_driver.FixedUpdate(engine, dt);
     if (m_options.gameplayCheck) CheckGameplay(engine, dt);
 }
@@ -653,7 +675,7 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
     auto& in = engine.GetInput();
     auto& traffic = m_sim->Traffic();
     auto* car = reg.TryGet<VehicleComponent>(m_gameplayCheckCar);
-    float speed = car ? engine.GetPhysics().GetVehicleTelemetry(car->vehicle).speedKmh : 0.0f;
+    float speed = car && car->vehicle != InvalidVehicle ? engine.GetPhysics().GetVehicleTelemetry(car->vehicle).speedKmh : 0.0f;
     const auto* player = reg.TryGet<CharacterComponent>(m_driver.player);
     if (!player) return fail("player missing");
     if (m_gameplayCheckStage == 1 && m_gameplayCheckTime > 0.7f) {
@@ -664,10 +686,26 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
     } else if (m_gameplayCheckStage == 2 && m_driver.phase == DriverPhase::Driving) {
         if (!car || car->driver != m_driver.player || traffic.Vehicles()[m_gameplayCheckAi].state != Vehicle::State::External)
             return fail("ownership transfer did not hold");
+        SpawnDesc guest;
+        guest.name = "Verification passenger";
+        guest.physics = SpawnPhysics::Character;
+        guest.position = player->currPosition + glm::vec3(0,2,0);
+        m_gameplaySecondOccupant = engine.SpawnPrimitive(guest);
+        GameplayDriver passenger;
+        passenger.player = m_gameplaySecondOccupant;
+        passenger.localInput = passenger.ownsCamera = false;
+        if (!passenger.BoardAtSpawn(engine, m_gameplayCheckCar, GameplayDriver::AnyPassengerSeat) ||
+            engine.GetCameraTarget() != m_gameplayCheckCar || car->driver != m_driver.player)
+            return fail("second occupant overrode driver ownership");
+        GameplayDriver duplicate;
+        duplicate.player = m_gameplaySecondOccupant;
+        duplicate.ownsCamera = false;
+        if (duplicate.BoardAtSpawn(engine, m_gameplayCheckCar, 2)) return fail("one actor reserved two seats");
         in.InjectKey(GLFW_KEY_W, true);
         advance();
     } else if (m_gameplayCheckStage == 3 && m_gameplayCheckTime > 1.4f) {
         if (speed < 8.0f) return fail("driving input did not accelerate the city car");
+        engine.DestroyEntity(m_gameplaySecondOccupant);
         if (!m_options.gameplayCapture.empty()) engine.RequestScreenshot(m_options.gameplayCapture);
         in.InjectKey(GLFW_KEY_W, false);
         in.InjectKey(GLFW_KEY_SPACE, true);
@@ -677,7 +715,7 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
         if (!m_driver.RequestExit(engine)) return fail("no safe exit");
         advance();
     } else if (m_gameplayCheckStage == 5 && m_driver.phase == DriverPhase::OnFoot) {
-        if (car) {
+        if (car && car->vehicle != InvalidVehicle) {
             const auto* rb = reg.TryGet<RigidBodyComponent>(m_gameplayCheckCar);
             if (rb) {
                 glm::vec3 away = player->currPosition - rb->currPosition;
@@ -699,24 +737,39 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
             return fail("AI did not reacquire the real vehicle");
         advance();
     } else if (m_gameplayCheckStage == 6 && m_gameplayCheckTime > 0.35f) {
-        // Test the passenger role on a stable car while the brokered vehicle rejoins live traffic.
-        Entity candidate = NullEntity;
-        reg.Each<VehicleComponent, RigidBodyComponent>([&](Entity e, VehicleComponent&, RigidBodyComponent&) {
-            if (!reg.Has<CityAgentComponent>(e)) candidate = e;
-        });
-        if (candidate == NullEntity || !m_driver.BoardAtSpawn(engine, candidate, GameplayDriver::AnyPassengerSeat))
-            return fail("passenger boarding failed");
-        if (m_driver.phase != DriverPhase::Passenger || reg.Get<VehicleComponent>(candidate).driver != NullEntity)
+        auto& ai = traffic.MutableVehicle(m_gameplayCheckAi);
+        ai.desiredFactor = 0.0f;
+        if (ai.speed > 0.55f) return;
+        if (!car || !m_driver.BoardAtSpawn(engine, m_gameplayCheckCar, GameplayDriver::AnyPassengerSeat))
+            return fail("AI passenger boarding failed");
+        if (m_driver.phase != DriverPhase::Passenger || car->driver != NullEntity || car->vehicle != InvalidVehicle)
             return fail("passenger claimed driving controls");
+        m_passengerStart = {ai.pos.x, ai.pos.y};
+        ai.desiredFactor = 1.0f;
         advance();
     } else if (m_gameplayCheckStage == 7) {
-        if (m_driver.phase == DriverPhase::Passenger && !m_driver.RequestExit(engine)) return fail("passenger had no safe exit");
+        auto& ai = traffic.MutableVehicle(m_gameplayCheckAi);
+        if (m_gameplayCheckTime < 1.8f) return;
+        if (glm::distance(glm::vec2(ai.pos.x,ai.pos.y), m_passengerStart) < 0.4f) return fail("AI car did not move with passenger");
+        ai.desiredFactor = 0.0f;
+        if (m_driver.phase == DriverPhase::Passenger) {
+            if (ai.speed > 0.55f) return;
+            if (!m_driver.RequestExit(engine)) return fail("passenger had no safe exit");
+        }
         if (m_driver.phase != DriverPhase::OnFoot) return;
+        ai.desiredFactor = 1.0f;
         engine.KnockDown(m_driver.player, {1.0f,0.75f,0.25f}, 1.25f);
         if (player->character != InvalidCharacter || !reg.Has<CharacterRagdollComponent>(m_driver.player))
             return fail("articulated impact reaction did not start");
         advance();
-    } else if (m_gameplayCheckStage == 8 && player->character != InvalidCharacter) {
+    } else if (m_gameplayCheckStage == 8) {
+        if (!m_ragdollCaptured && m_gameplayCheckTime > 0.48f && !m_options.gameplayCapture.empty()) {
+            auto path = std::filesystem::path(m_options.gameplayCapture);
+            path.replace_filename(path.stem().string() + "_ragdoll.bmp");
+            engine.RequestScreenshot(path);
+            m_ragdollCaptured = true;
+        }
+        if (player->character == InvalidCharacter) return;
         advance();
         Log::Info("[CityGameplayCheck] PASS AI takeover, city driving, exit, AI reacquisition, passenger boarding/exit, ragdoll recovery");
         engine.RequestQuit();
@@ -727,7 +780,7 @@ void CityDemo::UpdateExploreCamera(Engine& engine, float dt) {
     m_driver.UpdateInput(engine);
     const auto& input = engine.GetInput();
     if (input.IsKeyPressed(GLFW_KEY_V)) engine.GetWindow().SetCursorCaptured(!engine.GetWindow().CursorCaptured());
-    if (input.IsKeyPressed(GLFW_KEY_C)) m_firstPerson = !m_firstPerson;
+    if (input.IsKeyPressed(GLFW_KEY_C) || input.IsGamepadPressed(GLFW_GAMEPAD_BUTTON_RIGHT_THUMB)) m_firstPerson = !m_firstPerson;
     const bool driving = m_driver.InVehicle();
     auto& reg = engine.GetRegistry();
     auto& physics = engine.GetPhysics();
