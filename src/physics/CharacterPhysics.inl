@@ -30,6 +30,7 @@ private:
 CharacterHandle PhysicsWorld::CreateCharacter(const CharacterDesc& desc, uint64_t userData) {
     CharacterSlot slot;
     slot.desc = desc;
+    slot.height = desc.height;
     JPH::CharacterVirtualSettings s;
     const JPH::RefConst<JPH::Shape> shape = FeetCapsule(desc.radius, desc.height);
     s.mShape = shape;
@@ -77,6 +78,19 @@ void PhysicsWorld::SetCharacterPosition(CharacterHandle h, const glm::vec3& feet
     c->character->SetLinearVelocity(JPH::Vec3::sZero());
     c->wasGrounded = false;
     c->teleported = true;
+}
+
+bool PhysicsWorld::SetCharacterHeight(CharacterHandle h, float height) {
+    CharacterSlot* slot = m->GetCharacter(h);
+    if (!slot || !std::isfinite(height) || height < 2.0f * slot->desc.radius + 0.02f) return false;
+    if (height == slot->height) return true;
+    auto& character = *slot->character;
+    const auto shape = FeetCapsule(slot->desc.radius, height);
+    if (!character.SetShape(shape, 0.01f, {}, CharacterLayerFilter(true),
+                            JPH::IgnoreSingleBodyFilter(character.GetInnerBodyID()), {}, *m->tempAllocator)) return false;
+    character.SetInnerBodyShape(shape);
+    slot->height = height;
+    return true;
 }
 
 void PhysicsWorld::SetCharacterVelocity(CharacterHandle h, const glm::vec3& velocity) {

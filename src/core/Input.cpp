@@ -3,6 +3,8 @@
 #include "core/Input.h"
 
 #include <GLFW/glfw3.h>
+#include <algorithm>
+#include <glm/geometric.hpp>
 
 namespace mage {
 
@@ -33,6 +35,7 @@ void Input::BeginFrame() {
     m_prevInjected = m_injected;
     m_injected = m_pendingInjected;
     m_prevButtons = m_buttons;
+    m_prevPadButtons = m_padButtons;
     m_scrollAccum = 0.0f;
 }
 
@@ -49,6 +52,22 @@ void Input::EndFrame() {
     m_firstMouse = false;
     m_scrollDelta = m_scrollAccum;
 
+    GLFWgamepadstate state{};
+    const bool focused = glfwGetWindowAttrib(m_window, GLFW_FOCUSED) != 0;
+    const int previous = m_pad;
+    if (!focused || m_pad < 0 || !glfwGetGamepadState(m_pad, &state)) {
+        m_pad = -1;
+        for (int pad = GLFW_JOYSTICK_1; focused && pad <= GLFW_JOYSTICK_LAST; ++pad) {
+            if (glfwGetGamepadState(pad, &state)) { m_pad = pad; break; }
+        }
+    }
+    m_padAxes.fill(0.0f);
+    m_padButtons.fill(0);
+    if (m_pad >= 0) {
+        std::copy_n(state.axes, m_padAxes.size(), m_padAxes.begin());
+        std::copy_n(state.buttons, m_padButtons.size(), m_padButtons.begin());
+        if (m_pad != previous) m_prevPadButtons = m_padButtons;
+    }
     if (glfwGetWindowAttrib(m_window, GLFW_FOCUSED) == 0) m_keys.fill(0);
 }
 
@@ -76,6 +95,30 @@ bool Input::IsKeyPressedRaw(int key) const {
 bool Input::IsMouseDown(int button) const { return button >= 0 && button < kMaxButtons && m_buttons[button]; }
 bool Input::IsMousePressed(int button) const {
     return button >= 0 && button < kMaxButtons && m_buttons[button] && !m_prevButtons[button];
+}
+
+glm::vec2 Input::GamepadStick(bool right) const {
+    if (!m_gameInput || m_pad < 0) return glm::vec2(0.0f);
+    const int i = right ? GLFW_GAMEPAD_AXIS_RIGHT_X : GLFW_GAMEPAD_AXIS_LEFT_X;
+    const glm::vec2 stick(m_padAxes[i], -m_padAxes[i + 1]);
+    const float magnitude = glm::length(stick);
+    constexpr float deadzone = 0.18f;
+    return magnitude <= deadzone ? glm::vec2(0.0f) :
+        stick * (std::min((magnitude - deadzone) / (1.0f - deadzone), 1.0f) / magnitude);
+}
+
+float Input::GamepadTrigger(bool right) const {
+    if (!m_gameInput || m_pad < 0) return 0.0f;
+    const float value = m_padAxes[right ? GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER : GLFW_GAMEPAD_AXIS_LEFT_TRIGGER];
+    return std::clamp((value + 0.9f) / 1.9f, 0.0f, 1.0f);
+}
+
+bool Input::IsGamepadDown(int button) const {
+    return m_gameInput && button >= 0 && button < static_cast<int>(m_padButtons.size()) && m_padButtons[button];
+}
+
+bool Input::IsGamepadPressed(int button) const {
+    return IsGamepadDown(button) && !m_prevPadButtons[button];
 }
 
 } // namespace mage

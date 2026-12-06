@@ -24,15 +24,29 @@ bool CameraPath::Valid() const {
     if (keys.empty()) return false;
     for (size_t i = 1; i < keys.size(); ++i)
         if (!(keys[i].time > keys[i - 1].time)) return false;
-    for (const CameraKey& k : keys)
-        if (!std::isfinite(k.position.x + k.position.y + k.position.z + k.target.x + k.target.y + k.target.z) || !(k.fovDegrees > 5.0f && k.fovDegrees < 150.0f)) return false;
+    for (const CameraKey& k : keys) {
+        if (!std::isfinite(k.time) || k.time < 0.0f || !std::isfinite(glm::length(k.position)) ||
+            !std::isfinite(glm::length(k.target)) || !(k.fovDegrees > 5.0f && k.fovDegrees < 150.0f) ||
+            !std::isfinite(k.focusDistance) || !std::isfinite(k.fStop)) return false;
+        if (k.useRotation && (!std::isfinite(glm::length(k.rotation)) || glm::length(k.rotation) < 0.01f)) return false;
+    }
     return true;
 }
 
 CameraPose CameraPath::Sample(float t) const {
     CameraPose out;
     if (keys.empty()) return out;
-    if (keys.size() == 1) return {keys[0].position, keys[0].target, keys[0].fovDegrees};
+    if (!std::isfinite(t)) t = 0.0f;
+    if (keys.size() == 1) {
+        const auto& k = keys.front();
+        out = {k.position, k.target, k.fovDegrees, {0,1,0}, k.focusDistance, k.fStop};
+        if (k.useRotation) {
+            const auto q = glm::normalize(k.rotation);
+            out.target = k.position + q * glm::vec3(0,0,-1);
+            out.up = q * glm::vec3(0,1,0);
+        }
+        return out;
+    }
     const float dur = Duration();
     if (loop && dur > 0.0f) t = std::fmod(std::fmod(t, dur) + dur, dur);
     t = std::clamp(t, keys.front().time, keys.back().time);
@@ -49,6 +63,24 @@ CameraPose CameraPath::Sample(float t) const {
     out.position = CatmullRom(k0.position, k1.position, k2.position, k3.position, u);
     out.target = CatmullRom(k0.target, k1.target, k2.target, k3.target, u);
     out.fovDegrees = std::clamp(CatmullRom(k0.fovDegrees, k1.fovDegrees, k2.fovDegrees, k3.fovDegrees, u), 10.0f, 140.0f);
+    const auto orientation = [](const CameraKey& k) {
+        if (k.useRotation) return glm::normalize(k.rotation);
+        const auto delta = k.target - k.position;
+        if (glm::length(delta) < 1e-5f) return glm::quat(1,0,0,0);
+        const auto direction = glm::normalize(delta);
+        return glm::quatLookAtRH(direction, std::abs(direction.y) > 0.99f ? glm::vec3(0,0,1) : glm::vec3(0,1,0));
+    };
+    if (k1.useRotation || k2.useRotation) {
+        const auto q = glm::slerp(orientation(k1), orientation(k2), Smooth(u));
+        out.target = out.position + q * glm::vec3(0,0,-1);
+        out.up = q * glm::vec3(0,1,0);
+    }
+    const auto lens = [u](float a, float b) {
+        if (a < 0.0f || b < 0.0f) return u < 0.5f ? a : b;
+        return glm::mix(a, b, Smooth(u));
+    };
+    out.focusDistance = lens(k1.focusDistance, k2.focusDistance);
+    out.fStop = lens(k1.fStop, k2.fStop);
     return out;
 }
 
@@ -78,6 +110,7 @@ ShowcaseState ShowcaseSequence::Evaluate(float t) const {
     const float u = s.duration > 0.0f ? st.localTime / s.duration : 0.0f;
     st.hour = s.hourEnd >= 0.0f ? s.hour + (s.hourEnd - s.hour) * u : s.hour;
     st.rain = s.rain;
+    st.trackPlayer = s.trackPlayer;
     const float f = std::min(s.fade, s.duration * 0.5f);
     float black = 0.0f;
     if (f > 1e-4f) {
@@ -108,14 +141,25 @@ bool ShowcaseSequence::Parse(const std::string& text, ShowcaseSequence& out, std
             s.rain = sj.value("rain", 0.0f);
             s.duration = sj.value("duration", 10.0f);
             s.fade = sj.value("fade", 1.0f);
+            s.trackPlayer = sj.value("trackPlayer", false);
             s.path.loop = false;
             if (!sj.contains("keys") || !sj["keys"].is_array()) return fail("showcase shot '" + s.name + "': needs keys");
             for (const json& kj : sj["keys"]) {
                 CameraKey k;
                 k.time = kj.value("t", 0.0f);
                 k.fovDegrees = kj.value("fov", 60.0f);
-                if (!kj.contains("pos") || !vec3(kj["pos"], k.position) || !kj.contains("target") || !vec3(kj["target"], k.target))
-                    return fail("showcase shot '" + s.name + "': key needs pos and target [x,y,z]");
+                k.focusDistance = kj.value("focus", -1.0f);
+                k.fStop = kj.value("fStop", -1.0f);
+                if (!kj.contains("pos") || !vec3(kj["pos"], k.position)) return fail("camera key needs pos");
+                if (kj.contains("rotation")) {
+                    const auto& q = kj["rotation"];
+                    if (!q.is_array() || q.size() != 4) return fail("camera rotation needs [x,y,z,w]");
+                    k.rotation = {q[3].get<float>(), q[0].get<float>(), q[1].get<float>(), q[2].get<float>()};
+                    k.useRotation = true;
+                }
+                if (kj.contains("target")) {
+                    if (!vec3(kj["target"], k.target)) return fail("camera target needs [x,y,z]");
+                } else if (!k.useRotation) return fail("camera key needs a target or rotation");
                 s.path.keys.push_back(k);
             }
             if (!s.path.Valid()) return fail("showcase shot '" + s.name + "': keys must have increasing times and finite values");
@@ -148,8 +192,15 @@ std::string ShowcaseSequence::Serialize() const {
         json sj = {{"name", s.name}, {"hour", s.hour}, {"rain", s.rain}, {"duration", s.duration}, {"fade", s.fade}};
         if (s.hourEnd >= 0.0f) sj["hourEnd"] = s.hourEnd;
         sj["keys"] = json::array();
-        for (const CameraKey& k : s.path.keys)
-            sj["keys"].push_back({{"t", k.time}, {"pos", {k.position.x, k.position.y, k.position.z}}, {"target", {k.target.x, k.target.y, k.target.z}}, {"fov", k.fovDegrees}});
+        if (s.trackPlayer) sj["trackPlayer"] = true;
+        for (const CameraKey& k : s.path.keys) {
+            json key = {{"t", k.time}, {"pos", {k.position.x, k.position.y, k.position.z}},
+                        {"target", {k.target.x, k.target.y, k.target.z}}, {"fov", k.fovDegrees}};
+            if (k.useRotation) key["rotation"] = {k.rotation.x, k.rotation.y, k.rotation.z, k.rotation.w};
+            if (k.focusDistance >= 0.0f) key["focus"] = k.focusDistance;
+            if (k.fStop >= 0.0f) key["fStop"] = k.fStop;
+            sj["keys"].push_back(std::move(key));
+        }
         j["shots"].push_back(sj);
     }
     return j.dump(1);

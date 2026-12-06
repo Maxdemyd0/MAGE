@@ -22,6 +22,11 @@ namespace Mage
         public virtual void OnUpdate(float dt) { }
         /// <summary>Called at the fixed 60 Hz simulation rate, before the physics step.</summary>
         public virtual void OnFixedUpdate(float fixedDt) { }
+
+        /// <summary>New rigid body contact. Other is uint.MaxValue if there is no entity. Speed is in m/s.</summary>
+        public virtual void OnCollisionEnter(uint other, float approachSpeed) { }
+        public virtual void OnAnimationMarker(string marker) { }
+        public bool ApplyImpulse(Vector3 newtonSeconds) => InternalCalls.ApplyImpulse(ID, newtonSeconds);
         /// <summary>Called when the entity is destroyed or the runtime shuts down.</summary>
         public virtual void OnDestroy() { }
 

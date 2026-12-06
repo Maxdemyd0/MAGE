@@ -101,6 +101,7 @@ struct SpawnDesc {
     float mass = 0.0f;              // 0 = from volume
     float friction = 0.6f;
     float restitution = 0.1f;
+    bool continuousCollision = false;
     std::string surface;            // environment surface material ("asphalt", "grass", "metal", ...)
     std::string sound;              // looping positional sound attached to the entity
     float soundVolume = 1.0f;
@@ -235,9 +236,11 @@ private:
     void DrawLabels();
     void FixedStep(float dt);
     void UpdateCharacters(float dt);
+    bool StartCharacterRagdoll(Entity entity, const glm::vec3& velocity, float seconds);
+    void UpdateCharacterRagdolls(float dt);
     void UpdateNavigation(float dt);
     void ReleaseNavigation(Entity e);
-    void AnimateCharacters();
+    void AnimateCharacters(float dt);
     void InterpolateTransforms(float alpha);
     void SubmitScene();
     void RenderFrame();

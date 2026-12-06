@@ -72,7 +72,7 @@ void Testbed::Build(Engine& engine) {
     VehicleDesc desc;
     desc.position = m_spawnPosition;
     desc.rotation = customSpawn ? glm::angleAxis(glm::radians(spawnYawDegrees), glm::vec3(0.0f, 1.0f, 0.0f)) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-    m_vehicle = engine.SpawnVehicle("Vehicle", desc, glm::vec3(0.78f, 0.07f, 0.05f), kVehicleScript);
+    m_vehicle = engine.SpawnVehicle("Vehicle", desc, glm::vec3(0.78f, 0.07f, 0.05f), nativePlayer ? "" : kVehicleScript);
     engine.SetCameraTarget(m_vehicle);
 
     // The player character; its script drives the car and walks around.
@@ -84,13 +84,14 @@ void Testbed::Build(Engine& engine) {
     m_player = engine.SpawnPrimitive(player);
     if (m_player != NullEntity) {
         if (!startOnFoot) engine.SetCharacterEnabled(m_player, false, {});
-        engine.GetRegistry().Add<ScriptComponent>(m_player).className = kPlayerScript;
+        if (!nativePlayer) engine.GetRegistry().Add<ScriptComponent>(m_player).className = kPlayerScript;
     }
 
     engine.GetPhysics().OptimizeBroadPhase();
     engine.StartScripts();
 
-    if (UsingNativeController(engine))
+    if (nativePlayer) Log::Info("City native player control enabled");
+    else if (UsingNativeController(engine))
         Log::Warn("Vehicle uses the native C++ fallback controller (C# scripting not available)");
     else
         Log::Info("Vehicle is driven by C# script '{}'", kVehicleScript);
