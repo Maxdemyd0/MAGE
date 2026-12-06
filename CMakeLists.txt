@@ -77,6 +77,8 @@ set(MAGE_ENGINE_SOURCES
     src/scripting/ScriptHost.h      src/scripting/ScriptHost.cpp
     src/scene/Testbed.h             src/scene/Testbed.cpp
     src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
+    src/scene/CityDemo.h            src/scene/CityDemo.cpp  src/scene/CityDemoEditor.cpp
+    src/city/CityWorld.h            src/city/CityWorld.cpp
     src/scene/SoakTest.h            src/scene/SoakTest.cpp
     src/scene/Benchmark.h           src/scene/Benchmark.cpp
     src/tools/EnvironmentPanel.h    src/tools/EnvironmentPanel.cpp
@@ -232,6 +234,7 @@ target_include_directories(mage_city PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(mage_city PUBLIC GLM_FORCE_RADIANS)
 target_link_libraries(mage_city PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(mage_city PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(MAGE_Engine PRIVATE mage_city)   # city simulation / geometry used by the Project Metropolis demo
 if(MSVC)
     target_compile_options(mage_city PRIVATE /W3 /permissive- /utf-8 /Zc:__cplusplus /MP)
 else()

@@ -51,8 +51,9 @@ float MoveTowards(float current, float target, float maxDelta) {
 
 // ============================================================================ Scene construction
 void Testbed::Build(Engine& engine) {
+    if (customSpawn) m_spawnPosition = spawnPosition;
     if (environmentDemo) {
-        m_spawnPosition = glm::vec3(2.0f, 1.2f, -34.0f);
+        if (!customSpawn) m_spawnPosition = glm::vec3(2.0f, 1.2f, -34.0f);
         SpawnDesc safety; // under the demo sectors, in case something falls through an edge
         safety.name = "Bedrock";
         safety.position = glm::vec3(0.0f, -3.55f, 0.0f);
@@ -70,7 +71,7 @@ void Testbed::Build(Engine& engine) {
 
     VehicleDesc desc;
     desc.position = m_spawnPosition;
-    desc.rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    desc.rotation = customSpawn ? glm::angleAxis(glm::radians(spawnYawDegrees), glm::vec3(0.0f, 1.0f, 0.0f)) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     m_vehicle = engine.SpawnVehicle("Vehicle", desc, glm::vec3(0.78f, 0.07f, 0.05f), kVehicleScript);
     engine.SetCameraTarget(m_vehicle);
 
@@ -79,7 +80,7 @@ void Testbed::Build(Engine& engine) {
     player.name = "Player";
     player.model = "models/mannequin/mannequin.glb";
     player.physics = SpawnPhysics::Character;
-    player.position = m_spawnPosition + glm::vec3(-3.0f, -1.2f, 0.0f);
+    player.position = m_spawnPosition + (customSpawn ? playerOffset : glm::vec3(-3.0f, -1.2f, 0.0f));
     m_player = engine.SpawnPrimitive(player);
     if (m_player != NullEntity) {
         if (!startOnFoot) engine.SetCharacterEnabled(m_player, false, {});
@@ -212,7 +213,7 @@ bool Testbed::UsingNativeController(Engine& engine) const {
 
 void Testbed::ResetVehicle(Engine& engine) {
     if (!engine.GetRegistry().Valid(m_vehicle)) return;
-    engine.SetEntityTransform(m_vehicle, m_spawnPosition, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+    engine.SetEntityTransform(m_vehicle, m_spawnPosition, customSpawn ? glm::angleAxis(glm::radians(spawnYawDegrees), glm::vec3(0.0f, 1.0f, 0.0f)) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
     chaseCamera.Reset();
 }
 

@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 Maxdemyd0 and MAGE contributors
+#include "scene/CityDemo.h"
+
+#include "core/Engine.h"
+#include "core/Log.h"
+#include "environment/Environment.h"
+#include "physics/PhysicsWorld.h"
+#include "renderer/Renderer.h"
+#include "scene/Testbed.h"
+
+#include <GLFW/glfw3.h>
+#include <imgui.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <format>
+#include <unordered_map>
+
+namespace mage {
+using namespace city;
+
+namespace {
+
+// Per-agent render parts (children are independent entities; the sim entity owns them).
+struct CityPartsComponent {
+    struct Part {
+        Entity entity = NullEntity;
+        glm::vec3 pivot{0.0f};
+        enum Role : uint8_t { Static, Wheel, WheelFront, LegL, LegR, ArmL, ArmR, Headlight, Brakelight, Umbrella } role = Static;
+        glm::vec3 baseEmissive{0.0f};
+    };
+    std::vector<Part> parts;
+    uint32_t body = 0xFFFFFFFFu;     // kinematic collision body (the player's car / character bump into the city's agents)
+    float bodyLift = 0.7f;
+};
+
+struct MaterialParams { float metallic, roughness, clearcoat; bool shadows; };
+MaterialParams ParamsFor(MaterialClass c) {
+    switch (c) {
+        case MaterialClass::Asphalt: return {0.0f, 0.93f, 0.0f, false};
+        case MaterialClass::Concrete: return {0.0f, 0.85f, 0.0f, true};
+        case MaterialClass::Marking: return {0.0f, 0.7f, 0.0f, false};
+        case MaterialClass::Paint: return {0.0f, 0.72f, 0.0f, true};
+        case MaterialClass::Glass: return {0.0f, 0.06f, 0.6f, false};
+        case MaterialClass::Emissive: return {0.0f, 0.5f, 0.0f, false};
+        case MaterialClass::Foliage: return {0.0f, 0.9f, 0.0f, true};
+        case MaterialClass::Wood: return {0.0f, 0.8f, 0.0f, true};
+        case MaterialClass::Water: return {0.0f, 0.04f, 0.8f, false};
+        case MaterialClass::Sand: return {0.0f, 0.95f, 0.0f, false};
+        case MaterialClass::Metal: return {0.7f, 0.4f, 0.0f, true};
+        default: return {0.0f, 0.8f, 0.0f, true};
+    }
+}
+
+constexpr float kEmissiveScale = 2.2f;   // radiance of "lit" city surfaces at night (engine emissive units)
+
+glm::quat YawQuat(float yaw) { return glm::angleAxis(yaw, glm::vec3(0, 1, 0)); }
+float QuatYaw(const glm::quat& q) {
+    return std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.y * q.y + q.x * q.x));
+}
+
+} // namespace
+
+CityDemo::CityDemo() = default;
+CityDemo::~CityDemo() = default;
+
+bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options) {
+    m_options = options;
+    m_mode = options.mode;
+    namespace fs = std::filesystem;
+    auto resolve = [&](const std::string& rel) {
+        fs::path p(rel);
+        if (p.is_absolute() && fs::exists(p)) return p;
+        if (fs::exists(engine.AssetDirectory() / "assets" / p)) return engine.AssetDirectory() / "assets" / p;
+        if (fs::exists(engine.AssetDirectory() / p)) return engine.AssetDirectory() / p;
+#ifdef MAGE_SOURCE_DIR
+        if (fs::exists(fs::path(MAGE_SOURCE_DIR) / "assets" / p)) return fs::path(MAGE_SOURCE_DIR) / "assets" / p;
+#endif
+        return p;
+    };
+    const std::string cityPath = resolve(options.cityFile).string();
+    std::string err;
+    if (!LoadCityDescFile(cityPath, m_desc, &err) || !LoadDistrictDescFile(cityPath, m_district, &err)) {
+        Log::Error("City: cannot load '{}': {}", cityPath, err);
+        return false;
+    }
+    if (!city::ShowcaseSequence::Load(resolve(options.showcaseFile).string(), m_showcase, &err))
+        Log::Warn("City: showcase sequence unavailable: {}", err);
+    // Player and car on Main Street (z = 190), mid-block, in the park-side lane; heading east.
+    testbed.environmentDemo = true;
+    testbed.startOnFoot = true;
+    testbed.customSpawn = true;
+    testbed.spawnPosition = glm::vec3(130.0f, 0.75f, 193.0f);
+    testbed.spawnYawDegrees = 90.0f;
+    testbed.playerOffset = glm::vec3(0.5f, 0.0f, 3.6f);
+    return true;
+}
+
+bool CityDemo::Start(Engine& engine, Testbed& testbed) {
+    m_hourSlider = static_cast<float>(m_options.startHour);
+    m_rainSlider = m_options.rain;
+    m_clockScale = m_options.clockScale;
+    m_settingsVehicles = m_options.vehicles;
+    m_settingsPeds = m_options.pedestrians;
+    m_editor = std::make_unique<CityEditor>(m_desc);
+    if (!BuildCity(engine, m_desc, m_district, false)) return false;
+    m_started = true;
+    if (engine.EnvironmentEnabled()) {
+        EnvironmentSystem& env = engine.GetEnvironment();
+        env.SetTimeScale(1.0f);   // the city clock sets the hour every frame; 1x keeps weather transitions running
+        env.SetAutoWeather(false);
+        env.Config().nightBrightness = 4.0f;   // streets have no dynamic lights yet: brighter moonlit ambient
+        env.ConfigChanged();
+    }
+    SetMode(engine, testbed, m_options.mode);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ build
+
+std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData& mesh, const std::string& name) {
+    struct Group { std::vector<uint32_t> tris; glm::vec3 sum{0.0f}; int n = 0; };
+    std::unordered_map<uint32_t, Group> groups;
+    auto quant = [](float c) { return static_cast<uint32_t>(std::clamp(c / 4.0f, 0.0f, 1.0f) * 31.0f + 0.5f); };
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const glm::vec3 c = (mesh.vertices[mesh.indices[i]].color + mesh.vertices[mesh.indices[i + 1]].color + mesh.vertices[mesh.indices[i + 2]].color) / 3.0f;
+        const uint32_t key = (quant(c.x) << 10) | (quant(c.y) << 5) | quant(c.z);
+        Group& g = groups[key];
+        g.tris.push_back(static_cast<uint32_t>(i));
+        g.sum += c;
+        ++g.n;
+    }
+    std::vector<Piece> out;
+    std::vector<std::pair<uint32_t, Group*>> ordered;
+    for (auto& kv : groups) ordered.push_back({kv.first, &kv.second});
+    std::sort(ordered.begin(), ordered.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    for (auto& [key, g] : ordered) {
+        MeshData md;
+        std::unordered_map<uint32_t, uint32_t> remap;
+        for (uint32_t t : g->tris)
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t src = mesh.indices[t + k];
+                auto it = remap.find(src);
+                if (it == remap.end()) {
+                    const CityVertex& v = mesh.vertices[src];
+                    it = remap.emplace(src, static_cast<uint32_t>(md.vertices.size())).first;
+                    md.vertices.push_back({v.pos, v.normal, v.uv});
+                }
+                md.indices.push_back(it->second);
+            }
+        Piece p;
+        p.mesh = engine.GetRenderer().Meshes().Add(std::format("{}_{}", name, m_uploadCounter++), md);
+        const glm::vec3 mean = g->sum / static_cast<float>(g->n);
+        p.material = mesh.material;
+        if (mesh.material == MaterialClass::Emissive) {
+            p.albedo = glm::vec3(0.02f);
+            p.emissive = mean * kEmissiveScale;
+        } else {
+            p.albedo = glm::clamp(mean, glm::vec3(0.0f), glm::vec3(1.0f));
+        }
+        out.push_back(p);
+    }
+    return out;
+}
+
+void CityDemo::DestroyStatic(Engine& engine) {
+    for (Entity e : m_static) engine.DestroyEntity(e);
+    m_static.clear();
+    for (const SignalLens& l : m_lenses) engine.DestroyEntity(l.entity);
+    m_lenses.clear();
+    m_emissiveStatic.clear();
+}
+
+void CityDemo::SpawnStatic(Engine& engine) {
+    Registry& reg = engine.GetRegistry();
+    size_t pieces = 0;
+    for (const CityChunk& chunk : m_geometry.chunks) {
+        for (const CityMeshData& m : chunk.meshes) {
+            const MaterialParams mp = ParamsFor(m.material);
+            for (const Piece& p : Upload(engine, m, std::format("city_c{}_{}_m{}", chunk.cx, chunk.cz, static_cast<int>(m.material)))) {
+                SpawnDesc d;
+                d.name = "CityGeometry";
+                d.mesh = engine.GetRenderer().Meshes().Get(p.mesh)->name;
+                d.albedo = p.albedo;
+                d.emissive = p.emissive;
+                d.metallic = mp.metallic;
+                d.roughness = mp.roughness;
+                d.clearcoat = mp.clearcoat;
+                d.castShadows = mp.shadows;
+                if (m.material == MaterialClass::Glass) d.transmission = 0.0f;
+                if (m.material == MaterialClass::Asphalt) d.surface = "asphalt";
+                else if (m.material == MaterialClass::Sand) d.surface = "gravel";   // closest built-in surface to beach sand
+                const Entity e = engine.SpawnPrimitive(d);
+                if (e == NullEntity) continue;
+                m_static.push_back(e);
+                if (m.material == MaterialClass::Emissive) m_emissiveStatic.push_back({e, p.emissive});
+                ++pieces;
+            }
+        }
+        for (const CityCollider& c : chunk.colliders) {
+            if (c.kind == CityCollider::Kind::Water) continue;
+            SpawnDesc d;
+            d.name = "CityCollider";
+            d.position = c.center;
+            d.rotation = YawQuat(c.yaw);
+            d.scale = c.halfExtents * 2.0f;
+            d.physics = SpawnPhysics::Static;
+            d.castShadows = false;
+            const Entity e = engine.SpawnPrimitive(d);
+            if (e == NullEntity) continue;
+            if (auto* mc = reg.TryGet<MeshComponent>(e)) mc->visible = false;
+            m_static.push_back(e);
+        }
+    }
+    // Ground: a thick slab under everything (top at y = 0). Sand and sidewalks are visual only.
+    SpawnDesc g;
+    g.name = "CityGround";
+    g.position = glm::vec3(m_district.groundSize * 0.5f - 100.0f, -1.0f, m_district.groundSize * 0.5f - 100.0f);
+    g.scale = glm::vec3(m_district.groundSize * 2.4f, 2.0f, m_district.groundSize * 2.4f);
+    g.physics = SpawnPhysics::Static;
+    g.friction = 1.0f;
+    g.surface = "asphalt";
+    g.castShadows = false;
+    if (const Entity e = engine.SpawnPrimitive(g); e != NullEntity) {
+        if (auto* mc = reg.TryGet<MeshComponent>(e)) mc->visible = false;
+        m_static.push_back(e);
+    }
+    Log::Info("City: {} render pieces, {} static entities ({} triangles, {} colliders)", pieces, m_static.size(), m_geometry.stats.triangles, m_geometry.stats.colliders);
+}
+
+void CityDemo::SpawnSignals(Engine& engine) {
+    for (const CitySignalHead& h : m_geometry.signalHeads) {
+        SpawnDesc d;
+        d.name = "SignalLens";
+        d.position = h.position;
+        d.rotation = YawQuat(h.yaw);
+        d.scale = glm::vec3(0.22f, 0.40f, 0.04f);
+        d.albedo = glm::vec3(0.02f);
+        d.castShadows = false;
+        const Entity e = engine.SpawnPrimitive(d);
+        if (e == NullEntity) continue;
+        m_lenses.push_back({e, h.node, h.phase});
+    }
+}
+
+bool CityDemo::BuildCity(Engine& engine, const CityDesc& desc, const DistrictDesc& district, bool keepCamera) {
+    (void)keepCamera;
+    if (m_world) m_world->UnloadEntities();
+    m_world.reset();
+    DestroyStatic(engine);
+    m_vehicleModels.assign(16, {});
+    m_pedModels.assign(24, {});
+    m_vehicleModelBuilt.assign(16, false);
+    m_pedModelBuilt.assign(24, false);
+
+    RoadNetwork net;
+    std::string err;
+    if (!net.Build(desc, &err)) {
+        Log::Error("City: road network invalid: {}", err);
+        return false;
+    }
+    m_desc = desc;
+    m_district = district;
+    m_geometry = BuildCityGeometry(net, district);
+
+    m_sim = std::make_unique<CitySim>();
+    CitySimConfig cfg;
+    cfg.seed = m_options.seed;
+    cfg.startHour = m_hourSlider;
+    cfg.timeScale = m_clockScale;
+    if (!m_sim->Load(desc, cfg, &err)) {
+        Log::Error("City: simulation load failed: {}", err);
+        return false;
+    }
+    m_sim->Populate(m_settingsVehicles, m_settingsPeds);
+    m_sim->SetWeather({m_rainSlider, 0.0f});
+
+    CityWorldConfig wc;
+    wc.groundY = 0.02f;
+    m_world = std::make_unique<CityWorld>(*m_sim, engine.GetRegistry(), wc);
+    Engine* ep = &engine;
+    m_world->SetSpawnHook([this, ep](Registry&, Entity e, const CityAgentComponent& a) { AttachAgent(*ep, e, a); });
+    m_world->SetDespawnHook([this, ep](Registry&, Entity e, const CityAgentComponent&) { DetachAgent(*ep, e); });
+    SpawnStatic(engine);
+    SpawnSignals(engine);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ agents
+
+const CityDemo::ModelAsset& CityDemo::Model(Engine& engine, bool vehicle, uint32_t variant) {
+    auto& models = vehicle ? m_vehicleModels : m_pedModels;
+    auto& built = vehicle ? m_vehicleModelBuilt : m_pedModelBuilt;
+    const uint32_t idx = variant % static_cast<uint32_t>(models.size());
+    if (!built[idx]) {
+        built[idx] = true;
+        const CityModel mdl = vehicle ? BuildVehicleModel(idx) : BuildPedestrianModel(idx);
+        ModelAsset& asset = models[idx];
+        asset.height = mdl.height;
+        asset.length = mdl.length;
+        for (const CityModelPart& part : mdl.parts) {
+            PartAsset pa;
+            pa.name = part.name;
+            pa.pivot = part.pivot;
+            pa.pieces = Upload(engine, part.mesh, std::format("city_{}{}_{}", vehicle ? "v" : "p", idx, part.name));
+            asset.parts.push_back(std::move(pa));
+        }
+    }
+    return models[idx];
+}
+
+void CityDemo::AttachAgent(Engine& engine, Entity e, const CityAgentComponent& agent) {
+    Registry& reg = engine.GetRegistry();
+    const bool vehicle = agent.kind == AgentKind::Vehicle;
+    const ModelAsset& asset = Model(engine, vehicle, agent.variant);
+    CityPartsComponent& parts = reg.Add<CityPartsComponent>(e);
+    const TransformComponent& tf = reg.Get<TransformComponent>(e);
+    for (const PartAsset& pa : asset.parts) {
+        CityPartsComponent::Part role;
+        role.pivot = pa.pivot;
+        if (pa.name.rfind("wheel_F", 0) == 0) role.role = CityPartsComponent::Part::WheelFront;
+        else if (pa.name.rfind("wheel_", 0) == 0) role.role = CityPartsComponent::Part::Wheel;
+        else if (pa.name == "legL") role.role = CityPartsComponent::Part::LegL;
+        else if (pa.name == "legR") role.role = CityPartsComponent::Part::LegR;
+        else if (pa.name == "armL") role.role = CityPartsComponent::Part::ArmL;
+        else if (pa.name == "armR") role.role = CityPartsComponent::Part::ArmR;
+        else if (pa.name == "headlights") role.role = CityPartsComponent::Part::Headlight;
+        else if (pa.name == "brakelights") role.role = CityPartsComponent::Part::Brakelight;
+        for (const Piece& piece : pa.pieces) {
+            SpawnDesc d;
+            d.name = vehicle ? "CityCarPart" : "CityPedPart";
+            d.mesh = engine.GetRenderer().Meshes().Get(piece.mesh)->name;
+            d.position = tf.position;
+            d.albedo = piece.albedo;
+            d.emissive = piece.emissive;
+            const MaterialParams mp = ParamsFor(piece.material);
+            d.metallic = mp.metallic;
+            d.roughness = mp.roughness;
+            d.clearcoat = piece.material == MaterialClass::Paint && vehicle ? 0.5f : mp.clearcoat;
+            d.castShadows = true;
+            role.entity = engine.SpawnPrimitive(d);
+            if (role.entity == NullEntity) continue;
+            role.baseEmissive = piece.emissive;
+            parts.parts.push_back(role);
+        }
+    }
+    m_vehicleParts += vehicle ? parts.parts.size() : 0;
+    BodyDesc b;
+    if (vehicle) { b.shape = ShapeType::Box; b.halfExtents = glm::vec3(0.9f, 0.65f, asset.length * 0.5f); parts.bodyLift = 0.75f; }
+    else { b.shape = ShapeType::Capsule; b.halfExtents = glm::vec3(0.28f, 0.6f, 0.0f); parts.bodyLift = 0.9f; }
+    b.motion = MotionType::Kinematic;
+    b.layer = ObjectLayer::DynamicProp;
+    b.position = tf.position + glm::vec3(0.0f, parts.bodyLift, 0.0f);
+    b.rotation = tf.rotation;
+    b.userData = e;
+    parts.body = engine.GetPhysics().CreateBody(b);
+}
+
+void CityDemo::DetachAgent(Engine& engine, Entity e) {
+    if (auto* parts = engine.GetRegistry().TryGet<CityPartsComponent>(e))
+    {
+        for (const auto& p : parts->parts) engine.DestroyEntity(p.entity);
+        if (parts->body != 0xFFFFFFFFu) engine.GetPhysics().DestroyBody(parts->body);
+    }
+}
+
+void CityDemo::SyncAgents(Engine& engine) {
+    Registry& reg = engine.GetRegistry();
+    const float night = m_night;
+    reg.Each<CityAgentComponent, CityPartsComponent, TransformComponent>([&](Entity e, CityAgentComponent& agent, CityPartsComponent& parts, TransformComponent& tf) {
+        const glm::quat root = tf.rotation;
+        if (parts.body != 0xFFFFFFFFu) engine.GetPhysics().SetBodyTransform(parts.body, tf.position + glm::vec3(0.0f, parts.bodyLift, 0.0f), root, false);
+        const CityVehicleVisual* vv = agent.kind == AgentKind::Vehicle ? reg.TryGet<CityVehicleVisual>(e) : nullptr;
+        const CityPedVisual* pv = agent.kind == AgentKind::Pedestrian ? reg.TryGet<CityPedVisual>(e) : nullptr;
+        const PedPose pose = pv ? ComputePedPose(pv->stridePhase, pv->speed) : PedPose{};
+        for (CityPartsComponent::Part& p : parts.parts) {
+            glm::quat local(1, 0, 0, 0);
+            glm::vec3 extra(0.0f);
+            bool visible = true;
+            glm::vec3 emissive = p.baseEmissive;
+            switch (p.role) {
+                case CityPartsComponent::Part::Wheel: if (vv) local = glm::angleAxis(-vv->wheelAngle, glm::vec3(1, 0, 0)); break;
+                case CityPartsComponent::Part::WheelFront:
+                    if (vv) local = glm::angleAxis(vv->steerAngle, glm::vec3(0, 1, 0)) * glm::angleAxis(-vv->wheelAngle, glm::vec3(1, 0, 0));
+                    break;
+                case CityPartsComponent::Part::LegL: local = glm::angleAxis(pose.legL, glm::vec3(1, 0, 0)); extra.y = pose.bob; break;
+                case CityPartsComponent::Part::LegR: local = glm::angleAxis(pose.legR, glm::vec3(1, 0, 0)); extra.y = pose.bob; break;
+                case CityPartsComponent::Part::ArmL: local = glm::angleAxis(pose.armL, glm::vec3(1, 0, 0)); extra.y = pose.bob; break;
+                case CityPartsComponent::Part::ArmR: local = glm::angleAxis(pose.armR, glm::vec3(1, 0, 0)); extra.y = pose.bob; break;
+                case CityPartsComponent::Part::Headlight: visible = vv && vv->headlights; break;
+                case CityPartsComponent::Part::Brakelight: emissive = p.baseEmissive * (vv && vv->brakeLights ? 1.0f : 0.1f + 0.05f * night); break;
+                default: extra.y = agent.kind == AgentKind::Pedestrian ? pose.bob : 0.0f; break;
+            }
+            const glm::quat rot = root * local;
+            TransformComponent& pt = reg.Get<TransformComponent>(p.entity);
+            pt.rotation = rot;
+            pt.position = tf.position + root * (p.pivot + extra) - rot * p.pivot;
+            if (auto* mc = reg.TryGet<MeshComponent>(p.entity)) {
+                mc->visible = visible;
+                mc->emissive = emissive;
+            }
+        }
+    });
+}
+
+void CityDemo::SyncSignals(Engine& engine) {
+    if (!m_sim) return;
+    Registry& reg = engine.GetRegistry();
+    for (const SignalLens& l : m_lenses) {
+        const SignalState s = m_sim->Signals().State(l.node, l.phase);
+        const glm::vec3 col = s == SignalState::Green ? glm::vec3(0.1f, 1.0f, 0.25f) : s == SignalState::Yellow ? glm::vec3(1.0f, 0.75f, 0.05f) : glm::vec3(1.0f, 0.08f, 0.05f);
+        if (auto* mc = reg.TryGet<MeshComponent>(l.entity)) {
+            mc->albedo = col * 0.3f;
+            mc->emissive = col * 6.0f;
+        }
+    }
+}
+
+void CityDemo::SyncEnvironment(Engine& engine) {
+    if (!engine.EnvironmentEnabled() || !m_sim) return;
+    EnvironmentSystem& env = engine.GetEnvironment();
+    const double hour = m_sim->ClockHours();
+    env.SetTimeOfDay(std::fmod(hour + 24.0, 24.0));
+    const float rain = m_sim->GetWeather().rain;
+    const int cls = rain > 0.75f ? 3 : rain > 0.15f ? 2 : 0;
+    if (cls != m_lastWeatherClass) {
+        m_lastWeatherClass = cls;
+        env.SetWeather(cls == 3 ? WeatherType::HeavyRain : cls == 2 ? WeatherType::Rain : WeatherType::Clear, 6.0f);
+    }
+    // City lights (windows, lamps) follow the sun: dark in daylight, full at night.
+    const float elevation = env.State().sunElevation;
+    m_night = std::clamp((6.0f - elevation) / 10.0f, 0.0f, 1.0f);
+    Registry& reg = engine.GetRegistry();
+    for (const auto& [e, base] : m_emissiveStatic)
+        if (auto* mc = reg.TryGet<MeshComponent>(e)) mc->emissive = base * (0.04f + 0.96f * m_night);
+}
+
+void CityDemo::SetHour(double hour) {
+    m_hourSlider = static_cast<float>(hour);
+    if (m_sim) m_sim->SetClockHours(hour);
+}
+void CityDemo::SetRain(float rain) {
+    m_rainSlider = rain;
+    if (m_sim) m_sim->SetWeather({rain, 0.0f});
+}
+
+// ------------------------------------------------------------------------------------------------ modes
+
+void CityDemo::SetMode(Engine& engine, Testbed& testbed, Mode mode) {
+    m_mode = mode;
+    m_modeTime = 0.0;
+    m_fade = 0.0f;
+    m_shotName.clear();
+    if (mode == Mode::Explore) {
+        engine.SetCameraTarget(testbed.Player() != NullEntity ? testbed.Player() : testbed.Vehicle());
+    }
+}
+
+void CityDemo::FeedPlayer(Engine& engine, Testbed& testbed, float dt) {
+    if (!m_world) return;
+    glm::vec3 pos(0.0f);
+    glm::quat rot;
+    PlayerBody body;
+    std::vector<Vec2> focus;
+    if (m_mode == Mode::Explore) {
+        const Entity target = engine.GetCameraTarget();
+        if (target != NullEntity && engine.GetEntityTransform(target, pos, rot)) {
+            const bool inCar = target == testbed.Vehicle();
+            body.present = true;
+            body.pos = {pos.x, pos.z};
+            body.inVehicle = inCar;
+            body.radius = inCar ? 0.9f : 0.35f;
+            body.length = inCar ? 4.5f : 0.7f;
+            const glm::vec2 now(pos.x, pos.z);
+            if (m_havePrevPlayer && dt > 1e-4f) body.velocity = {(now.x - m_prevPlayer.x) / dt, (now.y - m_prevPlayer.y) / dt};
+            m_prevPlayer = now;
+            m_havePrevPlayer = true;
+            focus.push_back(body.pos);
+        }
+    } else {
+        const glm::vec3 c = engine.GetCamera().position;
+        const glm::vec3 f = engine.GetCamera().target;
+        focus.push_back({c.x, c.z});
+        focus.push_back({f.x, f.z});
+        m_havePrevPlayer = false;
+    }
+    m_world->SetPlayer(body);
+    if (!focus.empty()) m_world->SetFocus(focus);
+}
+
+void CityDemo::UpdateCameraModes(Engine& engine, Testbed&, float dt) {
+    Camera& cam = engine.GetCamera();
+    m_modeTime += dt;
+    if (m_editorCamera && m_mode == Mode::Explore) {
+        Input& in = engine.GetInput();
+        const float speed = m_editorCamHeight * 0.8f * dt;
+        if (!ImGui::GetIO().WantCaptureKeyboard) {
+            if (in.IsKeyDownRaw(GLFW_KEY_W)) m_editorCamXZ.y += speed;
+            if (in.IsKeyDownRaw(GLFW_KEY_S)) m_editorCamXZ.y -= speed;
+            if (in.IsKeyDownRaw(GLFW_KEY_D)) m_editorCamXZ.x += speed;
+            if (in.IsKeyDownRaw(GLFW_KEY_A)) m_editorCamXZ.x -= speed;
+            if (in.IsKeyDownRaw(GLFW_KEY_Q)) m_editorCamHeight = std::min(m_editorCamHeight * (1.0f + dt), 700.0f);
+            if (in.IsKeyDownRaw(GLFW_KEY_E)) m_editorCamHeight = std::max(m_editorCamHeight * (1.0f - dt), 25.0f);
+        }
+        if (!ImGui::GetIO().WantCaptureMouse) m_editorCamHeight = std::clamp(m_editorCamHeight * (1.0f - in.ScrollDelta() * 0.1f), 25.0f, 700.0f);
+        cam.position = glm::vec3(m_editorCamXZ.x, m_editorCamHeight, m_editorCamXZ.y - 0.01f);
+        cam.target = glm::vec3(m_editorCamXZ.x, 0.0f, m_editorCamXZ.y);
+        cam.fovDegrees = 50.0f;
+        return;
+    }
+    if (m_mode == Mode::Menu) {
+        m_menuAngle += dt * 0.07f;
+        const glm::vec3 centre(210.0f, 0.0f, 200.0f);
+        cam.position = centre + glm::vec3(std::cos(m_menuAngle) * 330.0f, 90.0f + 20.0f * std::sin(m_menuAngle * 2.0f), std::sin(m_menuAngle) * 330.0f);
+        cam.target = centre + glm::vec3(0.0f, 6.0f, 0.0f);
+        cam.fovDegrees = 52.0f;
+    } else if (m_mode == Mode::Showcase && !m_showcase.shots.empty()) {
+        const ShowcaseState st = m_showcase.Evaluate(static_cast<float>(m_modeTime));
+        cam.position = st.pose.position;
+        cam.target = st.pose.target;
+        cam.fovDegrees = st.pose.fovDegrees;
+        m_fade = st.blackAlpha;
+        m_shotName = m_showcase.shots[std::min<size_t>(st.shot, m_showcase.shots.size() - 1)].name;
+        if (m_sim) {
+            m_sim->SetClockHours(st.hour);
+            m_sim->SetWeather({st.rain, 0.0f});
+        }
+        if (st.finished) m_mode = Mode::Menu;
+    } else if (m_mode == Mode::Benchmark) {
+        // Repeatable route: a loop along Main Street at street level, then an aerial sweep.
+        const float t = static_cast<float>(m_modeTime);
+        const float period = 40.0f;
+        const float u = std::fmod(t, period) / period;
+        if (u < 0.5f) {
+            const float x = 10.0f + 380.0f * (u * 2.0f);
+            cam.position = glm::vec3(x, 5.5f, 186.0f);
+            cam.target = glm::vec3(x + 60.0f, 3.0f, 190.0f);
+            cam.fovDegrees = 62.0f;
+        } else {
+            const float a = (u - 0.5f) * 2.0f * 6.2831853f;
+            cam.position = glm::vec3(210.0f + std::cos(a) * 260.0f, 85.0f, 200.0f + std::sin(a) * 260.0f);
+            cam.target = glm::vec3(210.0f, 6.0f, 200.0f);
+            cam.fovDegrees = 55.0f;
+        }
+        if (m_sim) m_sim->SetClockHours(m_hourSlider);
+    }
+}
+
+void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
+    if (!m_started || !m_world) return;
+    if (m_options.editSelfTest) {
+        m_selfTestTime += dt;
+        if (m_selfTestStage == 0 && m_selfTestTime > 2.0) {
+            // new road across the park block + a signal toggle + a destination, then a live rebuild
+            const size_t roads = m_editor->Desc().roads.size();
+            const RoadId r = m_editor->PlaceRoad({95.0f, 300.0f}, {95.0f, 410.0f});   // already exists -> must be rejected
+            const RoadId r2 = m_editor->PlaceRoad({150.0f, 190.0f}, {150.0f, 300.0f}, 1);  // split-free new street from Main St into the park
+            const PoiId poi = m_editor->AddPoi({150.0f, 250.0f}, PoiKind::Park, false);
+            Log::Info("City edit self-test: duplicate road {} ({}), new road {} ({}), poi {}, roads {} -> {}", r == kNone ? "rejected" : "ACCEPTED", m_editor->LastError(),
+                      r2 == kNone ? "rejected" : "accepted", r2 == kNone ? m_editor->LastError() : "ok", poi, roads, m_editor->Desc().roads.size());
+            m_editorNeedsApply = true;
+            m_selfTestStage = 1;
+        } else if (m_selfTestStage == 1 && m_selfTestTime > 4.0) {
+            Log::Info("City edit self-test: after rebuild {} static entities, {} triangles, {} vehicles + {} pedestrians; undo: {}", m_static.size(), m_geometry.stats.triangles,
+                      m_world->Stats().vehicleEntities, m_world->Stats().pedEntities, m_editor->Undo() ? "ok" : "failed");
+            m_editorNeedsApply = true;
+            m_selfTestStage = 2;
+        } else if (m_selfTestStage == 2 && m_selfTestTime > 6.0) {
+            Log::Info("City edit self-test: after undo + rebuild {} static entities, {} triangles", m_static.size(), m_geometry.stats.triangles);
+            m_selfTestStage = 3;
+        }
+    }
+    if (m_editorNeedsApply) ApplyEditedCity(engine, testbed);
+    Input& input = engine.GetInput();
+    if (input.IsKeyPressed(GLFW_KEY_F7)) m_showStats = !m_showStats;
+    if (input.IsKeyPressed(GLFW_KEY_F6)) m_showEditor = !m_showEditor;
+    if (m_mode != Mode::Menu && !engine.GetInput().IsKeyPressedRaw(GLFW_KEY_LEFT_CONTROL) && input.IsKeyPressedRaw(GLFW_KEY_F10)) SetMode(engine, testbed, Mode::Menu);
+    m_frameMsAvg = m_frameMsAvg * 0.95f + static_cast<float>(engine.GetFrameStats().frameMs) * 0.05f;
+    if (m_mode != Mode::Explore || m_editorCamera) UpdateCameraModes(engine, testbed, dt);
+    FeedPlayer(engine, testbed, dt);
+    m_world->Update(dt);
+    SyncEnvironment(engine);
+    SyncAgents(engine);
+    SyncSignals(engine);
+    for (const CityAudioEvent& ev : m_world->TakeAudioEvents()) { (void)ev; }
+}
+
+std::string CityDemo::SummaryLine() const {
+    if (!m_world) return "City: not loaded";
+    const CityWorldStats& s = m_world->Stats();
+    return std::format("City: {} vehicles + {} pedestrians loaded, {} spawned / {} despawned, sim step {:.2f} ms, {} static entities, clock {:.2f} h",
+                       s.vehicleEntities, s.pedEntities, s.spawned, s.despawned, m_sim->LastStep().totalUs / 1000.0, m_static.size(), m_sim->ClockHours());
+}
+
+// ------------------------------------------------------------------------------------------------ UI
+
+void CityDemo::DrawUI(Engine& engine, Testbed& testbed) {
+    if (!m_started) return;
+    if (m_fade > 0.001f) {
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        dl->AddRectFilled(ImVec2(0, 0), ImGui::GetIO().DisplaySize, IM_COL32(0, 0, 0, static_cast<int>(std::clamp(m_fade, 0.0f, 1.0f) * 255.0f)));
+    }
+    if (m_mode == Mode::Menu) DrawMenu(engine, testbed);
+    if (m_mode == Mode::Showcase && !m_shotName.empty() && m_fade < 0.5f) {
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        const ImVec2 ds = ImGui::GetIO().DisplaySize;
+        dl->AddText(nullptr, 34.0f, ImVec2(ds.x * 0.05f, ds.y * 0.88f), IM_COL32(255, 255, 255, 235), m_shotName.c_str());
+        dl->AddText(nullptr, 20.0f, ImVec2(ds.x * 0.05f, ds.y * 0.84f), IM_COL32(230, 200, 120, 220), "MAGE  |  PROJECT METROPOLIS");
+    }
+    if (m_showStats && m_mode != Mode::Menu) DrawStats(engine);
+    if (m_showEditor) DrawEditor(engine, testbed);
+}
+
+void CityDemo::DrawMenu(Engine& engine, Testbed& testbed) {
+    const ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.08f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.0f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(0.72f);
+    ImGui::Begin("##citymenu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::SetWindowFontScale(2.2f);
+    ImGui::TextColored(ImVec4(0.95f, 0.8f, 0.4f, 1.0f), "MAGE");
+    ImGui::SetWindowFontScale(1.2f);
+    ImGui::TextDisabled("PROJECT METROPOLIS");
+    ImGui::SetWindowFontScale(1.5f);
+    ImGui::Dummy(ImVec2(0, 10));
+    const ImVec2 sz(320, 44);
+    if (ImGui::Button("Explore", sz)) SetMode(engine, testbed, Mode::Explore);
+    if (ImGui::Button("Cinematic Showcase", sz)) SetMode(engine, testbed, Mode::Showcase);
+    if (ImGui::Button("Benchmark", sz)) SetMode(engine, testbed, Mode::Benchmark);
+    if (ImGui::Button(m_showSettings ? "Settings (hide)" : "Settings", sz)) m_showSettings = !m_showSettings;
+    if (ImGui::Button("City Editor", sz)) { m_showEditor = true; }
+    if (ImGui::Button("Quit", sz)) m_quit = true;
+    if (m_showSettings) {
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::Separator();
+        ImGui::SliderFloat("Time of day", &m_hourSlider, 0.0f, 24.0f, "%.1f h");
+        ImGui::SliderFloat("Rain", &m_rainSlider, 0.0f, 1.0f);
+        ImGui::SliderFloat("Clock speed", &m_clockScale, 0.0f, 600.0f, "%.0fx");
+        ImGui::SliderInt("Vehicles", &m_settingsVehicles, 0, 400);
+        ImGui::SliderInt("Pedestrians", &m_settingsPeds, 0, 800);
+        if (ImGui::Button("Apply (reloads the city)")) m_editorNeedsApply = true, m_editorMessage.clear();
+        ImGui::TextDisabled("Explore: WASD move, Shift run, Space jump, F enter / leave car, F6 editor, F7 stats, F10 menu");
+    }
+    ImGui::End();
+}
+
+void CityDemo::DrawStats(Engine& engine) {
+    ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.55f);
+    ImGui::Begin("##citystats", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs);
+    const CityWorldStats& s = m_world->Stats();
+    const auto& fs = engine.GetFrameStats();
+    ImGui::Text("MAGE | Project Metropolis  [%s]", m_mode == Mode::Explore ? "Explore" : m_mode == Mode::Showcase ? "Showcase" : m_mode == Mode::Benchmark ? "Benchmark" : "Menu");
+    ImGui::Text("%.0f FPS  (%.2f ms avg)", fs.fps, m_frameMsAvg);
+    ImGui::Text("Vehicles %d   Pedestrians %d   sim %.2f ms", s.vehicleEntities, s.pedEntities, m_sim->LastStep().totalUs / 1000.0);
+    ImGui::Text("Clock %02d:%02d   rain %.1f", static_cast<int>(m_sim->ClockHours()) % 24, static_cast<int>(std::fmod(m_sim->ClockHours(), 1.0) * 60.0), m_sim->GetWeather().rain);
+    ImGui::Text("%zu static entities, %zu tris", m_static.size(), m_geometry.stats.triangles);
+    ImGui::End();
+}
+
+} // namespace mage

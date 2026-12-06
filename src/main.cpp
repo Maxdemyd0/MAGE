@@ -35,6 +35,8 @@
 //    --flythrough         the camera orbits fast around the player (stress / benchmark view)
 //    --camera x y z tx ty tz  fixed camera position and look-at point (screenshots)
 //    --no-environment     disable weather, time of day, water, vegetation and environment audio
+//    --city               Project Metropolis (assets/city/metropolis.json): main menu, Explore, Cinematic Showcase, Benchmark, City Editor (F6)
+//    --city-mode <m>      menu | explore | showcase | benchmark;  --city-file <f>, --city-vehicles <n>, --city-peds <n>, --city-hour <h>, --city-rain <0..1>, --city-seed <n>
 //    --env-demo           the environment demonstration world (assets/demo/environment); --autoplay runs its timeline
 //    --stream-test        soak test: teleports between distant places (sector unload / reload), changes the
 //                         weather every few seconds and runs the clock fast; logs memory and counts
@@ -48,6 +50,7 @@
 #include "renderer/Renderer.h"
 #include "scene/Testbed.h"
 #include "scene/EnvironmentDemo.h"
+#include "scene/CityDemo.h"
 #include "tools/EnvironmentPanel.h"
 #include "scene/Benchmark.h"
 #include "scene/SoakTest.h"
@@ -93,6 +96,13 @@ int main(int argc, char** argv) {
     std::string benchCsv, benchLabel = "run";
     bool fixedCamera = false;                // --camera x y z tx ty tz
     glm::vec3 fixedCameraPos{0.0f}, fixedCameraTarget{0.0f};
+    bool cityMode = false;                   // --city
+    bool cityEditTest = false;
+    std::string cityModeArg = "menu", cityFile;
+    int cityVehicles = -1, cityPeds = -1;
+    double cityHour = -1.0;
+    float cityRain = -1.0f;
+    long long citySeed = -1;
     int initShutdownCycles = 0;              // --init-shutdown <n>: create, run 30 frames and destroy the engine n times
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -138,6 +148,15 @@ int main(int argc, char** argv) {
         else if (arg == "--bench-csv" && i + 1 < argc) benchCsv = argv[++i];
         else if (arg == "--bench-label" && i + 1 < argc) benchLabel = argv[++i];
         else if (arg == "--flythrough") flythrough = true;
+        else if (arg == "--city") cityMode = true;
+        else if (arg == "--city-mode" && i + 1 < argc) { cityMode = true; cityModeArg = argv[++i]; }
+        else if (arg == "--city-file" && i + 1 < argc) cityFile = argv[++i];
+        else if (arg == "--city-edit-test") cityEditTest = true;
+        else if (arg == "--city-vehicles" && i + 1 < argc) cityVehicles = std::clamp(std::atoi(argv[++i]), 0, 600);
+        else if (arg == "--city-peds" && i + 1 < argc) cityPeds = std::clamp(std::atoi(argv[++i]), 0, 1200);
+        else if (arg == "--city-hour" && i + 1 < argc) cityHour = std::atof(argv[++i]);
+        else if (arg == "--city-rain" && i + 1 < argc) cityRain = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--city-seed" && i + 1 < argc) citySeed = std::atoll(argv[++i]);
         else if (arg == "--soak-no-toggle") soakNoToggle = true;
         else if (arg == "--soak-csv" && i + 1 < argc) soakCsv = argv[++i];
     }
@@ -148,6 +167,11 @@ int main(int argc, char** argv) {
         if (config.environmentFile.empty()) config.environmentFile = "demo/environment/environment.json";
         config.proceduralSectors = false;
         onFoot = true;
+    }
+    if (cityMode) {
+        config.title = "MAGE - Project Metropolis";
+        config.enableStreaming = false;      // the city replaces the sector world
+        config.proceduralSectors = false;
     }
     if (initShutdownCycles > 0) {
         // Repeated engine lifecycle: every cycle builds the whole engine (window, GL, Vulkan path tracer,
@@ -189,7 +213,24 @@ int main(int argc, char** argv) {
     testbed.pedestrians = pedestrians;
     engine.drawNavMesh = showNav;
     testbed.environmentDemo = envDemo;
+    mage::CityDemo city;
+    if (cityMode) {
+        mage::CityDemo::Options co;
+        if (!cityFile.empty()) co.cityFile = cityFile;
+        co.mode = cityModeArg == "explore" ? mage::CityDemo::Mode::Explore : cityModeArg == "showcase" ? mage::CityDemo::Mode::Showcase
+                  : cityModeArg == "benchmark" ? mage::CityDemo::Mode::Benchmark : mage::CityDemo::Mode::Menu;
+        if (cityVehicles >= 0) co.vehicles = cityVehicles;
+        if (cityPeds >= 0) co.pedestrians = cityPeds;
+        if (cityHour >= 0.0) co.startHour = cityHour;
+        else if (timeOfDay >= 0.0) co.startHour = timeOfDay;
+        if (cityRain >= 0.0f) co.rain = cityRain;
+        co.editSelfTest = cityEditTest;
+        if (citySeed >= 0) co.seed = static_cast<uint64_t>(citySeed);
+        if (!city.Prepare(engine, testbed, co)) return 1;
+        if (co.mode == mage::CityDemo::Mode::Benchmark && benchSeconds <= 0.0) { benchSeconds = 30.0; quitAfterSeconds = benchSeconds + 3.0; }
+    }
     testbed.Build(engine);
+    if (cityMode && !city.Start(engine, testbed)) return 1;
     mage::EnvironmentDemo demo;
     mage::SoakTest soak;
     soak.csvPath = soakCsv;
@@ -228,7 +269,7 @@ int main(int argc, char** argv) {
         sun = glm::vec3(std::cos(e) * std::sin(azimuth), std::sin(e), std::cos(e) * std::cos(azimuth));
     }
 
-    bool showTuning = true;
+    bool showTuning = !cityMode;
     bool showEnvironment = openEnvPanel;   // F11
     bool showPathTracer = true;
     double elapsed = 0.0;
@@ -294,6 +335,7 @@ int main(int argc, char** argv) {
                 mage::Log::Info("{}", mage::Benchmark::Format(sum, benchLabel));
                 if (!benchCsv.empty()) bench.WriteCsv(benchCsv, benchLabel, sum);
             }
+            if (cityMode) mage::Log::Info("{}", city.SummaryLine());
             mage::Log::Info("--quit-after: {} frames, {:.1f} s simulated, {:.0f} FPS, {} entities, {} bodies, {} sectors loaded",
                             fs.frameIndex, fs.simulationTime, fs.fps, engine.GetRegistry().AliveCount(), ps.numBodies, ss.loaded);
             if (const auto* v = engine.GetRegistry().TryGet<mage::VehicleComponent>(testbed.Vehicle())) {
@@ -336,10 +378,17 @@ int main(int argc, char** argv) {
             engine.RequestQuit();
         }
 
-        if (!config.background && input.IsKeyPressedRaw(GLFW_KEY_ESCAPE)) engine.RequestQuit();
+        if (!config.background && input.IsKeyPressedRaw(GLFW_KEY_ESCAPE)) {
+            if (cityMode && city.GetMode() != mage::CityDemo::Mode::Menu) city.SetMode(engine, testbed, mage::CityDemo::Mode::Menu);
+            else engine.RequestQuit();
+        }
         if (input.IsKeyPressed(GLFW_KEY_TAB)) showTuning = !showTuning;
         if (input.IsKeyPressedRaw(GLFW_KEY_F11)) showEnvironment = !showEnvironment;
-        testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
+        if (!(cityMode && city.OwnsCamera())) testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
+        if (cityMode) {
+            city.Update(engine, testbed, dt);
+            if (city.WantsQuit()) engine.RequestQuit();
+        }
         if (flythrough) { // fast orbit around the player: the camera turns 1.1 rad/s, bobs and changes distance
             glm::vec3 centre(0.0f);
             glm::quat q;
@@ -355,7 +404,8 @@ int main(int argc, char** argv) {
         }
     };
     engine.OnImGui = [&] {
-        testbed.DrawHud(engine);
+        if (!cityMode || city.GetMode() == mage::CityDemo::Mode::Explore) testbed.DrawHud(engine);
+        if (cityMode) city.DrawUI(engine, testbed);
         if (envDemo) demo.DrawHud(engine);
         if (showEnvironment) mage::DrawEnvironmentPanel(engine, &showEnvironment, engine.GetCamera().target);
         if (showTuning) testbed.DrawTuningWindow(engine, &showTuning);

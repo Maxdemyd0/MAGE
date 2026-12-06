@@ -22,6 +22,10 @@ public:
     bool startOnFoot = false; // set before Build
     bool environmentDemo = false; // the world comes from the demo sectors: no test ground, ramps or props
     int pedestrians = 0;      // spawned around the plaza once its navigation mesh is ready
+    bool customSpawn = false; // use spawnPosition / spawnYawDegrees / playerOffset instead of the defaults (city demo)
+    glm::vec3 spawnPosition{0.0f, 1.2f, -20.0f};
+    float spawnYawDegrees = 0.0f;
+    glm::vec3 playerOffset{-3.0f, -1.2f, 0.0f};
 
     void Build(Engine& engine);
     void Update(Engine& engine, float dt, bool cameraInputAllowed = true);
