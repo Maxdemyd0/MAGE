@@ -60,6 +60,8 @@ public:
     uint32_t SpawnParked(ParkingId spot, float dwell = 10.0f);
     uint32_t AddObstacle(LaneId lane, float s, float length = 4.5f);
     void RemoveObstacle(uint32_t id);
+    // Relocates an obstacle (e.g. the player standing on the road) without growing the obstacle list.
+    void MoveObstacle(uint32_t id, LaneId lane, float s, float length);
 
     const std::vector<Vehicle>& Vehicles() const { return m_veh; }
     Vehicle& MutableVehicle(uint32_t id) { return m_veh[id]; }

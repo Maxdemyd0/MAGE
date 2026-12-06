@@ -299,6 +299,15 @@ float PedestrianSim::Steer(const Pedestrian& p, float& speed, float limit, bool 
             }
         }
     }
+    for (const Vec2& e : m_external) {
+        const Vec2 rel = e - p.pos;
+        const float d2 = Len2(rel);
+        if (d2 > 2.5f * 2.5f) continue;
+        const float ahead = glm::dot(rel, p.heading), side = glm::dot(rel, RightOf(p.heading));
+        if (ahead < -0.3f) continue;
+        if (slow && std::fabs(side) < 0.8f && d2 < 1.8f * 1.8f) speed = std::min(speed, std::max(0.2f, (std::sqrt(d2) - 0.7f) * 1.5f));
+        if (std::fabs(side) < 1.2f) lat += side > 0.0f ? -0.5f : 0.5f;
+    }
     return std::clamp(lat, -limit, limit);
 }
 

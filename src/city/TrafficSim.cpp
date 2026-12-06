@@ -751,9 +751,31 @@ uint32_t TrafficSim::AddObstacle(LaneId lane, float s, float length) {
 
 void TrafficSim::RemoveObstacle(uint32_t id) {
     if (id >= m_obstacles.size()) return;
+    if (!m_obstacles[id].active) return;
     m_obstacles[id].active = false;
+    if (m_obstacles[id].lane == kNone) return;
     auto& l = m_laneObs[m_obstacles[id].lane];
     l.erase(std::remove(l.begin(), l.end(), id), l.end());
+    m_obstacles[id].lane = kNone;
+}
+
+void TrafficSim::MoveObstacle(uint32_t id, LaneId lane, float s, float length) {
+    if (id >= m_obstacles.size()) return;
+    Obstacle& o = m_obstacles[id];
+    if (!o.active) {
+        o.active = true;
+        o.lane = kNone;
+    }
+    if (o.lane != lane) {
+        if (o.lane != kNone) {
+            auto& l = m_laneObs[o.lane];
+            l.erase(std::remove(l.begin(), l.end(), id), l.end());
+        }
+        m_laneObs[lane].push_back(id);
+        o.lane = lane;
+    }
+    o.s = s;
+    o.length = length;
 }
 
 uint64_t TrafficSim::StateHash() const {

@@ -55,6 +55,8 @@ public:
     const std::vector<Pedestrian>& Pedestrians() const { return m_ped; }
     Pedestrian& MutablePedestrian(uint32_t id) { return m_ped[id]; }
     const PedStats& Stats() const { return m_stats; }
+    // Bodies the simulation does not own (the player): pedestrians steer around and slow for them.
+    void SetExternalActors(std::vector<Vec2> positions) { m_external = std::move(positions); }
     uint64_t StateHash() const;
     // Smallest distance between two outdoor pedestrians (O(n^2); tests only).
     float MinSeparation() const;
@@ -84,6 +86,7 @@ private:
     std::vector<Pedestrian> m_ped;
     SpatialGrid m_grid;
     std::vector<uint32_t> m_due;
+    std::vector<Vec2> m_external;
     std::vector<PoiId> m_poisByKind[5];
     std::vector<PoiId> m_shelters;
     uint64_t m_tick = 0;
