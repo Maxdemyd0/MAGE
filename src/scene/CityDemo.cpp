@@ -763,7 +763,7 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
             return fail("articulated impact reaction did not start");
         advance();
     } else if (m_gameplayCheckStage == 8) {
-        if (!m_ragdollCaptured && m_gameplayCheckTime > 0.48f && !m_options.gameplayCapture.empty()) {
+        if (!m_ragdollCaptured && m_gameplayCheckTime > 0.82f && !m_options.gameplayCapture.empty()) {
             auto path = std::filesystem::path(m_options.gameplayCapture);
             path.replace_filename(path.stem().string() + "_ragdoll.bmp");
             engine.RequestScreenshot(path);

@@ -139,9 +139,12 @@ void Ragdolls() {
     const auto ragdoll = world.CreateRagdoll(parts, {2,1,0});
     CHECK(ragdoll != InvalidRagdoll);
     const auto a = world.RagdollBody(ragdoll, 0), b = world.RagdollBody(ragdoll, 1);
-    for (int i=0;i<250;++i) world.Step(dt);
     glm::vec3 pa, pb;
     glm::quat ra, rb;
+    for (int i=0;i<12;++i) world.Step(dt);
+    world.GetBodyTransform(a, pa, ra);
+    CHECK((ra * glm::vec3(0,1,0)).y < 0.98f);
+    for (int i=0;i<238;++i) world.Step(dt);
     world.GetBodyTransform(a, pa, ra);
     world.GetBodyTransform(b, pb, rb);
     CHECK(std::isfinite(glm::length(pa)) && pa.y > 0.10f && pa.y < 0.85f);

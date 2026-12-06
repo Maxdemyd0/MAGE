@@ -359,6 +359,10 @@ RagdollHandle PhysicsWorld::CreateRagdoll(const std::vector<RagdollPart>& parts,
     auto& ragdoll = m->ragdolls[id];
     const float speed = glm::length(velocity);
     if (speed > 16.0f) velocity *= 16.0f / speed;
+    const glm::vec3 impulseAxis = glm::cross(glm::vec3(0,1,0), velocity);
+    const float horizontal = glm::length(impulseAxis);
+    const glm::vec3 spin = horizontal > 0.15f
+        ? impulseAxis * (std::clamp(2.1f + horizontal * 0.7f, 2.5f, 6.0f) / horizontal) : glm::vec3(0.0f);
     for (const auto& p : parts) {
         BodyDesc desc;
         desc.position = p.position;
@@ -372,7 +376,10 @@ RagdollHandle PhysicsWorld::CreateRagdoll(const std::vector<RagdollPart>& parts,
         const auto body = CreateBody(desc);
         if (body == InvalidBody) { DestroyRagdoll(id); return InvalidRagdoll; }
         ragdoll.bodies.push_back(body);
-        SetLinearVelocity(body, velocity);
+        // Give every limb the velocity of the same rigid rotation about the pelvis at release.
+        // This tips a standing pose away from the hit without tearing against the joint anchors.
+        m->Bodies().SetLinearAndAngularVelocity(ToBodyID(body), ToJolt(velocity + glm::cross(spin, p.position - parts.front().position)),
+                                                ToJolt(spin));
         if (p.parent < 0) continue;
         JPH::SwingTwistConstraintSettings settings;
         settings.mPosition1 = settings.mPosition2 = ToJoltR(p.joint);
