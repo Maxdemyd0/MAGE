@@ -104,17 +104,37 @@ bool Engine::Init(const EngineConfig& config) {
 #endif
 
     // Window + GL.
-    m_window = std::make_unique<Window>();
-    if (!m_window->Create(config.title, config.width, config.height, config.vsync, !config.background)) return false;
-    if (!gl::LoadFunctions([](const char* name) { return reinterpret_cast<void*>(glfwGetProcAddress(name)); })) {
-        Log::Error("Failed to load OpenGL functions");
-        return false;
-    }
-
-    m_renderer = std::make_unique<Renderer>();
-    if (!m_renderer->Init(exeDir / "shaders", config.enablePathTracing)) {
-        Log::Error("Renderer initialization failed");
-        return false;
+    // Vulkan display first when requested (falls back to the OpenGL window if any step fails).
+    const bool wantVulkan = config.vulkanDisplay && !config.editorMode;
+    for (int attempt = wantVulkan ? 0 : 1; attempt < 2; ++attempt) {
+        const bool vulkan = attempt == 0;
+        if (m_imguiInitialized) ShutdownImGui();
+        if (m_renderer) { m_renderer->Shutdown(); m_renderer.reset(); }
+        m_window = std::make_unique<Window>();
+        if (!m_window->Create(config.title, config.width, config.height, config.vsync, !config.background, vulkan)) {
+            if (vulkan) { Log::Warn("Vulkan display unavailable (window) - using OpenGL"); continue; }
+            return false;
+        }
+        if (!gl::LoadFunctions([](const char* name) { return reinterpret_cast<void*>(glfwGetProcAddress(name)); })) {
+            Log::Error("Failed to load OpenGL functions");
+            return false;
+        }
+        m_renderer = std::make_unique<Renderer>();
+        if (!m_renderer->Init(exeDir / "shaders", config.enablePathTracing && !vulkan, vulkan)) {
+            if (vulkan) { Log::Warn("Vulkan display unavailable (renderer) - using OpenGL"); continue; }
+            Log::Error("Renderer initialization failed");
+            return false;
+        }
+        if (vulkan) {
+            m_input.Attach(m_window->Handle());
+            InitImGui(true);
+            if (!m_renderer->AttachVulkanDisplay(m_window->Handle(), config.vsync)) {
+                Log::Warn("Vulkan display unavailable (swapchain) - using OpenGL");
+                continue;
+            }
+            m_vulkanDisplay = true;
+        }
+        break;
     }
     // Creating the Vulkan device (driver layers / overlay hooks) can unbind the GL context on
     // this thread; make sure it is current again before anything else touches OpenGL.
@@ -122,14 +142,16 @@ bool Engine::Init(const EngineConfig& config) {
 #if defined(_WIN32)
     const bool contextLost = wglGetCurrentContext() == nullptr;
 #else
-    const bool contextLost = glfwGetCurrentContext() != m_window->Handle();
+    const bool contextLost = glfwGetCurrentContext() != m_window->GLHandle();
 #endif
     if (contextLost) Log::Warn("OpenGL context was unbound during Vulkan initialization - restoring it");
     glfwMakeContextCurrent(nullptr);
-    glfwMakeContextCurrent(m_window->Handle());
+    glfwMakeContextCurrent(m_window->GLHandle());
 
-    m_input.Attach(m_window->Handle());
-    InitImGui();
+    if (!m_vulkanDisplay) {
+        m_input.Attach(m_window->Handle());
+        InitImGui();
+    }
 
     // Physics.
     m_physics = std::make_unique<PhysicsWorld>();
@@ -172,7 +194,7 @@ bool Engine::Init(const EngineConfig& config) {
     return true;
 }
 
-void Engine::InitImGui() {
+void Engine::InitImGui(bool vulkan) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -200,14 +222,20 @@ void Engine::InitImGui() {
     style.ScaleAllSizes(scale);
 
     if (m_config.background) io.ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoKeyboard;
-    ImGui_ImplGlfw_InitForOpenGL(m_window->Handle(), true);
-    ImGui_ImplOpenGL3_Init("#version 410 core");
+    m_imguiVulkan = vulkan;
+    if (vulkan) {
+        ImGui_ImplGlfw_InitForOther(m_window->Handle(), true);
+    } else {
+        ImGui_ImplGlfw_InitForOpenGL(m_window->Handle(), true);
+        ImGui_ImplOpenGL3_Init("#version 410 core");
+    }
     m_imguiInitialized = true;
 }
 
 void Engine::ShutdownImGui() {
     if (!m_imguiInitialized) return;
-    ImGui_ImplOpenGL3_Shutdown();
+    if (m_imguiVulkan) { if (m_renderer) m_renderer->ShutdownVulkanDisplay(); }
+    else ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     m_imguiInitialized = false;
@@ -709,10 +737,86 @@ void Engine::SubmitScene() {
     });
 }
 
+void Engine::RenderFrameVulkan() {
+    int fbWidth = 0, fbHeight = 0;
+    m_window->GetFramebufferSize(fbWidth, fbHeight);
+    {
+        MAGE_PROFILE_SCOPE(m_profiler, "Render.Scene");
+        m_renderer->BeginFrame(m_camera, fbWidth, fbHeight);
+        SubmitScene();
+        SubmitEnvironment();
+        if (drawNavMesh) {
+            std::vector<glm::vec3> lines;
+            m_navigation->DebugEdges(m_camera.target, 45.0f, lines);
+            for (size_t i = 0; i + 1 < lines.size(); i += 2)
+                m_renderer->DrawLine(lines[i] + glm::vec3(0, 0.06f, 0), lines[i + 1] + glm::vec3(0, 0.06f, 0), {0.1f, 0.75f, 1.0f});
+        }
+        if (OnRender) OnRender();
+        if (drawPhysicsDebug) {
+            MAGE_PROFILE_SCOPE(m_profiler, "Render.PhysicsDebug");
+            PhysicsWorld::DebugDrawSettings dds;
+            dds.constraints = drawPhysicsConstraints;
+            dds.boundingBoxes = drawPhysicsBounds;
+            m_physics->DebugDraw(*m_renderer, m_camera.position, dds);
+        }
+    }
+    {
+        MAGE_PROFILE_SCOPE(m_profiler, "Render.ImGui");
+        BuildPendingFonts();
+        m_renderer->VulkanImGuiNewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+        if (OnImGui) OnImGui();
+        DrawLabels();
+        ImGui::Render();
+    }
+    if (m_input.IsKeyPressedRaw(GLFW_KEY_F12))
+        m_screenshotPath = std::format("mage_screenshot_{:03}.bmp", m_screenshotCounter++);
+    std::vector<uint8_t> shot;
+    {
+        MAGE_PROFILE_SCOPE(m_profiler, "Render.Present");
+        // Automated (background) runs screenshot the scene without UI, like the OpenGL path; interactive runs capture the presented frame.
+        const bool sceneOnly = m_config.background && !m_screenshotPath.empty();
+        m_renderer->PresentVulkan(m_screenshotPath.empty() || sceneOnly ? nullptr : &shot);
+        if (sceneOnly) m_renderer->CaptureVulkan(fbWidth, fbHeight, shot);
+    }
+    if (!m_screenshotPath.empty()) {
+        if (!shot.empty()) SaveScreenshotRgba(shot, fbWidth, fbHeight);
+        else m_screenshotPath.clear();
+    }
+}
+
+void Engine::SaveScreenshotRgba(const std::vector<uint8_t>& rgba, int width, int height) {
+    width = static_cast<int>(rgba.size() / 4 / std::max(height, 1));
+    std::vector<uint8_t> bgra(rgba.size());
+    for (int y = 0; y < height; ++y) // BMP rows are bottom-up
+        for (int x = 0; x < width; ++x) {
+            const size_t s = (static_cast<size_t>(y) * width + x) * 4, d = (static_cast<size_t>(height - 1 - y) * width + x) * 4;
+            bgra[d] = rgba[s + 2]; bgra[d + 1] = rgba[s + 1]; bgra[d + 2] = rgba[s]; bgra[d + 3] = 255;
+        }
+    uint8_t header[54] = {'B', 'M'};
+    auto put32 = [&](int offset, uint32_t v) { for (int i = 0; i < 4; ++i) header[offset + i] = static_cast<uint8_t>(v >> (8 * i)); };
+    put32(2, 54 + static_cast<uint32_t>(bgra.size()));
+    put32(10, 54);
+    put32(14, 40);
+    put32(18, static_cast<uint32_t>(width));
+    put32(22, static_cast<uint32_t>(height));
+    header[26] = 1;
+    header[28] = 32;
+    put32(34, static_cast<uint32_t>(bgra.size()));
+    std::ofstream out(m_screenshotPath, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(bgra.data()), static_cast<std::streamsize>(bgra.size()));
+    if (out) Log::Info("Screenshot saved: {}", m_screenshotPath.string());
+    else Log::Error("Could not write screenshot {}", m_screenshotPath.string());
+    m_screenshotPath.clear();
+}
+
 void Engine::RenderFrame() {
     int fbWidth = 0, fbHeight = 0;
     m_window->GetFramebufferSize(fbWidth, fbHeight);
     if (fbWidth <= 0 || fbHeight <= 0) return;
+    if (m_vulkanDisplay) { RenderFrameVulkan(); return; }
 
     int width = fbWidth, height = fbHeight;
     uint32_t target = 0;
@@ -843,6 +947,10 @@ void Engine::BuildPendingFonts() { // must run outside an ImGui frame
         void* copy = ImGui::MemAlloc(bytes.size()); // the atlas owns and frees this
         std::memcpy(copy, bytes.data(), bytes.size());
         f.font = io.Fonts->AddFontFromMemoryTTF(copy, static_cast<int>(bytes.size()), f.size, nullptr, ranges);
+    }
+    if (m_vulkanDisplay) {
+        if (!m_renderer->RebuildVulkanFonts()) Log::Error("Font atlas could not be built");
+        return;
     }
     ImGui_ImplOpenGL3_DestroyFontsTexture();
     if (!io.Fonts->Build() || !ImGui_ImplOpenGL3_CreateFontsTexture()) Log::Error("Font atlas could not be built");

@@ -7,6 +7,7 @@
 #include "renderer/EnvironmentRender.h"
 #include "renderer/EnvironmentShaders.h"
 #include "renderer/vk/VulkanRaster.h"
+#include <imgui.h>
 #ifdef MAGE_HAS_VULKAN_RT
 #include "raytracing/VulkanContext.h"
 #endif
@@ -349,8 +350,7 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
 
 bool Renderer::VulkanRasterAvailable() const { return m_vkRaster && m_vkRaster->Available(); }
 
-bool Renderer::CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba, int warmupFrames) {
-    if (!VulkanRasterAvailable()) return false;
+void Renderer::PrepareVulkanFrame() {
     const glm::mat4 lightVP = ComputeLightViewProjection();
     m_vkRaster->SetShadows(lighting.shadows, &lightVP[0][0], m_shadowSize);
     static_assert(sizeof(LineVertex) == 24);
@@ -361,6 +361,11 @@ bool Renderer::CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba, 
     } else {
         m_vkRaster->SetEnvironment(nullptr, nullptr);
     }
+}
+
+bool Renderer::CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba, int warmupFrames) {
+    if (!VulkanRasterAvailable()) return false;
+    PrepareVulkanFrame();
     std::vector<uint8_t> scratch;
     for (int i = 0; i < warmupFrames; ++i) m_vkRaster->RenderToImage(m_commands, m_meshes, m_camera, lighting, width, height, scratch, frustumCulling);
     const bool ok = m_vkRaster->RenderToImage(m_commands, m_meshes, m_camera, lighting, width, height, rgba, frustumCulling);
@@ -368,9 +373,36 @@ bool Renderer::CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba, 
     return ok;
 }
 
+bool Renderer::AttachVulkanDisplay(GLFWwindow* window, bool vsync) {
+    if (!VulkanRasterAvailable() || !m_vkRaster->AttachWindow(window, vsync)) return false;
+    if (ImGui::GetCurrentContext() && !m_vkRaster->InitImGui()) Log::Warn("ImGui Vulkan backend could not be initialised - the UI will not show");
+    m_vulkanDisplay = true;
+    Log::Info("Display path: Vulkan swapchain ({})", m_vkRaster->Stats().device);
+    return true;
+}
+
+bool Renderer::PresentVulkan(std::vector<uint8_t>* capture) {
+    if (!m_vulkanDisplay) return false;
+    PrepareVulkanFrame();
+    m_stats.submitted = static_cast<uint32_t>(m_commands.size());
+    const bool ok = m_vkRaster->RenderToWindow(m_commands, m_meshes, m_camera, lighting, frustumCulling, m_vkRaster->ImGuiReady() && ImGui::GetDrawData() != nullptr, capture);
+    const VulkanRasterStats& s = m_vkRaster->Stats();
+    m_stats.drawn = s.drawn;
+    m_stats.culled = s.culled;
+    m_stats.shadowCasters = s.shadowCasters;
+    m_vkRaster->SetEnvironment(nullptr, nullptr); // the settings belong to the frame
+    return ok;
+}
+
+void Renderer::ShutdownVulkanDisplay() {
+    if (m_vkRaster) m_vkRaster->ShutdownImGui();
+}
+bool Renderer::RebuildVulkanFonts() { return m_vkRaster && m_vkRaster->RebuildImGuiFonts(); }
+void Renderer::VulkanImGuiNewFrame() { if (m_vkRaster) m_vkRaster->ImGuiNewFrame(); }
+
 bool Renderer::PathTracingAvailable() const { return m_pathTracer && m_pathTracer->Available(); }
 
-bool Renderer::Init(const std::filesystem::path& shaderDirectory, bool enablePathTracer) {
+bool Renderer::Init(const std::filesystem::path& shaderDirectory, bool enablePathTracer, bool vulkanDisplay) {
     Log::Info("OpenGL renderer: {} | {} | {}",
               reinterpret_cast<const char*>(glGetString(GL_VENDOR)),
               reinterpret_cast<const char*>(glGetString(GL_RENDERER)),
@@ -419,9 +451,9 @@ bool Renderer::Init(const std::filesystem::path& shaderDirectory, bool enablePat
     if (!shaderDirectory.empty()) {
         m_vkContext = std::make_shared<vk::Context>();
         std::string vkError;
-        if (VulkanRaster::CreateSharedContext(*m_vkContext, vkError, false, true) && m_vkRaster->Init(shaderDirectory, m_vkContext.get(), &vkError)) {
+        if (VulkanRaster::CreateSharedContext(*m_vkContext, vkError, vulkanDisplay, true) && m_vkRaster->Init(shaderDirectory, m_vkContext.get(), &vkError)) {
             m_vkRaster->SetTextureLibrary(&m_textures);
-            Log::Info("Vulkan raster backend ready (shadow / environment parity pending; OpenGL remains the display path)");
+            Log::Info("Vulkan raster backend ready (shadow and environment paths verified; display path chosen by --vulkan / --gl)");
         } else {
             Log::Info("Vulkan raster backend unavailable: {}", vkError);
             m_vkRaster.reset();
@@ -554,7 +586,14 @@ void Renderer::BeginFrame(const Camera& camera, int width, int height) {
     m_frustum.Extract(m_viewProj);
     m_commands.clear();
     m_lines.clear();
+    const RenderStats previous = m_stats;
     m_stats = RenderStats{};
+    if (m_vulkanDisplay) { // the UI is built before the Vulkan frame is recorded: it shows the last frame's numbers
+        m_stats.submitted = previous.submitted;
+        m_stats.drawn = previous.drawn;
+        m_stats.culled = previous.culled;
+        m_stats.shadowCasters = previous.shadowCasters;
+    }
     ++m_frameIndex;
     for (auto it = m_skinnedBuffers.begin(); it != m_skinnedBuffers.end();) {
         if (m_frameIndex - it->second.lastUsed > 600) {

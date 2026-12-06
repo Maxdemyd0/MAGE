@@ -11,6 +11,10 @@
 #include "renderer/Renderer.h"
 #include "renderer/vk/RenderGraph.h"
 
+#define IMGUI_IMPL_VULKAN_USE_VOLK
+#include <imgui.h>
+#include <imgui_impl_vulkan.h>
+
 #include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -292,6 +296,8 @@ struct VulkanRaster::Impl {
     std::vector<VkSemaphore> renderDone;
     bool vsync = true;
     bool swapDirty = false;
+    bool imguiReady = false;   // ImGui's Vulkan backend is initialised for the swapchain format
+    bool drawImGui = false;    // record the ImGui draw data into the next swapchain frame
 
     bool Init(const std::filesystem::path& shaders, vk::Context* shared, std::string* errorOut, bool presentToWindows);
     void Shutdown();
@@ -692,6 +698,8 @@ bool VulkanRaster::Impl::Init(const std::filesystem::path& shaders, vk::Context*
 void VulkanRaster::Impl::Shutdown() {
     if (!ctx || !ctx->Valid()) { ctx = nullptr; return; }
     vkDeviceWaitIdle(ctx->device);
+    if (imguiReady && ImGui::GetCurrentContext()) ImGui_ImplVulkan_Shutdown();
+    imguiReady = false;
     PollUploads(true);
     DestroySwapchain();
     for (Slot& s : slots) {
@@ -1331,7 +1339,11 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         shadowMapSize = static_cast<uint32_t>(shadowSize);
     }
     EnsureTargets(width, height, output == Output::Offscreen);
-    if (!hdr.image || !depth.image || (output == Output::Offscreen && (!ldr.image || !readback.buffer))) return false;
+    const bool capture = output == Output::Swapchain && rgba != nullptr; // read the presented frame back
+    if (capture && !readback.buffer)
+        readback = ctx->CreateBuffer(static_cast<VkDeviceSize>(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
+    if (!hdr.image || !depth.image || (output == Output::Offscreen && (!ldr.image || !readback.buffer)) || (capture && !readback.buffer)) return false;
+    const bool overlay = output == Output::Swapchain && drawImGui && imguiReady;
 
     // ---- environment inputs -------------------------------------------------------------------------------
     const EnvRenderSettings* env = environment;
@@ -1566,7 +1578,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     const auto rInst = graph.AddResource("instances", rg::Kind::Buffer, true);
     const auto rCmds = graph.AddResource("indirect", rg::Kind::Buffer, true, State::Undefined, State::HostRead);
     const auto rVis = graph.AddResource("visible", rg::Kind::Buffer, true);
-    const auto rReadback = graph.AddResource("readback", rg::Kind::Buffer, true, State::Undefined, offscreen ? State::HostRead : State::Undefined);
+    const auto rReadback = graph.AddResource("readback", rg::Kind::Buffer, true, State::Undefined, offscreen || capture ? State::HostRead : State::Undefined);
     const auto rShadow = graph.AddResource("shadowMap", rg::Kind::Image);
     ec.images.resize(16);
     const auto rHdrCopy = graph.AddResource("hdrCopy", rg::Kind::Image);
@@ -1806,14 +1818,15 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
             vkCmdBindVertexBuffers(slot.cmd, 0, 1, &slot.lines.buffer, &zero);
             vkCmdDraw(slot.cmd, lineCount, 1, 0, 0);
         }
+        if (overlay) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), slot.cmd); // sets its own viewport / scissor
         vkCmdEndRenderingKHR(slot.cmd);
     });
-    if (offscreen) {
+    if (offscreen || capture) {
         graph.AddPass("readback", {{rTarget, State::TransferSrc}}, {{rReadback, State::TransferDst}}, [&](void*) {
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = {width, height, 1};
-            vkCmdCopyImageToBuffer(slot.cmd, ldr.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &region);
+            vkCmdCopyImageToBuffer(slot.cmd, targetImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &region);
         });
     }
     const uint32_t live = graph.Compile();
@@ -1853,6 +1866,13 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         pi.pImageIndices = &imageIndex;
         const VkResult pr = vkQueuePresentKHR(ctx->queue, &pi);
         if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) swapDirty = true;
+        if (capture) {
+            CollectSlot(slot);
+            rgba->resize(static_cast<size_t>(width) * height * 4);
+            std::memcpy(rgba->data(), readback.mapped, rgba->size());
+            if (swapFormat == VK_FORMAT_B8G8R8A8_UNORM || swapFormat == VK_FORMAT_B8G8R8A8_SRGB)
+                for (size_t i = 0; i < rgba->size(); i += 4) std::swap((*rgba)[i], (*rgba)[i + 2]);
+        }
         return true;
     }
 
@@ -1940,10 +1960,56 @@ bool VulkanRaster::AttachWindow(GLFWwindow* window, bool vsync) {
 void VulkanRaster::DetachWindow() { m->DestroySwapchain(); }
 
 bool VulkanRaster::RenderToWindow(const std::vector<DrawCommand>& commands, const MeshLibrary& meshes, const Camera& camera,
-                                  const LightingSettings& lighting, bool frustumCulling) {
+                                  const LightingSettings& lighting, bool frustumCulling, bool drawImGui, std::vector<uint8_t>* capture) {
     if (!m->window) return false;
-    return m->RenderFrame(commands, meshes, camera, lighting, 1, 1, frustumCulling, Impl::Output::Swapchain, nullptr);
+    m->drawImGui = drawImGui;
+    const bool ok = m->RenderFrame(commands, meshes, camera, lighting, 1, 1, frustumCulling, Impl::Output::Swapchain, capture);
+    m->drawImGui = false;
+    return ok;
 }
+
+bool VulkanRaster::InitImGui() {
+    if (m->imguiReady) return true;
+    if (!m->stats.available || !m->swapchain || !ImGui::GetCurrentContext()) return false;
+    const VkFormat colorFormat = m->swapFormat;
+    ImGui_ImplVulkan_InitInfo ii{};
+    ii.ApiVersion = m->ctx->apiVersion ? m->ctx->apiVersion : VK_API_VERSION_1_2;
+    ii.Instance = m->ctx->instance;
+    ii.PhysicalDevice = m->ctx->physicalDevice;
+    ii.Device = m->ctx->device;
+    ii.QueueFamily = m->ctx->queueFamily;
+    ii.Queue = m->ctx->queue;
+    ii.PipelineCache = m->pipelineCache;
+    ii.MinImageCount = 2;
+    ii.ImageCount = std::max<uint32_t>(2, static_cast<uint32_t>(m->swapImages.size()));
+    ii.DescriptorPoolSize = 64;
+    ii.UseDynamicRendering = true;
+    ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
+    ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+    ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &colorFormat;
+    ii.PipelineRenderingCreateInfo.depthAttachmentFormat = kDepthFormat; // the composite pass keeps the depth buffer bound
+    ii.CheckVkResultFn = [](VkResult r) { if (r < 0) Log::Error("[ImGui Vulkan] error {}", static_cast<int>(r)); };
+    if (!ImGui_ImplVulkan_Init(&ii)) return false;
+    m->imguiReady = true;
+    return true;
+}
+
+void VulkanRaster::ShutdownImGui() {
+    if (!m->imguiReady) return;
+    vkDeviceWaitIdle(m->ctx->device);
+    if (ImGui::GetCurrentContext()) ImGui_ImplVulkan_Shutdown();
+    m->imguiReady = false;
+}
+bool VulkanRaster::ImGuiReady() const { return m->imguiReady; }
+void VulkanRaster::ImGuiNewFrame() { if (m->imguiReady) ImGui_ImplVulkan_NewFrame(); }
+bool VulkanRaster::RebuildImGuiFonts() {
+    if (!m->imguiReady) return false;
+    vkDeviceWaitIdle(m->ctx->device);
+    ImGui_ImplVulkan_DestroyFontsTexture();
+    return ImGui::GetIO().Fonts->Build() && ImGui_ImplVulkan_CreateFontsTexture();
+}
+uint32_t VulkanRaster::SwapchainWidth() const { return m->swapExtent.width; }
+uint32_t VulkanRaster::SwapchainHeight() const { return m->swapExtent.height; }
 
 VulkanRaster::SwapchainTestResult VulkanRaster::RunSwapchainSelfTest(const std::filesystem::path& shaderDirectory, int frames) {
     SwapchainTestResult r;
@@ -1981,6 +2047,68 @@ VulkanRaster::SwapchainTestResult VulkanRaster::RunSwapchainSelfTest(const std::
     return r;
 }
 
+VulkanRaster::ImGuiTestResult VulkanRaster::RunImGuiSelfTest(const std::filesystem::path& shaderDirectory) {
+    ImGuiTestResult r;
+    if (!glfwInit() || !glfwVulkanSupported()) { r.skipped = true; r.reason = "no GLFW Vulkan support"; return r; }
+    glfwDefaultWindowHints();
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    GLFWwindow* window = glfwCreateWindow(640, 360, "mage vulkan imgui self test", nullptr, nullptr);
+    if (!window) { r.skipped = true; r.reason = "cannot create a window"; return r; }
+    {
+        VulkanRaster raster;
+        std::string error;
+        if (!raster.Init(shaderDirectory, nullptr, &error, true) || !raster.AttachWindow(window, false)) {
+            r.skipped = true;
+            r.reason = error.empty() ? "cannot attach the window" : error;
+        } else {
+            ImGui::CreateContext();
+            ImGuiIO& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            io.DisplaySize = ImVec2(640.0f, 360.0f);
+            r.imguiReady = raster.InitImGui();
+            MeshLibrary meshes;
+            meshes.CreateDefaultPrimitives();
+            Camera cam;
+            LightingSettings light;
+            DrawCommand c;
+            c.mesh = meshes.Find("cube");
+            c.model = glm::scale(glm::mat4(1.0f), glm::vec3(2.0f));
+            const std::vector<DrawCommand> scene = {c};
+            for (int i = 0; i < 3; ++i) raster.RenderToWindow(scene, meshes, cam, light, true, false, &r.scene); // scene only
+            if (r.imguiReady) {
+                for (int i = 0; i < 3; ++i) {
+                    io.DisplaySize = ImVec2(static_cast<float>(raster.SwapchainWidth()), static_cast<float>(raster.SwapchainHeight()));
+                    io.DeltaTime = 1.0f / 60.0f;
+                    raster.ImGuiNewFrame();
+                    ImGui::NewFrame();
+                    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f));
+                    ImGui::SetNextWindowSize(ImVec2(260.0f, 120.0f));
+                    ImGui::Begin("Vulkan UI");
+                    ImGui::TextUnformatted("ImGui through the Vulkan backend");
+                    ImGui::Button("Button");
+                    ImGui::End();
+                    ImGui::Render();
+                    r.presented += raster.RenderToWindow(scene, meshes, cam, light, true, true, &r.withUi) ? 1 : 0;
+                }
+                r.width = raster.SwapchainWidth();
+                r.height = raster.SwapchainHeight();
+                if (r.scene.size() == r.withUi.size() && !r.scene.empty()) {
+                    size_t changed = 0;
+                    for (size_t i = 0; i < r.scene.size(); i += 4)
+                        if (std::abs(int(r.scene[i]) - int(r.withUi[i])) + std::abs(int(r.scene[i + 1]) - int(r.withUi[i + 1])) + std::abs(int(r.scene[i + 2]) - int(r.withUi[i + 2])) > 12) ++changed;
+                    r.uiPixelFraction = static_cast<double>(changed) / (static_cast<double>(r.scene.size()) / 4.0);
+                }
+            }
+            raster.ShutdownImGui();
+            ImGui::DestroyContext();
+            raster.DetachWindow();
+        }
+    }
+    glfwDestroyWindow(window);
+    return r;
+}
+
 } // namespace mage
 
 #else // ---------------------------------------------------------------------------- no Vulkan build
@@ -1999,11 +2127,19 @@ bool VulkanRaster::Available() const { return false; }
 bool VulkanRaster::RenderToImage(const std::vector<DrawCommand>&, const MeshLibrary&, const Camera&, const LightingSettings&, int, int, std::vector<uint8_t>&, bool) { return false; }
 bool VulkanRaster::AttachWindow(GLFWwindow*, bool) { return false; }
 void VulkanRaster::DetachWindow() {}
-bool VulkanRaster::RenderToWindow(const std::vector<DrawCommand>&, const MeshLibrary&, const Camera&, const LightingSettings&, bool) { return false; }
+bool VulkanRaster::RenderToWindow(const std::vector<DrawCommand>&, const MeshLibrary&, const Camera&, const LightingSettings&, bool, bool, std::vector<uint8_t>*) { return false; }
 const VulkanRasterStats& VulkanRaster::Stats() const { return m->stats; }
 vk::Context* VulkanRaster::Context() { return nullptr; }
 bool VulkanRaster::CreateSharedContext(vk::Context&, std::string& error, bool, bool) { error = "built with MAGE_ENABLE_VULKAN_RT=OFF"; return false; }
 VulkanRaster::SwapchainTestResult VulkanRaster::RunSwapchainSelfTest(const std::filesystem::path&, int) { SwapchainTestResult r; r.skipped = true; r.reason = "no Vulkan build"; return r; }
+bool VulkanRaster::InitImGui() { return false; }
+void VulkanRaster::ShutdownImGui() {}
+bool VulkanRaster::ImGuiReady() const { return false; }
+void VulkanRaster::ImGuiNewFrame() {}
+bool VulkanRaster::RebuildImGuiFonts() { return false; }
+uint32_t VulkanRaster::SwapchainWidth() const { return 0; }
+uint32_t VulkanRaster::SwapchainHeight() const { return 0; }
+VulkanRaster::ImGuiTestResult VulkanRaster::RunImGuiSelfTest(const std::filesystem::path&) { ImGuiTestResult r; r.skipped = true; r.reason = "no Vulkan build"; return r; }
 } // namespace mage
 
 #endif

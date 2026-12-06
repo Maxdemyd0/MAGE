@@ -20,7 +20,7 @@ void GlfwErrorCallback(int code, const char* description) {
 
 Window::~Window() { Destroy(); }
 
-bool Window::Create(const std::string& title, int width, int height, bool vsync, bool takeFocus) {
+bool Window::Create(const std::string& title, int width, int height, bool vsync, bool takeFocus, bool vulkanDisplay) {
     glfwSetErrorCallback(GlfwErrorCallback);
     if (!glfwInit()) {
         Log::Error("glfwInit failed");
@@ -28,37 +28,59 @@ bool Window::Create(const std::string& title, int width, int height, bool vsync,
     }
 
     // Prefer OpenGL 4.6 Core, fall back to 4.1 Core (macOS / older drivers).
+    // Vulkan display: the visible window has no client API (it hosts the swapchain); the GL context lives in a hidden
+    // helper window for the resources the OpenGL renderer still owns (mesh / texture libraries, fallback passes).
     const int versions[][2] = {{4, 6}, {4, 5}, {4, 3}, {4, 1}};
+    GLFWwindow* glWindow = nullptr;
     for (const auto& v : versions) {
         glfwDefaultWindowHints();
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, v[0]);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, v[1]);
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
         glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-        glfwWindowHint(GLFW_SAMPLES, 4);
-        glfwWindowHint(GLFW_FOCUSED, takeFocus ? GLFW_TRUE : GLFW_FALSE);
-        glfwWindowHint(GLFW_FOCUS_ON_SHOW, takeFocus ? GLFW_TRUE : GLFW_FALSE);
-        glfwWindowHint(GLFW_VISIBLE, takeFocus ? GLFW_TRUE : GLFW_FALSE); // automated runs render off screen
+        glfwWindowHint(GLFW_SAMPLES, vulkanDisplay ? 0 : 4);
+        const bool visible = takeFocus && !vulkanDisplay;
+        glfwWindowHint(GLFW_FOCUSED, visible ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_FOCUS_ON_SHOW, visible ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_VISIBLE, visible ? GLFW_TRUE : GLFW_FALSE); // automated runs render off screen
 #ifndef NDEBUG
         glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
 #endif
-        m_window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
-        if (m_window) {
+        glWindow = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+        if (glWindow) {
             m_glMajor = v[0];
             m_glMinor = v[1];
             break;
         }
     }
-    if (!m_window) {
+    if (!glWindow) {
         Log::Error("Failed to create a GLFW window with an OpenGL 4.x core context");
         glfwTerminate();
         return false;
     }
+    if (vulkanDisplay) {
+        glfwDefaultWindowHints();
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+        glfwWindowHint(GLFW_FOCUSED, takeFocus ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_FOCUS_ON_SHOW, takeFocus ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_VISIBLE, takeFocus ? GLFW_TRUE : GLFW_FALSE);
+        m_window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+        if (!m_window) {
+            Log::Error("Failed to create a GLFW window without a client API (Vulkan display)");
+            glfwDestroyWindow(glWindow);
+            glfwTerminate();
+            return false;
+        }
+        m_glWindow = glWindow;
+    } else {
+        m_window = glWindow;
+    }
 
     glfwSetDropCallback(m_window, DropCallback);
-    glfwMakeContextCurrent(m_window);
+    glfwMakeContextCurrent(GLHandle());
     SetVSync(vsync);
-    Log::Info("Window created ({}x{}), OpenGL {}.{} core context", width, height, m_glMajor, m_glMinor);
+    if (vulkanDisplay) Log::Info("Window created ({}x{}), Vulkan display (OpenGL {}.{} core context in a hidden helper window)", width, height, m_glMajor, m_glMinor);
+    else Log::Info("Window created ({}x{}), OpenGL {}.{} core context", width, height, m_glMajor, m_glMinor);
     return true;
 }
 
@@ -71,6 +93,8 @@ bool Window::CursorCaptured() const { return m_window && glfwGetInputMode(m_wind
 
 void Window::Destroy() {
     if (m_window) {
+        if (m_glWindow) glfwDestroyWindow(m_glWindow);
+        m_glWindow = nullptr;
         glfwDestroyWindow(m_window);
         m_window = nullptr;
         glfwTerminate();
@@ -80,7 +104,7 @@ void Window::Destroy() {
 bool Window::ShouldClose() const { return m_window == nullptr || glfwWindowShouldClose(m_window); }
 void Window::RequestClose() { if (m_window) glfwSetWindowShouldClose(m_window, GLFW_TRUE); }
 void Window::PollEvents() { glfwPollEvents(); }
-void Window::SwapBuffers() { glfwSwapBuffers(m_window); }
+void Window::SwapBuffers() { if (!m_glWindow) glfwSwapBuffers(m_window); } // the Vulkan swapchain presents itself
 
 void Window::GetFramebufferSize(int& width, int& height) const {
     glfwGetFramebufferSize(m_window, &width, &height);

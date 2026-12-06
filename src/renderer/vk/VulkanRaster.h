@@ -94,8 +94,20 @@ public:
     // Swapchain output. The window must have been created without a client API (GLFW_NO_API).
     bool AttachWindow(GLFWwindow* window, bool vsync);
     void DetachWindow();
+    // 'drawImGui': records the current ImGui draw data over the composited frame (the display path). 'capture': also
+    // reads the presented frame back (RGBA, top row first, UI included; synchronous) for screenshots and tests.
     bool RenderToWindow(const std::vector<DrawCommand>& commands, const MeshLibrary& meshes, const Camera& camera,
-                        const LightingSettings& lighting, bool frustumCulling = true);
+                        const LightingSettings& lighting, bool frustumCulling = true, bool drawImGui = false,
+                        std::vector<uint8_t>* capture = nullptr);
+    // Dear ImGui through its Vulkan backend (dynamic rendering into the swapchain). Call after AttachWindow with an
+    // ImGui context and the GLFW backend initialised; InitImGui also builds the font atlas.
+    bool InitImGui();
+    void ShutdownImGui();
+    bool ImGuiReady() const;
+    void ImGuiNewFrame();
+    bool RebuildImGuiFonts();          // after adding fonts, outside an ImGui frame
+    uint32_t SwapchainWidth() const;
+    uint32_t SwapchainHeight() const;
 
     const VulkanRasterStats& Stats() const;
     vk::Context* Context();
@@ -104,6 +116,17 @@ public:
     // window and keeps rendering. skipped = no usable Vulkan presentation (headless machine).
     struct SwapchainTestResult { bool skipped = false; std::string reason; int presented = 0; uint32_t drawn = 0; int presentedAfterResize = 0; uint32_t swapExtentW = 0; };
     static SwapchainTestResult RunSwapchainSelfTest(const std::filesystem::path& shaderDirectory, int frames);
+
+    // Self test of the display path: a hidden window, the scene plus an ImGui window through the Vulkan backend, the
+    // presented frame read back with and without the UI.
+    struct ImGuiTestResult {
+        bool skipped = false; std::string reason;
+        bool imguiReady = false; int presented = 0;
+        uint32_t width = 0, height = 0;
+        double uiPixelFraction = 0.0;      // share of pixels the UI changed relative to the scene-only frame
+        std::vector<uint8_t> scene, withUi;
+    };
+    static ImGuiTestResult RunImGuiSelfTest(const std::filesystem::path& shaderDirectory);
 
     // Instance extensions / presentation check a context needs to present to GLFW windows.
     static bool CreateSharedContext(vk::Context& context, std::string& error, bool swapchain, bool rayTracing);

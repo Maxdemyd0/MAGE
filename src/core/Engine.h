@@ -62,6 +62,7 @@ struct EngineConfig {
     bool enableStreaming = true;
     bool enablePathTracing = true;  // Vulkan RT path tracer when the GPU supports it
     bool background = false;        // don't take window focus / keyboard (automated runs)
+    bool vulkanDisplay = false;     // present through a Vulkan swapchain (raster path, ImGui via its Vulkan backend); falls back to OpenGL. Not for the editor.
     bool enableEnvironment = true;  // time of day, weather, surface field, water, vegetation, environment audio
     bool audioDevice = true;        // false: mix silently in real time (null device)
     std::filesystem::path environmentFile;  // empty = <assets>/environment/default.json when it exists
@@ -225,7 +226,7 @@ public:
     bool drawPhysicsBounds = false;
 
 private:
-    void InitImGui();
+    void InitImGui(bool vulkan = false);
     void ShutdownImGui();
     void BuildPendingFonts();
     void DrawLabels();
@@ -303,6 +304,10 @@ private:
     uint32_t m_viewportTexture = 0;
     double m_accumulator = 0.0;
     bool m_imguiInitialized = false;
+    bool m_imguiVulkan = false;     // ImGui runs on its Vulkan backend
+    bool m_vulkanDisplay = false;   // the window is presented by a Vulkan swapchain
+    void RenderFrameVulkan();
+    void SaveScreenshotRgba(const std::vector<uint8_t>& rgbaTopDown, int width, int height);
     bool m_initialized = false;
     bool m_quitRequested = false;
 };

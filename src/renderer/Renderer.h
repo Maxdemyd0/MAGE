@@ -97,7 +97,8 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     // shaderDirectory: compiled SPIR-V for the Vulkan backends (optional; the GL raster works without it).
-    bool Init(const std::filesystem::path& shaderDirectory = {}, bool enablePathTracer = true);
+    // 'vulkanDisplay': the shared Vulkan device is created with presentation support so AttachVulkanDisplay can present to a window.
+    bool Init(const std::filesystem::path& shaderDirectory = {}, bool enablePathTracer = true, bool vulkanDisplay = false);
     void Shutdown();
 
     MeshLibrary& Meshes() { return m_meshes; }
@@ -123,6 +124,18 @@ public:
     // Vulkan backend into an RGBA8 image, top row first; used for GL/Vulkan parity screenshots.
     // 'warmupFrames' extra frames are rendered first so the GPU particle simulation (rain, snow, splashes) has a history.
     bool CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba, int warmupFrames = 0);
+
+    // Vulkan as the display path: the window (created without a client API) is presented by a swapchain and Dear ImGui is
+    // drawn over the frame by its Vulkan backend. The GL context stays alive only for the resources GL still owns.
+    // AttachVulkanDisplay needs an ImGui context (the GLFW backend initialised) for the UI; without one only the scene shows.
+    bool AttachVulkanDisplay(GLFWwindow* window, bool vsync);
+    bool VulkanDisplayActive() const { return m_vulkanDisplay; }
+    // Renders the submitted frame into the window and presents it (ImGui::Render() must have been called for the UI).
+    // 'capture' also reads the presented frame (UI included) back as RGBA, top row first.
+    bool PresentVulkan(std::vector<uint8_t>* capture = nullptr);
+    void ShutdownVulkanDisplay();   // before the ImGui context is destroyed
+    bool RebuildVulkanFonts();
+    void VulkanImGuiNewFrame();
 
     // Hardware path tracer (unavailable when the GPU or the build lacks Vulkan ray queries).
     PathTracer* GetPathTracer() { return m_pathTracer.get(); }
@@ -171,6 +184,8 @@ private:
     uint64_t m_frameIndex = 0;
     void DrawLines();
     void EndFrameGl(uint32_t targetFramebuffer);
+    void PrepareVulkanFrame();
+    bool m_vulkanDisplay = false, m_vulkanDisplayRequested = false;
     bool m_parityDone = false;
 
     MeshLibrary m_meshes;

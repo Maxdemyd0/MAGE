@@ -553,12 +553,25 @@ void TestSwapchain(const std::filesystem::path& shaders) {
     std::printf("  swapchain: %d frames presented, %d after resize (extent %u)\n", r.presented, r.presentedAfterResize, r.swapExtentW);
 }
 
+void TestImGuiDisplay(const std::filesystem::path& shaders) {
+    const auto r = VulkanRaster::RunImGuiSelfTest(shaders);
+    if (r.skipped) { std::printf("SKIPPED ImGui display test: %s\n", r.reason.c_str()); return; }
+    CHECK(r.imguiReady);
+    CHECK(r.presented == 3);
+    CHECK(r.width > 0 && r.scene.size() == r.withUi.size() && !r.scene.empty());
+    // The 260x120 UI window covers about 14% of the 640x360 frame.
+    CHECK(r.uiPixelFraction > 0.05 && r.uiPixelFraction < 0.30);
+    if (!r.withUi.empty()) Dump("display_imgui", r.withUi, static_cast<int>(r.width), static_cast<int>(r.height));
+    std::printf("  ImGui display: %ux%u, UI covers %.1f%% of the presented frame\n", r.width, r.height, r.uiPixelFraction * 100.0);
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
     TestGpu(shaders);
     TestEnvironment(shaders);
     TestSwapchain(shaders);
+    TestImGuiDisplay(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

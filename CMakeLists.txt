@@ -135,6 +135,11 @@ if(MAGE_HAS_VULKAN_RT)
         "${MAGE_VOLK_SOURCE}")
     set_source_files_properties("${MAGE_VOLK_SOURCE}" src/raytracing/VulkanMemory.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/W0>")
     target_link_libraries(MAGE_Engine PRIVATE mage_vulkan)
+    # Dear ImGui's Vulkan backend (display path): volk-loaded, dynamic rendering, compiled into the engine.
+    target_sources(MAGE_Engine PRIVATE "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
+    set_source_files_properties("${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp" PROPERTIES
+        COMPILE_DEFINITIONS "IMGUI_IMPL_VULKAN_USE_VOLK"
+        COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/W0>")
     add_dependencies(MAGE_Engine MAGE_Shaders)
 endif()
 if(MAGE_HAS_DOTNET)
@@ -210,6 +215,10 @@ if(BUILD_TESTING)
     add_test(NAME environment COMMAND MAGE_EnvironmentTests)
     mage_add_executable(MAGE_VulkanRasterTests tests/VulkanRasterTests.cpp)
     add_test(NAME vulkan_raster COMMAND MAGE_VulkanRasterTests)
+    # The real runtime through the Vulkan display path (falls back to OpenGL on machines without Vulkan); writes a scene screenshot.
+    add_test(NAME vulkan_display_smoke COMMAND MAGE_Runtime --vulkan --raster --background --no-scripts --no-streaming --quit-after 4
+             --screenshot ${CMAKE_BINARY_DIR}/vulkan_display_smoke.bmp)
+    set_tests_properties(vulkan_display_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
 endif()
 
 # -----------------------------------------------------------------------------
