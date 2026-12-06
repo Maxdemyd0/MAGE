@@ -3,6 +3,8 @@
 // Integration tests: city simulation <-> ECS world (sync, streaming, lifecycle, interpolation,
 // visual state, player interaction, determinism, save/load). Headless, no renderer.
 #include "CityTestUtil.h"
+#include "city/CityDebugView.h"
+#include "city/CityGeometry.h"
 #include "city/CityWorld.h"
 
 #include <cstdio>
@@ -351,6 +353,181 @@ static void TestUnloadLoad() {
     CHECK(!r.reg.Valid(e));
 }
 
+#ifndef MAGE_CITY_ASSET_DIR
+#define MAGE_CITY_ASSET_DIR "assets/city"
+#endif
+
+static uint64_t HashGeometry(const CityGeometry& g) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    for (const CityChunk& c : g.chunks) {
+        mix(static_cast<uint64_t>(c.cx * 7919 + c.cz));
+        for (const CityMeshData& m : c.meshes) {
+            mix(static_cast<uint64_t>(m.material));
+            mix(m.vertices.size());
+            for (const CityVertex& v : m.vertices) mix(static_cast<uint64_t>(std::llround(v.pos.x * 1000.0) * 31 + std::llround(v.pos.y * 1000.0) * 17 + std::llround(v.pos.z * 1000.0)));
+            for (uint32_t i : m.indices) mix(i);
+        }
+    }
+    return h;
+}
+
+static void TestDistrictAndGeometry() {
+    std::printf("[district geometry (Project Metropolis)]\n");
+    const std::string path = std::string(MAGE_CITY_ASSET_DIR) + "/metropolis.json";
+    std::string err;
+    CityDesc desc;
+    CHECK_MSG(LoadCityDescFile(path, desc, &err), "%s", err.c_str());
+    DistrictDesc dd;
+    CHECK_MSG(LoadDistrictDescFile(path, dd, &err), "%s", err.c_str());
+    CHECK(!dd.water.empty() && !dd.sand.empty() && !dd.parks.empty());
+    // malformed district sections are rejected with messages
+    DistrictDesc bad;
+    CHECK(!ParseDistrictDesc("{\"district\":{\"water\":[[1,2,3]]}}", bad, &err));
+    CHECK(!ParseDistrictDesc("{\"district\":{\"lampSpacing\":1}}", bad, &err));
+    CHECK(!ParseDistrictDesc("[]", bad, &err));
+    CHECK(ParseDistrictDesc("{\"version\":1}", bad, &err)); // section is optional
+
+    RoadNetwork net;
+    CHECK(net.Build(desc, &err));
+    const CityGeometry g = BuildCityGeometry(net, dd);
+    const CityGeometry g2 = BuildCityGeometry(net, dd);
+    CHECK(HashGeometry(g) == HashGeometry(g2)); // deterministic generation
+    std::printf("  %zu triangles, %zu buildings, %zu trees, %zu lamps, %zu colliders\n", g.stats.triangles, g.stats.buildings, g.stats.trees, g.stats.lamps, g.stats.colliders);
+
+    // mesh data sanity: finite, in range, unit normals, valid indices
+    bool finite = true, indicesOk = true, normalsOk = true;
+    size_t tris = 0;
+    int materialsSeen[static_cast<int>(MaterialClass::Count)] = {};
+    for (const CityChunk& c : g.chunks)
+        for (const CityMeshData& m : c.meshes) {
+            ++materialsSeen[static_cast<int>(m.material)];
+            tris += m.TriangleCount();
+            if (m.indices.size() % 3) indicesOk = false;
+            for (uint32_t i : m.indices)
+                if (i >= m.vertices.size()) indicesOk = false;
+            for (const CityVertex& v : m.vertices) {
+                if (!std::isfinite(v.pos.x + v.pos.y + v.pos.z + v.normal.x + v.normal.y + v.normal.z)) finite = false;
+                if (std::fabs(glm::length(v.normal) - 1.0f) > 0.01f) normalsOk = false;
+            }
+        }
+    CHECK(finite && indicesOk && normalsOk);
+    CHECK(tris == g.stats.triangles);
+    for (MaterialClass mc : {MaterialClass::Asphalt, MaterialClass::Concrete, MaterialClass::Marking, MaterialClass::Paint, MaterialClass::Glass, MaterialClass::Emissive,
+                              MaterialClass::Foliage, MaterialClass::Wood, MaterialClass::Water, MaterialClass::Sand, MaterialClass::Metal})
+        CHECK_MSG(materialsSeen[static_cast<int>(mc)] > 0, "material class %d produced no geometry", static_cast<int>(mc));
+
+    // content: modular buildings with real facades (no placeholder cubes), storefronts, props, palms
+    CHECK(g.stats.buildings >= 150);
+    std::set<int> styles;
+    size_t storefronts = 0, tall = 0;
+    for (const CityBuildingInfo& b : g.buildings) {
+        styles.insert(b.style);
+        storefronts += b.storefront;
+        tall += b.floors >= 8;
+        CHECK(b.height > 3.0f && b.size.x >= 7.0f && b.size.y >= 8.0f);
+    }
+    CHECK_MSG(styles.size() >= 4, "building styles: %zu", styles.size());
+    CHECK(storefronts >= 25 && tall >= 5);
+    CHECK_MSG(g.stats.triangles / std::max<size_t>(1, g.stats.buildings) > 150, "avg triangles per building too low for non-cube buildings");
+    CHECK(g.stats.trees >= 200 && g.stats.lamps >= 100 && g.stats.props >= 40);
+    CHECK(g.stats.crosswalks == net.Crossings().size());
+    size_t signalArms = 0;
+    for (const Node& n : net.Nodes())
+        if (n.signalized)
+            for (int ph : n.roadPhase) signalArms += ph >= 0;
+    CHECK(g.signalHeads.size() == signalArms && signalArms > 0);
+
+    // collision geometry: buildings never overlap each other, props, or any carriageway / sidewalk
+    std::vector<const CityCollider*> bld;
+    for (const CityChunk& c : g.chunks)
+        for (const CityCollider& col : c.colliders)
+            if (col.kind == CityCollider::Kind::Building) bld.push_back(&col);
+    CHECK(bld.size() == g.stats.buildings);
+    int overlaps = 0, onRoad = 0;
+    auto corners = [](const CityCollider& c) {
+        const float s = std::sin(c.yaw), co = std::cos(c.yaw);
+        const Vec2 fz(s, co), fx(co, -s), ctr(c.center.x, c.center.z);
+        std::vector<Vec2> pts;
+        for (float sx : {-1.0f, 0.0f, 1.0f})
+            for (float sz : {-1.0f, 0.0f, 1.0f}) pts.push_back(ctr + fx * (c.halfExtents.x * sx) + fz * (c.halfExtents.z * sz));
+        return pts;
+    };
+    for (size_t i = 0; i < bld.size(); ++i) {
+        const auto pts = corners(*bld[i]);
+        for (const Vec2& p : pts)
+            for (const Road& r : net.Roads()) {
+                const Vec2 ab = r.b - r.a;
+                const float t = std::clamp(glm::dot(p - r.a, ab) / Len2(ab), 0.0f, 1.0f);
+                if (glm::distance(p, r.a + ab * t) < r.halfWidth + 0.5f) ++onRoad;
+            }
+        for (size_t j = i + 1; j < bld.size(); ++j) {
+            // separating-axis test on the footprints
+            const CityCollider &A = *bld[i], &B = *bld[j];
+            const Vec2 ax[4] = {{std::cos(A.yaw), -std::sin(A.yaw)}, {std::sin(A.yaw), std::cos(A.yaw)}, {std::cos(B.yaw), -std::sin(B.yaw)}, {std::sin(B.yaw), std::cos(B.yaw)}};
+            bool separated = false;
+            for (const Vec2& n : ax) {
+                float ra = 0, rb = 0;
+                ra = A.halfExtents.x * std::fabs(glm::dot(ax[0], n)) + A.halfExtents.z * std::fabs(glm::dot(ax[1], n));
+                rb = B.halfExtents.x * std::fabs(glm::dot(ax[2], n)) + B.halfExtents.z * std::fabs(glm::dot(ax[3], n));
+                if (std::fabs(glm::dot(Vec2(B.center.x - A.center.x, B.center.z - A.center.z), n)) > ra + rb) { separated = true; break; }
+            }
+            if (!separated) ++overlaps;
+        }
+    }
+    CHECK_MSG(overlaps == 0, "%d overlapping building colliders", overlaps);
+    CHECK_MSG(onRoad == 0, "%d building collider points on a carriageway", onRoad);
+    // no building stands in the water
+    for (const CityCollider* c : bld)
+        for (const auto& w : dd.water) CHECK(!(c->center.x > w.min.x && c->center.x < w.max.x && c->center.z > w.min.y && c->center.z < w.max.y));
+
+    // chunk streaming: every chunk is within the configured size, lookups work
+    for (const CityChunk& c : g.chunks) CHECK(g.FindChunk(c.cx, c.cz) == &c);
+    CHECK(g.FindChunk(9999, 9999) == nullptr);
+
+    // vehicle + pedestrian prototypes are real multi-part models
+    for (uint32_t v = 0; v < 5; ++v) {
+        const CityModel m = BuildVehicleModel(v);
+        size_t wheels = 0;
+        for (const CityModelPart& p : m.parts) {
+            if (p.name.rfind("wheel_", 0) == 0) ++wheels;
+            CHECK(p.mesh.TriangleCount() > 0);
+        }
+        CHECK(wheels == 4 && m.parts.size() >= 8);
+    }
+    const CityModel ped = BuildPedestrianModel(7);
+    CHECK(ped.parts.size() >= 7);
+    const PedPose walk = ComputePedPose(0.25f, 1.4f), still = ComputePedPose(0.25f, 0.0f);
+    CHECK(std::fabs(walk.legL) > 0.3f && std::fabs(still.legL) < 1e-4f && walk.legL == -walk.legR);
+
+    // the integrated, loaded district runs: sim + entities + collisions stay consistent
+    CitySim sim;
+    CitySimConfig cfg;
+    cfg.seed = 77;
+    CHECK(sim.Load(desc, cfg, &err));
+    sim.Populate(100, 200);
+    Registry reg;
+    CityWorld world(sim, reg);
+    world.SetFocus({Vec2{200, 190}});
+    for (int i = 0; i < 60 * 60; ++i) world.Update(1.0f / 60.0f);
+    CHECK(sim.Traffic().CountOverlaps() == 0);
+    CHECK(sim.Peds().Stats().vehicleCollisions == 0);
+    CHECK(world.Stats().vehicleEntities > 20 && world.Stats().pedEntities > 20);
+    // the software preview renders the district into a non-trivial image
+    CitySceneSettings st;
+    st.width = 320;
+    st.height = 180;
+    st.supersample = 1;
+    const CityImage img = RenderScene(g, &world, CityCamera{{40, 6.5f, 196}, {260, 3.0f, 190}, 62}, st);
+    CHECK(img.width == 320 && img.height == 180);
+    std::set<uint32_t> colours;
+    for (size_t i = 0; i < img.rgb.size(); i += 3) colours.insert((img.rgb[i] >> 3) << 10 | (img.rgb[i + 1] >> 3) << 5 | (img.rgb[i + 2] >> 3));
+    CHECK_MSG(colours.size() > 120, "rendered image has only %zu distinct colours", colours.size());
+    CHECK(WritePng("city_geometry_test.png", img));
+    const CityImage td = RenderTopDown(world, &g, {-60, -60}, {620, 480}, 400);
+    CHECK(td.width == 400 && td.height > 100);
+}
+
 int main() {
     TestSyncAndLifecycle();
     TestInterpolation();
@@ -358,6 +535,7 @@ int main() {
     TestPlayerInteraction();
     TestDeterminismAndSave();
     TestUnloadLoad();
+    TestDistrictAndGeometry();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

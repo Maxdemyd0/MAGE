@@ -224,7 +224,8 @@ add_library(mage_city STATIC
     src/city/CityShared.h
     src/city/TrafficSim.h           src/city/TrafficSim.cpp
     src/city/PedestrianSim.h        src/city/PedestrianSim.cpp
-    src/city/CitySim.h              src/city/CitySim.cpp)
+    src/city/CitySim.h              src/city/CitySim.cpp
+    src/city/CityGeometry.h         src/city/CityGeometry.cpp)
 target_include_directories(mage_city PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(mage_city PUBLIC GLM_FORCE_RADIANS)
 target_link_libraries(mage_city PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json)
@@ -237,7 +238,7 @@ endif()
 # Engine integration (ECS sync, streaming, interpolation, visual state). Needs the engine's ECS
 # (Registry/components); the engine target links this library, the standalone tests compile
 # src/core/ECS.cpp themselves (mage_city_ecs).
-add_library(mage_city_world STATIC src/city/CityWorld.h src/city/CityWorld.cpp)
+add_library(mage_city_world STATIC src/city/CityWorld.h src/city/CityWorld.cpp src/city/CityDebugView.h src/city/CityDebugView.cpp)
 target_link_libraries(mage_city_world PUBLIC mage_city)
 set_target_properties(mage_city_world PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
@@ -268,7 +269,15 @@ if(BUILD_TESTING)
     add_test(NAME city_bench_smoke COMMAND MAGE_CityBench --smoke)
     mage_add_city_executable(MAGE_CityIntegrationTests tests/CityIntegrationTests.cpp)
     target_link_libraries(MAGE_CityIntegrationTests PRIVATE mage_city_world mage_city_ecs)
+    target_compile_definitions(MAGE_CityIntegrationTests PRIVATE MAGE_CITY_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets/city")
     add_test(NAME city_integration COMMAND MAGE_CityIntegrationTests)
+    mage_add_city_executable(MAGE_CityIntegrationBench tests/CityIntegrationBench.cpp)
+    target_link_libraries(MAGE_CityIntegrationBench PRIVATE mage_city_world mage_city_ecs)
+    target_compile_definitions(MAGE_CityIntegrationBench PRIVATE MAGE_CITY_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets/city")
+    add_test(NAME city_integration_bench_smoke COMMAND MAGE_CityIntegrationBench --smoke)
+    # Software showcase / screenshot tool: renders the generated district with the CPU debug rasterizer.
+    mage_add_city_executable(MAGE_CityShowcase src/tools/CityShowcase.cpp)
+    target_link_libraries(MAGE_CityShowcase PRIVATE mage_city_world mage_city_ecs)
 endif()
 
 if(MSVC)

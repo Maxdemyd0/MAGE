@@ -130,6 +130,7 @@ public:
     // Audio / gameplay events produced since the last call.
     std::vector<CityAudioEvent> TakeAudioEvents();
 
+    Registry& GetRegistry() const { return m_reg; }
     CitySim& Sim() { return m_sim; }
     const CitySim& Sim() const { return m_sim; }
     const CityWorldStats& Stats() const { return m_stats; }
