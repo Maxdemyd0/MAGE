@@ -7,6 +7,7 @@
 #include "environment/Environment.h"
 #include "physics/PhysicsWorld.h"
 #include "renderer/Renderer.h"
+#include "scene/SoakTest.h"
 #include "scene/Testbed.h"
 
 #include <GLFW/glfw3.h>
@@ -64,7 +65,7 @@ float QuatYaw(const glm::quat& q) {
 } // namespace
 
 CityDemo::CityDemo() = default;
-CityDemo::~CityDemo() = default;
+CityDemo::~CityDemo() { if (m_soakCsv) std::fclose(m_soakCsv); }
 
 bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options) {
     m_options = options;
@@ -554,6 +555,56 @@ void CityDemo::SubmitLights(Engine& engine, Testbed& testbed) {
     }
 }
 
+void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
+    m_soakTime += dt;
+    // mode cycle: showcase -> benchmark route -> explore (the autodrive keys drive the car there) every 60 s
+    if (m_soakTime >= m_soakNextMode) {
+        m_soakNextMode += 60.0;
+        m_soakModeIndex = (m_soakModeIndex + 1) % 3;
+        SetMode(engine, testbed, m_soakModeIndex == 0 ? Mode::Showcase : m_soakModeIndex == 1 ? Mode::Benchmark : Mode::Explore);
+    }
+    if (m_mode != Mode::Showcase && m_sim) {
+        // one city day per 10 minutes and a new rain level every 20 s (showcase shots set their own)
+        m_sim->SetClockHours(std::fmod(6.0 + m_soakTime / 600.0 * 24.0, 24.0));
+        if (m_soakTime >= m_soakNextWeather) {
+            m_soakNextWeather += 20.0;
+            static const float levels[] = {0.0f, 0.4f, 0.9f, 0.0f, 0.7f};
+            m_soakRain = levels[(static_cast<int>(m_soakTime / 20.0)) % 5];
+        }
+        m_sim->SetWeather({m_soakRain, 0.0f});
+    }
+    if (m_soakTime >= m_soakNextPt) {
+        m_soakNextPt += 60.0;
+        Renderer& r = engine.GetRenderer();
+        if (r.PathTracingAvailable()) { r.pathTracing = !r.pathTracing; ++m_soakPtToggles; }
+    }
+    if (m_soakTime >= m_soakNextRebuild) {
+        m_soakNextRebuild += 600.0;
+        m_editorNeedsApply = true;   // full city rebuild (geometry, entities, sim) every 10 minutes
+        ++m_soakRebuilds;
+    }
+    if (m_soakTime >= m_soakNextLog) {
+        m_soakNextLog += 10.0;
+        const MemorySnapshot mem = TakeMemorySnapshot();
+        const CityWorldStats& cs = m_world->Stats();
+        const auto& fs = engine.GetFrameStats();
+        const bool pt = engine.GetRenderer().pathTracing && engine.GetRenderer().PathTracingAvailable();
+        Log::Info("[CitySoak {:6.0f} s] private {:.1f} MB, heap live {:.1f} MB in {} blocks, committed {:.1f} MB | entities {}, vehicles {}, peds {}, lights {}, {:.0f} FPS, mode {}, rain {:.1f}, rebuilds {}, pt toggles {}, {}",
+                  m_soakTime, mem.privateBytes / 1048576.0, mem.heapAllocated / 1048576.0, mem.heapBlocks, mem.heapCommitted / 1048576.0, engine.GetRegistry().AliveCount(),
+                  cs.vehicleEntities, cs.pedEntities, m_lightsSubmitted, fs.fps, static_cast<int>(m_mode), m_soakRain, m_soakRebuilds, m_soakPtToggles, pt ? "path traced" : "raster");
+        if (!m_options.soakCsv.empty() && !m_soakCsv) {
+            m_soakCsv = std::fopen(m_options.soakCsv.c_str(), "w");
+            if (m_soakCsv) std::fprintf(m_soakCsv, "seconds,private_mb,heap_live_mb,heap_blocks,heap_committed_mb,entities,vehicles,peds,lights,fps,mode,rain,rebuilds,renderer\n");
+        }
+        if (m_soakCsv) {
+            std::fprintf(m_soakCsv, "%.0f,%.2f,%.2f,%zu,%.2f,%zu,%d,%d,%u,%.0f,%d,%.1f,%d,%s\n", m_soakTime, mem.privateBytes / 1048576.0, mem.heapAllocated / 1048576.0, mem.heapBlocks,
+                         mem.heapCommitted / 1048576.0, engine.GetRegistry().AliveCount(), cs.vehicleEntities, cs.pedEntities, m_lightsSubmitted, fs.fps, static_cast<int>(m_mode), m_soakRain,
+                         m_soakRebuilds, pt ? "pt" : "raster");
+            std::fflush(m_soakCsv);
+        }
+    }
+}
+
 void CityDemo::SetHour(double hour) {
     m_hourSlider = static_cast<float>(hour);
     if (m_sim) m_sim->SetClockHours(hour);
@@ -689,6 +740,7 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
             m_selfTestStage = 3;
         }
     }
+    if (m_options.soak) SoakTick(engine, testbed, dt);
     if (m_editorNeedsApply) ApplyEditedCity(engine, testbed);
     Input& input = engine.GetInput();
     if (input.IsKeyPressed(GLFW_KEY_F7)) m_showStats = !m_showStats;

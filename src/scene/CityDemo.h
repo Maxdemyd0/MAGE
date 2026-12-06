@@ -16,6 +16,7 @@
 #include "city/CityWorld.h"
 #include "core/ECS.h"
 
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +43,8 @@ public:
         float showcaseStart = 0.0f;    // seconds into the showcase / benchmark route (screenshots of a given shot)
         bool hasPlayerStart = false;   // --city-player x z: start the on-foot player there (car stays on Main Street)
         float playerStartX = 0.0f, playerStartZ = 0.0f;
+        bool soak = false;             // --city-soak: endless mode / weather / clock / renderer / rebuild cycling with memory logging
+        std::string soakCsv;
         bool vehicleLineup = false;    // --city-lineup: parks one of every vehicle model (and pedestrians) in a row on Main Street (visual checks)
         bool startInCar = false;       // Explore starts inside the car (driving captures)
         bool openEditor = false;       // start with the editor window and top-down editor camera
@@ -86,6 +89,7 @@ private:
     void SpawnStatic(Engine& engine);
     void SpawnSignals(Engine& engine);
     void SpawnLineup(Engine& engine);
+    void SoakTick(Engine& engine, Testbed& testbed, float dt);
     std::vector<Piece> Upload(Engine& engine, const city::CityMeshData& mesh, const std::string& name);
     const ModelAsset& Model(Engine& engine, bool vehicle, uint32_t variant);
     void AttachAgent(Engine& engine, Entity e, const city::CityAgentComponent& agent);
@@ -116,6 +120,10 @@ private:
     std::vector<std::pair<Entity, glm::vec3>> m_emissiveStatic;   // lit windows / lamps / signs: scaled by the night factor
     float m_night = 0.0f;
     uint32_t m_lightsSubmitted = 0;
+    double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 60.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;
+    int m_soakModeIndex = 0, m_soakRebuilds = 0, m_soakPtToggles = 0;
+    float m_soakRain = 0.0f;
+    std::FILE* m_soakCsv = nullptr;
     std::vector<ModelAsset> m_vehicleModels, m_pedModels;
     std::vector<bool> m_vehicleModelBuilt, m_pedModelBuilt;
     uint32_t m_uploadCounter = 0;
