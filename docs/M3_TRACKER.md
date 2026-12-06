@@ -22,8 +22,8 @@ Benchmark rule going forward: quote both the autoplay (M2-comparable) number and
 | 2 | Native Vulkan raster renderer, OpenGL removal | Partially implemented: step (a) foundation landed (see "Workstream 2" below); GL remains the display path; OpenGL not removed |
 | 3 | Dynamic lights, shadows, AO, IBL, TAA, volumetrics, decals | Not implemented |
 | 4 | Environment integration into city, visual verification of snow / shafts / underwater | Partially implemented (M2 / M2.1 systems exist; city integration and remaining visual checks not done) |
-| 5 | Urban infrastructure (roads, lane graphs, signals, streaming, editor tools) | Not implemented |
-| 6 | Living city (200 pedestrians, 100 vehicles) | Not implemented |
+| 5 | Urban infrastructure (roads, lane graphs, signals, streaming, editor tools) | Partially implemented: renderer-independent `src/city` library (road network, lane graph, intersections, signals, sidewalks, crossings, parking, JSON serialization, spatial grid) is implemented and verified headless (ctest `city`, Debug + Release). Not done: sector streaming, editor tools, curved roads, rendering/district content |
+| 6 | Living city (200 pedestrians, 100 vehicles) | Partially implemented: traffic + pedestrian agents run headless at 200 peds + 100 vehicles (~30 us/update serial); verified by ctest `city` and `city_bench_smoke`. Not done: rendering/animation of agents, integration with the Metropolis district, character/vehicle models, audio |
 | 7 | Third-person character and vehicle polish | Partially implemented (M1/M2 foundation; no new work) |
 | 8 | Audio completion; human listening | Partially implemented (M2.1 objective tests; awaiting human) |
 | 9 | Project Metropolis district, Explore and Showcase modes | Not implemented |
@@ -33,8 +33,42 @@ Benchmark rule going forward: quote both the autoplay (M2-comparable) number and
 | 13 | 60-min integrated city soak, Windows + Linux + macOS verification | Not implemented (Linux build verified for M2.1 code only; macOS unverified) |
 | 14 | Investor package | Not implemented |
 
+## City simulation library (`src/city`, workstreams 5 + 6 simulation core)
+
+Renderer independent (glm + nlohmann_json only, static lib `mage_city`; tests link the engine's `JobSystem.cpp` directly so they build without the renderer). A city is **loaded from a JSON description** (`CityDesc`, version 1: nodes, roads, parking, crossings, POIs, signal timing); nothing is hardcoded. Tests generate a grid description, write it to a file and load it back like a shipped city.
+
+| Piece | What exists | Evidence |
+| --- | --- | --- |
+| Description / serialization | parse + validate + save (`CityDesc.*`), error messages, stable round trip | `city` [desc] |
+| Road network | roads -> directed lanes (1-4 per direction, one-way, kerb-first indexing), intersection connector lanes (straight/left/right, dead-end U-turn), per-connector conflict sets, edge-based A* with no U-turns and per-road penalties | [network] |
+| Signals | fixed-time phases grouped by approach axis, green/yellow/all-red | [signals/sidewalks] |
+| Pedestrian graph | sidewalks both sides, corner wrap-around (never across the carriageway), node-end + mid-block crossings, POIs snapped to sidewalks, parking spots | [signals/sidewalks] |
+| Spatial partitioning | `SpatialGrid` (lane lookup, pedestrian neighbours) | [spatial grid], [network] |
+| Traffic agents | IDM car following, stop lines, conflict-aware intersection claims (priority + gap acceptance + anti-starvation), signals, yellow dilemma, queues, pedestrian yielding, obstacle avoidance (lane change), blocked-route recovery (u-turn + reroute, forced respawn as last resort), parking trips, weather (speed, headway), distance-based sim LOD | [traffic basics] [signal compliance] [obstacles] [parking] [multi lane] [sim LOD] |
+| Pedestrians | daily routines (home/work/lunch/leisure on a clock), A* on the sidewalk graph, crossings that obey signals and vehicle gaps, neighbour avoidance (keep right), hurrying, rain (umbrellas, shelter, staying in), snow slow-down, sim LOD | [pedestrian crossings] [pedestrians] [weather / routines] |
+| Threading | stages are read-only parallel plans (path search, steering, IDM) + serial integration/arbitration; results are bit-identical for any thread count (checked 1/3/7 workers) | [determinism / threading] |
+
+Stress test (ctest, 4 sim-minutes, 100 vehicles + 200 pedestrians on a 5x5 grid): 0 vehicle overlaps, 0 red-light claims, 0 vehicle/pedestrian contacts, 0 forced respawns in the committed seed. Mean vehicle speed is low (~2.4 m/s incl. stops: 25 s phases, many crossings, 200 pedestrians on a small grid); this is a city-feel tuning item, not a correctness one.
+
+Per-update cost (`MAGE_CityBench`, Release, 16-thread machine, 60-120 s of sim after 5 s warm-up, `city_bench.csv` has every sample):
+
+| Config | Vehicles | Peds | mean us | p95 us | p99 us | max us |
+| --- | --- | --- | --- | --- | --- | --- |
+| serial | 100 | 200 | 30.3 | 35.1 | 50.4 | 163.7 |
+| JobSystem, every stage dispatched (threshold 1) | 100 | 200 | 68.1 | 77.0 | 95.0 | 187.5 |
+| JobSystem, default threshold 512 (== serial here) | 100 | 200 | 30.2 | 35.7 | 44.8 | 299.0 |
+| serial | 1000 | 2000 | 345.5 | 413.4 | 516.8 | 862.5 |
+| JobSystem (threshold 512) | 1000 | 2000 | 310.5 | 379.3 | 446.7 | 683.3 |
+| serial, 20x20 grid | 300 | 600 | 274.9 | 343.6 | 493.6 | 963.7 |
+| JobSystem (threshold 512), 20x20 grid | 300 | 600 | 284.8 | 354.7 | 533.5 | 1120.1 |
+
+Honest reading: the M3 target scene costs ~0.03 ms (0.2% of a 16.7 ms frame) on one thread. Multithreading is **not** justified at that size (dispatching every stage more than doubles the cost), and at 10x agents only gains ~10% because arbitration, occupancy rebuild and integration stay serial. So the pool is wired in (`CitySim::SetParallelFor`, default threshold 512 agents per stage) and kept deterministic, but it is not where the performance comes from. Debug is ~14x slower (437 us serial) and still far inside the budget.
+
+Known limits / not done: roads are straight segments (no curves/splines); one fixed signal plan per node (no actuated/left-turn phases); no lane changes for overtaking, only for obstacles and kerb access; vehicle blocked-route u-turns teleport to the opposite lane; pedestrians never leave the sidewalk graph except on crossings (no jaywalking, no vehicles on sidewalks); no vehicle-vehicle contact beyond center-distance checks; clock vs walking time is not scaled (default `timeScale` 60 means a 5-minute walk is 5 clock hours); nothing is rendered or streamed yet; not built or run on Linux/macOS; the full-project Debug ctest was not re-run after this change (only the `city` suites in Debug; the other 8 suites pass in Release against their existing binaries, which this change does not touch).
+
 ## Decisions
 * 2026-12-05: Regression investigation concluded as methodology difference; no engine change needed.
+* 2026-12-05: City simulation lives in `src/city` as a separate static library (not in MAGE_Engine) so it builds and tests without the renderer; renderer/editor integration later just links `mage_city`.
 * Vulkan raster renderer is the critical path: lights, shadows, TAA and the city preview all depend on it. Recommended order: (a) Vulkan raster core + render graph, (b) lights/shadows/TAA, (c) road/lane graph + traffic/pedestrian sim (independent of renderer, can run in parallel), (d) district content, (e) menu/showcase, (f) editor, (g) package.
 
 ## Blockers

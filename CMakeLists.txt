@@ -210,6 +210,51 @@ if(BUILD_TESTING)
     add_test(NAME vulkan_raster COMMAND MAGE_VulkanRasterTests)
 endif()
 
+# -----------------------------------------------------------------------------
+#  mage_city - renderer independent city simulation (road/lane graph, signals, traffic,
+#  pedestrians). Depends only on glm + nlohmann_json; the tests and the benchmark pull in the
+#  engine's JobSystem source directly so they build without the renderer.
+# -----------------------------------------------------------------------------
+add_library(mage_city STATIC
+    src/city/CityTypes.h
+    src/city/SpatialGrid.h
+    src/city/CityDesc.h             src/city/CityDesc.cpp
+    src/city/RoadNetwork.h          src/city/RoadNetwork.cpp
+    src/city/TrafficSignals.h       src/city/TrafficSignals.cpp
+    src/city/CityShared.h
+    src/city/TrafficSim.h           src/city/TrafficSim.cpp
+    src/city/PedestrianSim.h        src/city/PedestrianSim.cpp
+    src/city/CitySim.h              src/city/CitySim.cpp)
+target_include_directories(mage_city PUBLIC "${CMAKE_SOURCE_DIR}/src")
+target_compile_definitions(mage_city PUBLIC GLM_FORCE_RADIANS)
+target_link_libraries(mage_city PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(mage_city PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mage_city PRIVATE /W3 /permissive- /utf-8 /Zc:__cplusplus /MP)
+else()
+    target_compile_options(mage_city PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+if(BUILD_TESTING)
+    add_library(mage_city_jobs STATIC src/core/JobSystem.h src/core/JobSystem.cpp)
+    target_include_directories(mage_city_jobs PUBLIC "${CMAKE_SOURCE_DIR}/src")
+    set_target_properties(mage_city_jobs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(mage_city_jobs PUBLIC pthread)
+    endif()
+    function(mage_add_city_executable target)
+        add_executable(${target} ${ARGN})
+        target_link_libraries(${target} PRIVATE mage_city mage_city_jobs)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /W3 /permissive- /utf-8 /Zc:__cplusplus)
+        endif()
+        set_target_properties(${target} PROPERTIES FOLDER "city")
+    endfunction()
+    mage_add_city_executable(MAGE_CityTests tests/CityTests.cpp)
+    add_test(NAME city COMMAND MAGE_CityTests)
+    mage_add_city_executable(MAGE_CityBench tests/CityBench.cpp)
+    add_test(NAME city_bench_smoke COMMAND MAGE_CityBench --smoke)
+endif()
+
 if(MSVC)
     set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT MAGE_Runtime)
 endif()
