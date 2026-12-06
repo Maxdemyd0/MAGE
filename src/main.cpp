@@ -234,6 +234,7 @@ int main(int argc, char** argv) {
     double elapsed = 0.0;
     mage::Benchmark bench;
     size_t benchStartPrivate = 0;
+    double benchLastTracedFps = 0.0;
     bool quitting = false;
     float maxSpeedKmh = 0.0f;
 
@@ -269,7 +270,7 @@ int main(int argc, char** argv) {
             if (bench.Frames() == 0) benchStartPrivate = mage::TakeMemorySnapshot().privateBytes;
             const auto* pt = engine.GetRenderer().GetPathTracer();
             const bool traced = pt && engine.GetRenderer().Stats().pathTraced;
-            bench.Add(engine.GetFrameStats().frameMs, traced ? pt->Stats().gpuMs : 0.0);
+            bench.Add(engine.GetFrameStats().frameMs, traced ? pt->Stats().gpuMs : 0.0); if (traced && pt->Stats().tracedFps > 0.0) benchLastTracedFps = pt->Stats().tracedFps;
         }
         if (streamTest) soak.Update(engine, elapsed);
         if (envDemo) {
@@ -288,7 +289,7 @@ int main(int argc, char** argv) {
                 bench.extra.privateStartMB = benchStartPrivate >> 20;
                 bench.extra.privateMB = mage::TakeMemorySnapshot().privateBytes >> 20;
                 bench.extra.lateAudioCallbacks = as.lateCallbacks;
-                if (const auto* pt = engine.GetRenderer().GetPathTracer(); pt && engine.GetRenderer().Stats().pathTraced) bench.extra.tracedFps = pt->Stats().tracedFps;
+                bench.extra.tracedFps = benchLastTracedFps; // last value seen while path traced (the renderer may have been toggled before quit)
                 const mage::BenchmarkSummary sum = bench.Summarize();
                 mage::Log::Info("{}", mage::Benchmark::Format(sum, benchLabel));
                 if (!benchCsv.empty()) bench.WriteCsv(benchCsv, benchLabel, sum);
