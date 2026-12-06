@@ -105,7 +105,7 @@ bool Engine::Init(const EngineConfig& config) {
 
     // Window + GL.
     // Vulkan display first when requested (falls back to the OpenGL window if any step fails).
-    const bool wantVulkan = config.vulkanDisplay && !config.editorMode;
+    const bool wantVulkan = config.vulkanDisplay;
     for (int attempt = wantVulkan ? 0 : 1; attempt < 2; ++attempt) {
         const bool vulkan = attempt == 0;
         if (m_imguiInitialized) ShutdownImGui();
@@ -737,12 +737,20 @@ void Engine::SubmitScene() {
     });
 }
 
+uint64_t Engine::GetViewportTextureId() const { return m_vulkanDisplay ? m_renderer->VulkanViewportTexture() : m_viewportTexture; }
+
 void Engine::RenderFrameVulkan() {
     int fbWidth = 0, fbHeight = 0;
     m_window->GetFramebufferSize(fbWidth, fbHeight);
+    int sceneW = fbWidth, sceneH = fbHeight;
+    if (m_config.editorMode) { // the scene fills the viewport panel; the swapchain carries the UI
+        sceneW = m_viewportWidth;
+        sceneH = m_viewportHeight;
+        m_renderer->SetVulkanEditorViewport(sceneW, sceneH);
+    }
     {
         MAGE_PROFILE_SCOPE(m_profiler, "Render.Scene");
-        m_renderer->BeginFrame(m_camera, fbWidth, fbHeight);
+        m_renderer->BeginFrame(m_camera, sceneW, sceneH);
         SubmitScene();
         SubmitEnvironment();
         if (drawNavMesh) {
@@ -776,7 +784,7 @@ void Engine::RenderFrameVulkan() {
     {
         MAGE_PROFILE_SCOPE(m_profiler, "Render.Present");
         // Automated (background) runs screenshot the scene without UI, like the OpenGL path; interactive runs capture the presented frame.
-        const bool sceneOnly = m_config.background && !m_screenshotPath.empty();
+        const bool sceneOnly = m_config.background && !m_config.editorMode && !m_screenshotPath.empty();
         m_renderer->PresentVulkan(m_screenshotPath.empty() || sceneOnly ? nullptr : &shot);
         if (sceneOnly) m_renderer->CaptureVulkan(fbWidth, fbHeight, shot);
     }

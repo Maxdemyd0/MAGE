@@ -101,6 +101,11 @@ public:
                         std::vector<uint8_t>* capture = nullptr);
     // Dear ImGui through its Vulkan backend (dynamic rendering into the swapchain). Call after AttachWindow with an
     // ImGui context and the GLFW backend initialised; InitImGui also builds the font atlas.
+    // Editor: the scene renders into a w x h image (not the swapchain size) that ImGui shows as a texture; the swapchain
+    // then carries only the UI. Call every frame before ImGui::NewFrame (0 x 0 = off). The texture id is valid after a
+    // successful call and changes when the size does.
+    bool SetEditorViewport(uint32_t width, uint32_t height);
+    uint64_t EditorViewportTexture() const;
     bool InitImGui();
     void ShutdownImGui();
     bool ImGuiReady() const;

@@ -171,8 +171,10 @@ private:
 
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         m_engine.SetViewportOrigin({origin.x, origin.y});
-        if (const uint32_t tex = m_engine.GetViewportTexture())
-            ImGui::Image((ImTextureID)(uintptr_t)tex, avail, ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+        if (const uint64_t tex = m_engine.GetViewportTextureId()) {
+            const bool flipped = m_engine.ViewportTextureFlipped(); // OpenGL targets are bottom-up, Vulkan images top-down
+            ImGui::Image((ImTextureID)(uintptr_t)tex, avail, flipped ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f), flipped ? ImVec2(1.0f, 0.0f) : ImVec2(1.0f, 1.0f));
+        }
         m_viewportHovered = ImGui::IsItemHovered();
         if (m_viewportHovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
             ImGui::SetWindowFocus();
@@ -714,6 +716,10 @@ int main(int argc, char** argv) {
     config.height = 980;
     config.editorMode = true;
     config.background = background;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--vulkan") config.vulkanDisplay = true;
+        else if (std::string(argv[i]) == "--gl") config.vulkanDisplay = false;
+    }
 
     Engine engine;
     if (!engine.Init(config)) {

@@ -296,6 +296,12 @@ struct VulkanRaster::Impl {
     std::vector<VkSemaphore> renderDone;
     bool vsync = true;
     bool swapDirty = false;
+    // editor: the scene renders into a viewport-sized image shown by ImGui; the swapchain only carries the UI
+    uint32_t vpW = 0, vpH = 0;
+    VkDescriptorSet vpTexture = VK_NULL_HANDLE;
+    VkImageView vpView = VK_NULL_HANDLE;
+    vk::Buffer captureBuffer;  // swapchain readback
+    bool ldrInShaderRead = false; // the viewport image already holds a frame in SHADER_READ_ONLY layout
     bool imguiReady = false;   // ImGui's Vulkan backend is initialised for the swapchain format
     bool drawImGui = false;    // record the ImGui draw data into the next swapchain frame
 
@@ -698,6 +704,9 @@ bool VulkanRaster::Impl::Init(const std::filesystem::path& shaders, vk::Context*
 void VulkanRaster::Impl::Shutdown() {
     if (!ctx || !ctx->Valid()) { ctx = nullptr; return; }
     vkDeviceWaitIdle(ctx->device);
+    if (vpTexture && imguiReady && ImGui::GetCurrentContext()) ImGui_ImplVulkan_RemoveTexture(vpTexture);
+    vpTexture = VK_NULL_HANDLE; vpView = VK_NULL_HANDLE; vpW = vpH = 0;
+    ctx->DestroyBuffer(captureBuffer);
     if (imguiReady && ImGui::GetCurrentContext()) ImGui_ImplVulkan_Shutdown();
     imguiReady = false;
     PollUploads(true);
@@ -806,8 +815,9 @@ void VulkanRaster::Impl::EnsureTargets(uint32_t w, uint32_t h, bool offscreen) {
         hdr = CreateTarget(w, h, kHdrFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         depth = CreateTarget(w, h, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
         targetExtent = {w, h};
+        ldrInShaderRead = false;
         if (offscreen) {
-            ldr = CreateTarget(w, h, kOffscreenFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+            ldr = CreateTarget(w, h, kOffscreenFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         }
     }
     if (offscreen && !readback.buffer)
@@ -1187,6 +1197,10 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         width = swapExtent.width;
         height = swapExtent.height;
     }
+    const uint32_t outW = width, outH = height;                       // swapchain size
+    const bool viewportMode = output == Output::Swapchain && vpW > 0; // scene -> viewport image, UI -> swapchain
+    if (viewportMode) { width = vpW; height = vpH; }
+    const bool toLdr = output == Output::Offscreen || viewportMode;
 
     // ---- build instances, sorted per draw ---------------------------------------------------------------
     struct Item { uint32_t key; uint32_t command; };
@@ -1338,11 +1352,14 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
                                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
         shadowMapSize = static_cast<uint32_t>(shadowSize);
     }
-    EnsureTargets(width, height, output == Output::Offscreen);
+    EnsureTargets(width, height, toLdr);
     const bool capture = output == Output::Swapchain && rgba != nullptr; // read the presented frame back
-    if (capture && !readback.buffer)
-        readback = ctx->CreateBuffer(static_cast<VkDeviceSize>(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
-    if (!hdr.image || !depth.image || (output == Output::Offscreen && (!ldr.image || !readback.buffer)) || (capture && !readback.buffer)) return false;
+    if (capture && (!captureBuffer.buffer || captureBuffer.size < static_cast<VkDeviceSize>(outW) * outH * 4)) {
+        ctx->DestroyBuffer(captureBuffer);
+        captureBuffer = ctx->CreateBuffer(static_cast<VkDeviceSize>(outW) * outH * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
+    }
+    if (!hdr.image || !depth.image || (toLdr && (!ldr.image || !readback.buffer)) || (capture && !captureBuffer.buffer)) return false;
+    if (viewportMode && ldr.view != vpView) return false; // SetEditorViewport must run after the last resize
     const bool overlay = output == Output::Swapchain && drawImGui && imguiReady;
 
     // ---- environment inputs -------------------------------------------------------------------------------
@@ -1570,15 +1587,20 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     ExecContext ec;
     ec.cmd = slot.cmd;
     const bool offscreen = output == Output::Offscreen;
-    VkImage targetImage = offscreen ? ldr.image : swapImages[imageIndex];
-    VkImageView targetView = offscreen ? ldr.view : swapViews[imageIndex];
+    VkImage swapImage = output == Output::Swapchain ? swapImages[imageIndex] : VK_NULL_HANDLE;
+    VkImageView swapView = output == Output::Swapchain ? swapViews[imageIndex] : VK_NULL_HANDLE;
+    VkImage targetImage = toLdr ? ldr.image : swapImage;
+    VkImageView targetView = toLdr ? ldr.view : swapView;
     const auto rHdr = graph.AddResource("hdr", rg::Kind::Image);
     const auto rDepth = graph.AddResource("depth", rg::Kind::Image);
-    const auto rTarget = graph.AddResource("target", rg::Kind::Image, true, State::Undefined, offscreen ? State::Undefined : State::Present);
+    const auto rLdr = graph.AddResource("target", rg::Kind::Image, true, viewportMode && ldrInShaderRead ? State::ShaderReadFragment : State::Undefined, State::Undefined);
+    const auto rSwap = graph.AddResource("swapchain", rg::Kind::Image, true, State::Undefined, output == Output::Swapchain ? State::Present : State::Undefined);
+    const auto rTarget = toLdr ? rLdr : rSwap;
     const auto rInst = graph.AddResource("instances", rg::Kind::Buffer, true);
     const auto rCmds = graph.AddResource("indirect", rg::Kind::Buffer, true, State::Undefined, State::HostRead);
     const auto rVis = graph.AddResource("visible", rg::Kind::Buffer, true);
     const auto rReadback = graph.AddResource("readback", rg::Kind::Buffer, true, State::Undefined, offscreen || capture ? State::HostRead : State::Undefined);
+    VkBuffer readbackBuffer = capture ? captureBuffer.buffer : readback.buffer;
     const auto rShadow = graph.AddResource("shadowMap", rg::Kind::Image);
     ec.images.resize(16);
     const auto rHdrCopy = graph.AddResource("hdrCopy", rg::Kind::Image);
@@ -1588,7 +1610,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     ec.images[rShadow] = {shadowMap.image, VK_IMAGE_ASPECT_DEPTH_BIT};
     ec.images[rHdr] = {hdr.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rDepth] = {depth.image, VK_IMAGE_ASPECT_DEPTH_BIT};
-    ec.images[rTarget] = {targetImage, VK_IMAGE_ASPECT_COLOR_BIT};
+    ec.images[rLdr] = {ldr.image, VK_IMAGE_ASPECT_COLOR_BIT};
+    ec.images[rSwap] = {swapImage, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rHdrCopy] = {hdrCopy.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rDepthCopy] = {depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT};
     ec.images[rField] = {slot.fieldImage.image, VK_IMAGE_ASPECT_COLOR_BIT};
@@ -1818,15 +1841,35 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
             vkCmdBindVertexBuffers(slot.cmd, 0, 1, &slot.lines.buffer, &zero);
             vkCmdDraw(slot.cmd, lineCount, 1, 0, 0);
         }
-        if (overlay) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), slot.cmd); // sets its own viewport / scissor
         vkCmdEndRenderingKHR(slot.cmd);
     });
+    if (overlay || viewportMode) {
+        // UI over the swapchain image (no depth): the viewport image is sampled by ImGui, or the composite is kept (LOAD).
+        std::vector<rg::Access> uiReads;
+        if (viewportMode) uiReads.push_back({rLdr, State::ShaderReadFragment});
+        graph.AddPass("ui", uiReads, {{rSwap, State::ColorAttachment}}, [&](void*) {
+            VkRenderingAttachmentInfoKHR color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+            color.imageView = swapView;
+            color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color.loadOp = viewportMode ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            color.clearValue.color = {{0.08f, 0.08f, 0.09f, 1.0f}};
+            VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+            ri.renderArea = {{0, 0}, {outW, outH}};
+            ri.layerCount = 1;
+            ri.colorAttachmentCount = 1;
+            ri.pColorAttachments = &color;
+            vkCmdBeginRenderingKHR(slot.cmd, &ri);
+            if (overlay) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), slot.cmd); // sets its own viewport / scissor
+            vkCmdEndRenderingKHR(slot.cmd);
+        });
+    }
     if (offscreen || capture) {
-        graph.AddPass("readback", {{rTarget, State::TransferSrc}}, {{rReadback, State::TransferDst}}, [&](void*) {
+        graph.AddPass("readback", {{capture ? rSwap : rLdr, State::TransferSrc}}, {{rReadback, State::TransferDst}}, [&](void*) {
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageExtent = {width, height, 1};
-            vkCmdCopyImageToBuffer(slot.cmd, targetImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &region);
+            region.imageExtent = {capture ? outW : width, capture ? outH : height, 1};
+            vkCmdCopyImageToBuffer(slot.cmd, capture ? swapImage : ldr.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readbackBuffer, 1, &region);
         });
     }
     const uint32_t live = graph.Compile();
@@ -1851,6 +1894,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &renderDone[imageIndex];
     }
+    ldrInShaderRead = viewportMode;
     vkQueueSubmit(ctx->queue, 1, &si, slot.fence);
     slot.inFlight = true;
     ++frameIndex;
@@ -1868,8 +1912,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) swapDirty = true;
         if (capture) {
             CollectSlot(slot);
-            rgba->resize(static_cast<size_t>(width) * height * 4);
-            std::memcpy(rgba->data(), readback.mapped, rgba->size());
+            rgba->resize(static_cast<size_t>(outW) * outH * 4);
+            std::memcpy(rgba->data(), captureBuffer.mapped, rgba->size());
             if (swapFormat == VK_FORMAT_B8G8R8A8_UNORM || swapFormat == VK_FORMAT_B8G8R8A8_SRGB)
                 for (size_t i = 0; i < rgba->size(); i += 4) std::swap((*rgba)[i], (*rgba)[i + 2]);
         }
@@ -1987,7 +2031,7 @@ bool VulkanRaster::InitImGui() {
     ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
     ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &colorFormat;
-    ii.PipelineRenderingCreateInfo.depthAttachmentFormat = kDepthFormat; // the composite pass keeps the depth buffer bound
+    ii.PipelineRenderingCreateInfo.depthAttachmentFormat = VK_FORMAT_UNDEFINED; // the UI pass has no depth buffer
     ii.CheckVkResultFn = [](VkResult r) { if (r < 0) Log::Error("[ImGui Vulkan] error {}", static_cast<int>(r)); };
     if (!ImGui_ImplVulkan_Init(&ii)) return false;
     m->imguiReady = true;
@@ -2008,6 +2052,26 @@ bool VulkanRaster::RebuildImGuiFonts() {
     ImGui_ImplVulkan_DestroyFontsTexture();
     return ImGui::GetIO().Fonts->Build() && ImGui_ImplVulkan_CreateFontsTexture();
 }
+bool VulkanRaster::SetEditorViewport(uint32_t w, uint32_t h) {
+    Impl& im = *m;
+    if (!im.imguiReady) return false;
+    if (w == 0 || h == 0) {
+        if (im.vpTexture) { vkDeviceWaitIdle(im.ctx->device); ImGui_ImplVulkan_RemoveTexture(im.vpTexture); }
+        im.vpTexture = VK_NULL_HANDLE; im.vpView = VK_NULL_HANDLE; im.vpW = im.vpH = 0;
+        return true;
+    }
+    im.EnsureTargets(w, h, true);
+    if (!im.ldr.view) return false;
+    if (im.vpView != im.ldr.view) {
+        vkDeviceWaitIdle(im.ctx->device);
+        if (im.vpTexture) ImGui_ImplVulkan_RemoveTexture(im.vpTexture);
+        im.vpTexture = ImGui_ImplVulkan_AddTexture(im.sampler, im.ldr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        im.vpView = im.ldr.view;
+    }
+    im.vpW = w; im.vpH = h;
+    return im.vpTexture != VK_NULL_HANDLE;
+}
+uint64_t VulkanRaster::EditorViewportTexture() const { return reinterpret_cast<uint64_t>(m->vpTexture); }
 uint32_t VulkanRaster::SwapchainWidth() const { return m->swapExtent.width; }
 uint32_t VulkanRaster::SwapchainHeight() const { return m->swapExtent.height; }
 
@@ -2133,6 +2197,8 @@ vk::Context* VulkanRaster::Context() { return nullptr; }
 bool VulkanRaster::CreateSharedContext(vk::Context&, std::string& error, bool, bool) { error = "built with MAGE_ENABLE_VULKAN_RT=OFF"; return false; }
 VulkanRaster::SwapchainTestResult VulkanRaster::RunSwapchainSelfTest(const std::filesystem::path&, int) { SwapchainTestResult r; r.skipped = true; r.reason = "no Vulkan build"; return r; }
 bool VulkanRaster::InitImGui() { return false; }
+bool VulkanRaster::SetEditorViewport(uint32_t, uint32_t) { return false; }
+uint64_t VulkanRaster::EditorViewportTexture() const { return 0; }
 void VulkanRaster::ShutdownImGui() {}
 bool VulkanRaster::ImGuiReady() const { return false; }
 void VulkanRaster::ImGuiNewFrame() {}

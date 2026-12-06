@@ -136,6 +136,9 @@ public:
     void ShutdownVulkanDisplay();   // before the ImGui context is destroyed
     bool RebuildVulkanFonts();
     void VulkanImGuiNewFrame();
+    // Editor viewport: the scene renders into a width x height image shown as an ImGui texture (call before ImGui::NewFrame).
+    bool SetVulkanEditorViewport(int width, int height);
+    uint64_t VulkanViewportTexture() const;
 
     // Hardware path tracer (unavailable when the GPU or the build lacks Vulkan ray queries).
     PathTracer* GetPathTracer() { return m_pathTracer.get(); }

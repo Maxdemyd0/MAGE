@@ -398,6 +398,10 @@ void Renderer::ShutdownVulkanDisplay() {
     if (m_vkRaster) m_vkRaster->ShutdownImGui();
 }
 bool Renderer::RebuildVulkanFonts() { return m_vkRaster && m_vkRaster->RebuildImGuiFonts(); }
+bool Renderer::SetVulkanEditorViewport(int width, int height) {
+    return m_vulkanDisplay && m_vkRaster && m_vkRaster->SetEditorViewport(static_cast<uint32_t>(std::max(width, 0)), static_cast<uint32_t>(std::max(height, 0)));
+}
+uint64_t Renderer::VulkanViewportTexture() const { return m_vulkanDisplay && m_vkRaster ? m_vkRaster->EditorViewportTexture() : 0; }
 void Renderer::VulkanImGuiNewFrame() { if (m_vkRaster) m_vkRaster->ImGuiNewFrame(); }
 
 bool Renderer::PathTracingAvailable() const { return m_pathTracer && m_pathTracer->Available(); }

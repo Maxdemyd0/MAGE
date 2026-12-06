@@ -210,6 +210,9 @@ public:
     int ViewportWidth() const { return m_viewportWidth; }
     int ViewportHeight() const { return m_viewportHeight; }
     uint32_t GetViewportTexture() const { return m_viewportTexture; }
+    // The viewport as an ImGui texture id (OpenGL texture or Vulkan descriptor set) and whether its rows run bottom-up.
+    uint64_t GetViewportTextureId() const;
+    bool ViewportTextureFlipped() const { return !m_vulkanDisplay; }
 
     // Saves the next presented frame (scene + UI) as a 32-bit .bmp (also bound to F12).
     void RequestScreenshot(const std::filesystem::path& path) { m_screenshotPath = path; }

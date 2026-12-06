@@ -219,6 +219,8 @@ if(BUILD_TESTING)
     add_test(NAME vulkan_display_smoke COMMAND MAGE_Runtime --vulkan --raster --background --no-scripts --no-streaming --quit-after 4
              --screenshot ${CMAKE_BINARY_DIR}/vulkan_display_smoke.bmp)
     set_tests_properties(vulkan_display_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
+    add_test(NAME vulkan_editor_smoke COMMAND MAGE_Editor --vulkan --background --quit-after 4 --screenshot ${CMAKE_BINARY_DIR}/vulkan_editor_smoke.bmp)
+    set_tests_properties(vulkan_editor_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
 endif()
 
 # -----------------------------------------------------------------------------
