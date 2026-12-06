@@ -379,7 +379,7 @@ private:
                 for (float s = s0 + 1.0f; s + 3.0f < s1; s += 9.0f) m_b.GroundRect(MaterialClass::Marking, r.a, r.dir, s, s + 3.0f, sg * k * lw - 0.06f, sg * k * lw + 0.06f, kMarkY, kWhite);
         // stop lines (approach lanes only), right of the direction of travel
         for (int end = 0; end < 2; ++end) {
-            if (m_net.Nodes()[end == 0 ? r.d.a : r.d.b].roads.size() < 2) continue;
+            if (m_net.Nodes()[end == 0 ? r.d.a : r.d.b].roads.size() < 2 || m_net.Nodes()[end == 0 ? r.d.a : r.d.b].d.bend) continue;
             const float sd = end == 1 ? r.length - r.setback[1] : r.setback[0];
             const float lo = end == 1 ? 0.0f : -hw, hi = end == 1 ? hw : 0.0f; // approaching b: right half; approaching a: left half
             const float off = end == 1 ? 0.0f : 0.0f;
@@ -425,6 +425,7 @@ private:
         for (RoadId rj = 0; rj < m_net.Roads().size(); ++rj) {
             if (rj == skip) continue;
             const Road& q = m_net.Roads()[rj];
+            if (q.d.group != kNone && q.d.group == m_net.Roads()[skip].d.group) continue; // same curved road
             const float lim = q.halfWidth + q.d.sidewalk + margin;
             for (const Vec2& p : pts)
                 if (SegDistance(p, q.a, q.b) < lim) return false;

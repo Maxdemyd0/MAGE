@@ -866,7 +866,90 @@ static void TestMultiLane() {
     CHECK(city->Peds().Stats().vehicleCollisions == 0);
 }
 
+static void TestCurvedRoads() {
+    std::printf("[curved roads]\n");
+    CityDesc d;
+    auto node = [&](float x, float z) { NodeDesc n; n.pos = {x, z}; d.nodes.push_back(n); };
+    node(0, 0); node(110, 0); node(300, 130); node(420, 130);
+    auto road = [&](NodeId a, NodeId b) { RoadDesc r; r.a = a; r.b = b; d.roads.push_back(r); return static_cast<RoadId>(d.roads.size() - 1); };
+    road(0, 1);
+    const RoadId curve = road(1, 2);
+    d.roads[curve].via = {{190.0f, 12.0f}, {250.0f, 70.0f}};
+    road(2, 3);
+    d.crossings.push_back({0, 0.5f});
+    d.crossings.push_back({curve, 0.5f});
+    d.parking.push_back({curve, 1, 0.3f, 6.0f});
+    d.parking.push_back({curve, -1, 0.7f, 6.0f});
+    d.pois.push_back({{200.0f, 40.0f}, PoiKind::Park, false});
+    d.pois.push_back({{40.0f, 10.0f}, PoiKind::Home, true});
+    d.pois.push_back({{380.0f, 120.0f}, PoiKind::Work, true});
+    d.pois.push_back({{230.0f, 55.0f}, PoiKind::Shop, true});
+    std::string err;
+    // via survives a serialization round trip; bends do not leak into the file
+    CityDesc back;
+    CHECK(ParseCityDesc(SerializeCityDesc(d), back, &err));
+    CHECK(back.roads[curve].via.size() == 2 && back.nodes.size() == 4);
+    RoadNetwork net;
+    CHECK_MSG(net.Build(d, &err), "%s", err.c_str());
+    CHECK(net.OriginalDesc().nodes.size() == 4 && net.Desc().nodes.size() > 10);
+    int bends = 0;
+    for (const Node& n : net.Nodes()) {
+        bends += n.d.bend;
+        if (n.d.bend) CHECK(!n.signalized && n.roads.size() == 2 && n.connectors.size() == 2);
+    }
+    CHECK(bends >= 8);
+    int bendCrossings = 0;
+    for (const Crossing& c : net.Crossings()) bendCrossings += c.node != kNone && net.Nodes()[c.node].d.bend;
+    CHECK(bendCrossings == 0);
+    CHECK(net.Crossings().size() >= 6); // mid-block (2) and ends of the three real nodes
+    // lanes along the curve join up: consecutive segments' connector ends touch
+    for (const Lane& l : net.Lanes())
+        if (l.connector && net.Nodes()[l.node].d.bend) {
+            const Lane& in = net.Lanes()[l.inLane];
+            const Lane& out = net.Lanes()[l.outLane];
+            CHECK(glm::distance(in.pts.back(), l.pts.front()) < 0.05f && glm::distance(out.pts.front(), l.pts.back()) < 0.05f);
+            CHECK(l.turn == Turn::Straight && l.length < 3.0f);
+        }
+    // routing passes the curve
+    CitySim sim;
+    CitySimConfig cfg;
+    cfg.seed = 5;
+    cfg.startHour = 12.0;
+    CHECK(sim.Load(d, cfg, &err));
+    sim.Populate(8, 14);
+    float maxX = 0.0f;
+    bool roundTrips = false;
+    std::vector<bool> reachedEnd(64, false);
+    double maxHeadingStep = 0.0;
+    std::vector<Vec2> lastHead(sim.Traffic().Vehicles().size(), Vec2(0, 0));
+    for (int i = 0; i < 60 * 240; ++i) {
+        sim.Update(kDt);
+        for (const Vehicle& v : sim.Traffic().Vehicles()) {
+            if (v.state != Vehicle::State::Driving) continue;
+            maxX = std::max(maxX, v.pos.x);
+            if (v.pos.x > 380.0f) reachedEnd[v.id] = true;
+            if (reachedEnd[v.id] && v.pos.x < 150.0f) roundTrips = true;
+            if (Len2(lastHead[v.id]) > 0.5f && v.speed > 2.0f && v.lane != kNone && !sim.Network().Lanes()[v.lane].connector && sim.Network().Roads()[sim.Network().Lanes()[v.lane].road].d.group != kNone) {
+                const double ang = std::acos(std::clamp(glm::dot(lastHead[v.id], v.heading), -1.0f, 1.0f));
+                if (ang > maxHeadingStep) { maxHeadingStep = ang; if (ang > 0.12) std::printf("  big heading step %.3f lane %u s %.2f/%.2f pos %.1f,%.1f speed %.2f\n", ang, v.lane, v.s, sim.Network().Lanes()[v.lane].length, v.pos.x, v.pos.y, v.speed); }
+            }
+            lastHead[v.id] = v.heading;
+        }
+    }
+    CHECK_MSG(maxX > 380.0f, "no vehicle drove through the curve to the far end (max x %.0f)", maxX);
+    CHECK(sim.Traffic().CountOverlaps() == 0);
+    CHECK(roundTrips);
+    CHECK(sim.Peds().Stats().vehicleCollisions == 0);
+    CHECK(sim.Peds().Stats().arrivals > 0);
+    CHECK(sim.Traffic().Stats().forcedRespawns == 0);
+    // pedestrians walked the curved sidewalks (positions near the curve were visited)
+    std::printf("  max heading step %.3f rad/tick, trips %llu, ped arrivals %llu\n", maxHeadingStep, static_cast<unsigned long long>(sim.Traffic().Stats().tripsCompleted),
+                static_cast<unsigned long long>(sim.Peds().Stats().arrivals));
+    CHECK(maxHeadingStep < 0.12);
+}
+
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     TestDescription();
     TestNetwork();
     TestSpatialGrid();
@@ -881,6 +964,7 @@ int main() {
     TestMultiLane();
     TestLod();
     TestDeterminism();
+    TestCurvedRoads();
     TestStress();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

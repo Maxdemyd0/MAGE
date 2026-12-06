@@ -78,7 +78,8 @@ bool RoadNetwork::Build(const CityDesc& desc, std::string* error) {
         if (error) *error = err;
         return false;
     }
-    m_desc = desc;
+    m_original = desc;
+    m_desc = ExpandCurves(desc);
     BuildNodes();
     BuildRoads();
     if (m_buildError.empty()) {
@@ -143,8 +144,8 @@ void RoadNetwork::BuildNodes() {
         const size_t deg = n.roads.size();
         float maxHalf = 0.0f;
         for (RoadId r : n.roads) maxHalf = std::max(maxHalf, m_roads[r].halfWidth);
-        n.setback = deg >= 2 ? maxHalf * 1.3f + 2.0f + kCrossingWidth + 1.0f : 6.0f;
-        n.signalized = n.d.signal == SignalMode::On ? deg >= 2 : (n.d.signal == SignalMode::Auto ? deg >= 3 : false);
+        n.setback = n.d.bend && deg == 2 ? 0.8f : (deg >= 2 ? maxHalf * 1.3f + 2.0f + kCrossingWidth + 1.0f : 6.0f);
+        n.signalized = n.d.bend ? false : n.d.signal == SignalMode::On ? deg >= 2 : (n.d.signal == SignalMode::Auto ? deg >= 3 : false);
     }
 }
 
@@ -188,7 +189,7 @@ void RoadNetwork::BuildCrossings() {
     // node-end crossings (only where roads meet)
     for (size_t ni = 0; ni < m_nodes.size(); ++ni) {
         const Node& n = m_nodes[ni];
-        if (n.roads.size() < 2) continue;
+        if (n.roads.size() < 2 || n.d.bend) continue; // bends are smooth joins: no crossing
         for (size_t k = 0; k < n.roads.size(); ++k) {
             Road& r = m_roads[n.roads[k]];
             const int end = n.roadEnd[k];
@@ -373,7 +374,7 @@ void RoadNetwork::BuildPedGraph() {
         const float lat = r.halfWidth + r.d.sidewalk * 0.5f;
         for (int end = 0; end < 2; ++end) {
             const Node& n = m_nodes[end == 0 ? r.d.a : r.d.b];
-            const float dc = n.setback - 0.5f - kCrossingWidth * 0.5f;
+            const float dc = n.d.bend ? 0.0f : n.setback - 0.5f - kCrossingWidth * 0.5f;
             const Vec2 c = end == 0 ? r.a + r.dir * dc : r.b - r.dir * dc;
             m_sideVertex[i][end][0] = addVertex(c + right * lat);
             m_sideVertex[i][end][1] = addVertex(c - right * lat);
@@ -416,8 +417,8 @@ void RoadNetwork::BuildPedGraph() {
             if (d < best) { best = d; bestRoad = i; bestT = t; }
         }
         const Road& r = m_roads[bestRoad];
-        const float d0 = r.setback[0] - 0.5f - kCrossingWidth * 0.5f;
-        const float d1 = r.length - (r.setback[1] - 0.5f - kCrossingWidth * 0.5f);
+        const float d0 = m_nodes[r.d.a].d.bend ? 0.0f : r.setback[0] - 0.5f - kCrossingWidth * 0.5f;
+        const float d1 = r.length - (m_nodes[r.d.b].d.bend ? 0.0f : r.setback[1] - 0.5f - kCrossingWidth * 0.5f);
         const Vec2 right = RightOf(r.dir);
         const int side = glm::dot(pd.pos - r.a, right) >= 0.0f ? 0 : 1;
         const float d = std::clamp(bestT * r.length, d0 + 1.0f, d1 - 1.0f);
@@ -429,8 +430,8 @@ void RoadNetwork::BuildPedGraph() {
     // sidewalk chains
     for (size_t i = 0; i < m_roads.size(); ++i) {
         const Road& r = m_roads[i];
-        const float d0 = r.setback[0] - 0.5f - kCrossingWidth * 0.5f;
-        const float d1 = r.length - (r.setback[1] - 0.5f - kCrossingWidth * 0.5f);
+        const float d0 = m_nodes[r.d.a].d.bend ? 0.0f : r.setback[0] - 0.5f - kCrossingWidth * 0.5f;
+        const float d1 = r.length - (m_nodes[r.d.b].d.bend ? 0.0f : r.setback[1] - 0.5f - kCrossingWidth * 0.5f);
         for (int side = 0; side < 2; ++side) {
             std::vector<Split> chain;
             chain.push_back({d0, m_sideVertex[i][0][side]});

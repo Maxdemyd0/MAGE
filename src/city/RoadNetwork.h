@@ -122,7 +122,8 @@ struct RouteQuery {
 class RoadNetwork {
 public:
     bool Build(const CityDesc& desc, std::string* error = nullptr);
-    const CityDesc& Desc() const { return m_desc; }
+    const CityDesc& Desc() const { return m_desc; }          // expanded (curves tessellated into segments)
+    const CityDesc& OriginalDesc() const { return m_original; }
 
     const std::vector<Node>& Nodes() const { return m_nodes; }
     const std::vector<Road>& Roads() const { return m_roads; }
@@ -169,7 +170,7 @@ private:
     void FinishLane(Lane& l) const;
     LaneId AddLane(Lane&& l);
 
-    CityDesc m_desc;
+    CityDesc m_desc, m_original;
     std::vector<Node> m_nodes;
     std::vector<Road> m_roads;
     std::vector<Lane> m_lanes;

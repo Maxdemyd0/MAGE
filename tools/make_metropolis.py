@@ -35,8 +35,9 @@ for i in range(len(xs)):
         ocean = (i == len(xs) - 1)
         add_road(idx[(i, j)], idx[(i, j + 1)], lanes=2 if ocean else 1, sidewalk=4.5 if ocean else 2.8, speed=13.9 if ocean else 11.1)
 # pier road: dead end into the sand
-nodes.append({"pos": [500, 300], "signal": "off"})
-add_road(idx[(4, 3)], len(nodes) - 1, lanes=1, sidewalk=2.5, speed=8.3)
+nodes.append({"pos": [545, 372], "signal": "off"})
+pier = add_road(idx[(4, 3)], len(nodes) - 1, lanes=1, sidewalk=2.5, speed=8.3)
+roads[pier]["via"] = [[475, 318], [512, 352]]   # curved beach drive ending at the pier head
 
 def road_pt(r, t, off):
     a, b = nodes[r["a"]]["pos"], nodes[r["b"]]["pos"]
