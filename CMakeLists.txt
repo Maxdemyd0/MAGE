@@ -75,6 +75,8 @@ set(MAGE_ENGINE_SOURCES
     src/streaming/SectorStreamer.h  src/streaming/SectorStreamer.cpp
     src/scripting/InteropTypes.h
     src/scripting/ScriptHost.h      src/scripting/ScriptHost.cpp
+    src/gameplay/GameplayDriver.h   src/gameplay/GameplayDriver.cpp
+    src/scene/GameplayGround.h      src/scene/GameplayGround.cpp
     src/scene/Testbed.h             src/scene/Testbed.cpp
     src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
     src/scene/CityDemo.h            src/scene/CityDemo.cpp  src/scene/CityDemoEditor.cpp
@@ -205,6 +207,14 @@ if(BUILD_TESTING)
     add_test(NAME animation COMMAND MAGE_AnimationTests)
     mage_add_executable(MAGE_CharacterTests tests/CharacterTests.cpp)
     add_test(NAME character COMMAND MAGE_CharacterTests)
+    mage_add_executable(MAGE_GameplayTests tests/GameplayTests.cpp)
+    add_test(NAME gameplay COMMAND MAGE_GameplayTests)
+    add_test(NAME gameplay_runtime COMMAND MAGE_Runtime --gameplay-check --gl --raster --background --no-scripts --quit-after 35)
+    set_tests_properties(gameplay_runtime PROPERTIES WORKING_DIRECTORY "${MAGE_BIN_DIR}" TIMEOUT 90)
+    if(MAGE_HAS_DOTNET)
+        add_test(NAME gameplay_csharp COMMAND MAGE_Runtime --gameplay-check --gl --raster --background --quit-after 35)
+        set_tests_properties(gameplay_csharp PROPERTIES WORKING_DIRECTORY "${MAGE_BIN_DIR}" TIMEOUT 90)
+    endif()
     mage_add_executable(MAGE_NavTests tests/NavTests.cpp)
     add_test(NAME navigation COMMAND MAGE_NavTests)
     mage_add_executable(MAGE_AudioTests tests/AudioTests.cpp)

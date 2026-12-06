@@ -51,6 +51,7 @@
 #include "raytracing/PathTracer.h"
 #include "renderer/Renderer.h"
 #include "scene/Testbed.h"
+#include "scene/GameplayGround.h"
 #include "scene/EnvironmentDemo.h"
 #include "scene/CityDemo.h"
 #include "tools/EnvironmentPanel.h"
@@ -98,6 +99,8 @@ int main(int argc, char** argv) {
     std::string benchCsv, benchLabel = "run";
     bool fixedCamera = false;                // --camera x y z tx ty tz
     glm::vec3 fixedCameraPos{0.0f}, fixedCameraTarget{0.0f};
+    bool gameplayGround = false;
+    bool gameplayCheck = false;
     bool cityMode = false;                   // --city
     bool cityEditTest = false, cityOpenEditor = false, cityInCar = false;
     float cityStart = 0.0f, cityPlayerX = 0.0f, cityPlayerZ = 0.0f;
@@ -154,6 +157,8 @@ int main(int argc, char** argv) {
         else if (arg == "--bench-csv" && i + 1 < argc) benchCsv = argv[++i];
         else if (arg == "--bench-label" && i + 1 < argc) benchLabel = argv[++i];
         else if (arg == "--flythrough") flythrough = true;
+        else if (arg == "--gameplay-check") { gameplayGround = true; gameplayCheck = true; }
+        else if (arg == "--gameplay-ground") gameplayGround = true;
         else if (arg == "--city") cityMode = true;
         else if (arg == "--city-mode" && i + 1 < argc) { cityMode = true; cityModeArg = argv[++i]; }
         else if (arg == "--city-file" && i + 1 < argc) cityFile = argv[++i];
@@ -210,6 +215,13 @@ int main(int argc, char** argv) {
                         static_cast<int>(last.heapBlocks) - static_cast<int>(first.heapBlocks));
         return 0;
     }
+    if (gameplayGround) {
+        if (cityMode || envDemo) {
+            mage::Log::Error("--gameplay-ground is a separate scene from --city and --environment-demo");
+            return 1;
+        }
+        config.enableStreaming = false;
+    }
     mage::Engine engine;
     if (!engine.Init(config)) {
         mage::Log::Error("Engine failed to initialize");
@@ -245,7 +257,10 @@ int main(int argc, char** argv) {
         if (!city.Prepare(engine, testbed, co)) return 1;
         if (co.mode == mage::CityDemo::Mode::Benchmark && benchSeconds <= 0.0) { benchSeconds = 30.0; quitAfterSeconds = benchSeconds + 3.0; }
     }
-    testbed.Build(engine);
+    mage::GameplayGround ground;
+    if (gameplayCheck) ground.EnableCheck(config.enableScripting);
+    if (gameplayGround) ground.Build(engine);
+    else testbed.Build(engine);
     if (cityMode && !city.Start(engine, testbed)) return 1;
     mage::EnvironmentDemo demo;
     mage::SoakTest soak;
@@ -285,7 +300,7 @@ int main(int argc, char** argv) {
         sun = glm::vec3(std::cos(e) * std::sin(azimuth), std::sin(e), std::cos(e) * std::cos(azimuth));
     }
 
-    bool showTuning = !cityMode;
+    bool showTuning = !cityMode && !gameplayGround;
     bool showEnvironment = openEnvPanel;   // F11
     bool showPathTracer = true;
     double elapsed = 0.0;
@@ -295,7 +310,10 @@ int main(int argc, char** argv) {
     bool quitting = false;
     float maxSpeedKmh = 0.0f;
 
-    engine.OnFixedUpdate = [&](float dt) { testbed.FixedUpdate(engine, dt); };
+    engine.OnFixedUpdate = [&](float dt) {
+        if (gameplayGround) ground.FixedUpdate(engine, dt);
+        else testbed.FixedUpdate(engine, dt);
+    };
     engine.OnUpdate = [&](float dt) {
         elapsed += dt;
         if (previewFont) engine.DrawLabel("MAGE font import \xC3\x9C \xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD1\x96\xD1\x82", {430.0f, 20.0f}, 40.0f, {1, 1, 1, 1}, previewFont);
@@ -400,7 +418,8 @@ int main(int argc, char** argv) {
         }
         if (input.IsKeyPressed(GLFW_KEY_TAB)) showTuning = !showTuning;
         if (input.IsKeyPressedRaw(GLFW_KEY_F11)) showEnvironment = !showEnvironment;
-        if (!(cityMode && city.OwnsCamera())) testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
+        if (gameplayGround) ground.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
+        else if (!(cityMode && city.OwnsCamera())) testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
         if (cityMode) {
             city.Update(engine, testbed, dt);
             if (city.WantsQuit()) engine.RequestQuit();
@@ -420,7 +439,8 @@ int main(int argc, char** argv) {
         }
     };
     engine.OnImGui = [&] {
-        if (!cityMode || city.GetMode() == mage::CityDemo::Mode::Explore) testbed.DrawHud(engine);
+        if (gameplayGround) ground.Draw(engine);
+        else if (!cityMode || city.GetMode() == mage::CityDemo::Mode::Explore) testbed.DrawHud(engine);
         if (cityMode) city.DrawUI(engine, testbed);
         if (envDemo) demo.DrawHud(engine);
         if (showEnvironment) mage::DrawEnvironmentPanel(engine, &showEnvironment, engine.GetCamera().target);
@@ -430,5 +450,5 @@ int main(int argc, char** argv) {
 
     engine.Run();
     engine.Shutdown();
-    return 0;
+    return gameplayCheck && !ground.CheckPassed() ? 1 : 0;
 }
