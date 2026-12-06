@@ -1,0 +1,25 @@
+# MAGE - Project Metropolis: investor package (DRAFT v0.1)
+
+A playable, living coastal city built on the MAGE engine: simulated traffic and pedestrians, time of day and weather, a drivable car, cinematic camera paths and an in-engine editor. This is a **draft prototype package**; every status below is the measured state, not a roadmap.
+
+| File | Contents |
+| --- | --- |
+| [FEATURE_MATRIX.md](FEATURE_MATRIX.md) | what is done / partial / not done and how each was verified |
+| [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) | frame rates, sim cost, 60-minute soak (memory, heap) |
+| [LIMITATIONS.md](LIMITATIONS.md) | what is weak or missing |
+| [CONTROLS.md](CONTROLS.md) | launch + keys |
+| `screenshots/` | captures produced by the running engine (not mock-ups) |
+
+Detailed engineering notes: `docs/M3_INTEGRATION_REPORT.md`, `docs/M3_TRACKER.md`. Art provenance: `assets/city/ATTRIBUTION.md` (all procedural / original).
+
+## Screenshots (all from `MAGE_Runtime --city`)
+| | |
+| --- | --- |
+| ![](screenshots/engine_aerial.png) Aerial | ![](screenshots/engine_day_main_street.png) Main Street, day |
+| ![](screenshots/engine_sunset_ocean_avenue.png) Sunset | ![](screenshots/engine_night_downtown.png) Night downtown |
+| ![](screenshots/engine_lights_night_street.png) Real street / head lights (Vulkan) | ![](screenshots/engine_wet_roads_night.png) Wet roads in rain at night |
+| ![](screenshots/engine_vehicle_lineup.png) Vehicle models | ![](screenshots/engine_driving_third_person.png) Driving |
+| ![](screenshots/engine_on_foot_third_person.png) On foot | ![](screenshots/engine_curved_beach_drive.png) Curved beach road |
+| ![](screenshots/engine_editor.png) Editor | ![](screenshots/engine_main_menu.png) Menu |
+
+Also: `engine_rain_main_street`, `engine_lights_rain_night`, `engine_showcase_3_aerial`, `engine_vulkan_night`.
