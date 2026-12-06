@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace mage {
@@ -47,6 +48,7 @@ public:
         float playerStartX = 0.0f, playerStartZ = 0.0f;
         bool soak = false;             // --city-soak: endless mode / weather / clock / renderer / rebuild cycling with memory logging
         std::string soakCsv;
+    double soakRebuildSeconds = 600.0;   // --city-soak-rebuild <s>
         bool vehicleLineup = false;    // --city-lineup: parks one of every vehicle model (and pedestrians) in a row on Main Street (visual checks)
         bool startInCar = false;       // Explore starts inside the car (driving captures)
         bool openEditor = false;       // start with the editor window and top-down editor camera
@@ -141,6 +143,8 @@ private:
     std::vector<ModelAsset> m_vehicleModels, m_pedModels;
     std::vector<bool> m_vehicleModelBuilt, m_pedModelBuilt;
     uint32_t m_uploadCounter = 0;
+    std::unordered_map<uint64_t, std::vector<Piece>> m_uploadCache;
+    uint32_t m_uploadReuse = 0;
     size_t m_vehicleParts = 0;
 
     // Camera modes.
