@@ -54,7 +54,7 @@ MaterialParams ParamsFor(MaterialClass c) {
     }
 }
 
-constexpr float kEmissiveScale = 2.2f;   // radiance of "lit" city surfaces at night (engine emissive units)
+constexpr float kEmissiveScale = 0.5f;   // radiance of "lit" city surfaces at night (engine emissive units)
 
 glm::quat YawQuat(float yaw) { return glm::angleAxis(yaw, glm::vec3(0, 1, 0)); }
 float QuatYaw(const glm::quat& q) {
@@ -287,10 +287,35 @@ bool CityDemo::BuildCity(Engine& engine, const CityDesc& desc, const DistrictDes
     m_world->SetDespawnHook([this, ep](Registry&, Entity e, const CityAgentComponent&) { DetachAgent(*ep, e); });
     SpawnStatic(engine);
     SpawnSignals(engine);
+    if (m_options.vehicleLineup) SpawnLineup(engine);
     return true;
 }
 
 // ------------------------------------------------------------------------------------------------ agents
+
+void CityDemo::SpawnLineup(Engine& engine) {
+    auto spawnModel = [&](bool vehicle, uint32_t variant, glm::vec3 pos, float yaw) {
+        const ModelAsset& asset = Model(engine, vehicle, variant);
+        for (const PartAsset& pa : asset.parts)
+            for (const Piece& piece : pa.pieces) {
+                SpawnDesc d;
+                d.name = "CityLineup";
+                d.mesh = engine.GetRenderer().Meshes().Get(piece.mesh)->name;
+                d.position = pos;
+                d.rotation = YawQuat(yaw);
+                d.albedo = piece.albedo;
+                d.emissive = pa.name == "headlights" || pa.name == "brakelights" ? piece.emissive * 0.3f : piece.emissive;
+                const MaterialParams mp = ParamsFor(piece.material);
+                d.metallic = mp.metallic;
+                d.roughness = mp.roughness;
+                d.clearcoat = piece.material == MaterialClass::Paint && vehicle ? 0.5f : mp.clearcoat;
+                if (const Entity e = engine.SpawnPrimitive(d); e != NullEntity) m_static.push_back(e);
+            }
+    };
+    // cars parked across the junction apron east of the spawn, pedestrians in front of them
+    for (uint32_t i = 0; i < 10; ++i) spawnModel(true, i * 7 + (i % 5), glm::vec3(12.0f + 9.0f * static_cast<float>(i % 5), 0.02f, 186.5f + 6.0f * static_cast<float>(i / 5)), 1.5708f);
+    for (uint32_t i = 0; i < 6; ++i) spawnModel(false, i * 13, glm::vec3(24.0f + 2.5f * static_cast<float>(i), 0.15f, 181.0f), 3.14159f);
+}
 
 const CityDemo::ModelAsset& CityDemo::Model(Engine& engine, bool vehicle, uint32_t variant) {
     auto& models = vehicle ? m_vehicleModels : m_pedModels;
@@ -437,6 +462,96 @@ void CityDemo::SyncEnvironment(Engine& engine) {
     Registry& reg = engine.GetRegistry();
     for (const auto& [e, base] : m_emissiveStatic)
         if (auto* mc = reg.TryGet<MeshComponent>(e)) mc->emissive = base * (0.04f + 0.96f * m_night);
+}
+
+void CityDemo::SubmitLights(Engine& engine, Testbed& testbed) {
+    m_lightsSubmitted = 0;
+    if (!m_started || !m_world || m_night < 0.05f) return;
+    Renderer& r = engine.GetRenderer();
+    const glm::vec3 eye = engine.GetCamera().position;
+    auto d2 = [&](const glm::vec3& p) { const glm::vec3 d = p - eye; return glm::dot(d, d); };
+    auto submit = [&](const LocalLight& l) { if (m_lightsSubmitted < 256) { r.SubmitLight(l); ++m_lightsSubmitted; } };
+    auto make = [](glm::vec3 pos, glm::vec3 col, float intensity, float radius) {
+        LocalLight l;
+        l.position[0] = pos.x; l.position[1] = pos.y; l.position[2] = pos.z;
+        l.color[0] = col.x; l.color[1] = col.y; l.color[2] = col.z;
+        l.intensity = intensity;
+        l.radius = radius;
+        return l;
+    };
+    const float night = m_night;
+    // headlights of nearby vehicles that have them on (spots), the player's car included
+    struct Cand { float dist; glm::vec3 pos, fwd; bool head; bool brake; };
+    std::vector<Cand> cars;
+    Registry& reg = engine.GetRegistry();
+    reg.Each<CityAgentComponent, CityVehicleVisual, TransformComponent>([&](Entity, CityAgentComponent& a, CityVehicleVisual& v, TransformComponent& t) {
+        if (a.kind != AgentKind::Vehicle) return;
+        const float dd = d2(t.position);
+        if (dd > 90.0f * 90.0f) return;
+        cars.push_back({dd, t.position, t.rotation * glm::vec3(0, 0, 1), v.headlights, v.brakeLights});
+    });
+    glm::vec3 pp; glm::quat pq;
+    if (testbed.Vehicle() != NullEntity && engine.GetEntityTransform(testbed.Vehicle(), pp, pq)) cars.push_back({d2(pp), pp, pq * glm::vec3(0, 0, 1), true, false});
+    std::sort(cars.begin(), cars.end(), [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
+    int heads = 0, brakes = 0;
+    for (const Cand& c : cars) {
+        if (c.head && heads < 20) {
+            ++heads;
+            LocalLight l = make(c.pos + c.fwd * 2.1f + glm::vec3(0, 0.75f, 0), {1.0f, 0.93f, 0.8f}, 90.0f, 42.0f);
+            l.spot = true;
+            const glm::vec3 dir = glm::normalize(c.fwd + glm::vec3(0, -0.06f, 0));
+            l.direction[0] = dir.x; l.direction[1] = dir.y; l.direction[2] = dir.z;
+            l.innerAngle = 0.28f; l.outerAngle = 0.55f;
+            submit(l);
+        }
+        if (c.brake && brakes < 12) {
+            ++brakes;
+            submit(make(c.pos - c.fwd * 2.3f + glm::vec3(0, 0.8f, 0), {1.0f, 0.06f, 0.03f}, 5.0f, 7.0f));
+        }
+    }
+    // street lamps: downward spots on the nearest poles
+    std::vector<std::pair<float, const CityLamp*>> lamps;
+    for (const CityLamp& l : m_geometry.lamps) {
+        const float dd = d2(l.position);
+        if (dd < 120.0f * 120.0f) lamps.push_back({dd, &l});
+    }
+    std::sort(lamps.begin(), lamps.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    for (size_t i = 0; i < lamps.size() && i < 110; ++i) {
+        LocalLight l = make(lamps[i].second->position + glm::vec3(0, 0.1f, 0), {1.0f, 0.78f, 0.5f}, 70.0f * night * lamps[i].second->intensity, 26.0f);
+        l.spot = true;
+        l.direction[0] = 0.0f; l.direction[1] = -1.0f; l.direction[2] = 0.0f;
+        l.innerAngle = 0.5f; l.outerAngle = 1.05f;
+        submit(l);
+    }
+    // traffic signal heads: a small coloured glow on the nearest ones
+    std::vector<std::pair<float, size_t>> sigs;
+    for (size_t i = 0; i < m_geometry.signalHeads.size(); ++i) {
+        const float dd = d2(m_geometry.signalHeads[i].position);
+        if (dd < 60.0f * 60.0f) sigs.push_back({dd, i});
+    }
+    std::sort(sigs.begin(), sigs.end());
+    for (size_t i = 0; i < sigs.size() && i < 16; ++i) {
+        const CitySignalHead& h = m_geometry.signalHeads[sigs[i].second];
+        const SignalState s = m_sim->Signals().State(h.node, h.phase);
+        const glm::vec3 col = s == SignalState::Green ? glm::vec3(0.1f, 1.0f, 0.25f) : s == SignalState::Yellow ? glm::vec3(1.0f, 0.75f, 0.05f) : glm::vec3(1.0f, 0.08f, 0.05f);
+        const glm::vec3 fwd(std::sin(h.yaw), 0, std::cos(h.yaw));
+        submit(make(h.position + fwd * 0.4f, col, 4.0f, 7.0f));
+    }
+    // lit windows: one warm light per nearby building facade, brighter for storefronts
+    if (night > 0.3f) {
+        std::vector<std::pair<float, const CityBuildingInfo*>> bl;
+        for (const CityBuildingInfo& b : m_geometry.buildings) {
+            const float dd = d2(b.center);
+            if (dd < 110.0f * 110.0f) bl.push_back({dd, &b});
+        }
+        std::sort(bl.begin(), bl.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        for (size_t i = 0; i < bl.size() && i < 60 && m_lightsSubmitted < 250; ++i) {
+            const CityBuildingInfo& b = *bl[i].second;
+            const glm::vec3 out(std::sin(b.yaw), 0, std::cos(b.yaw));
+            const glm::vec3 pos = b.center + out * (b.size.y * 0.5f + 3.0f) + glm::vec3(0, std::min(b.height * 0.4f, 6.0f), 0);
+            submit(make(pos, b.storefront ? glm::vec3(1.0f, 0.8f, 0.55f) : glm::vec3(1.0f, 0.74f, 0.45f), (b.storefront ? 4.0f : 1.8f) * night, 13.0f));
+        }
+    }
 }
 
 void CityDemo::SetHour(double hour) {

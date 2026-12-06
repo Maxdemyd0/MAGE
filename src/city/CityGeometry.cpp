@@ -580,9 +580,14 @@ private:
                         const V3 off = normal * 0.02f;
                         CityMeshData& em = m_b.Mesh(base.x, base.z, MaterialClass::Emissive);
                         const V3 warm = Jitter(Col(1.0f, 0.78f, 0.45f), 0.25f, H(seed, hk, 9));
-                        Builder::Quad(em, q0 + off, q1 + off, q2 + off, q3 + off, warm * 0.9f);
+                        Builder::Quad(em, q0 + off, q1 + off, q2 + off, q3 + off, warm * (0.22f + 0.28f * H(seed, hk, 10)));
                     }
-                    if (!glassy) { // sill
+                    if (!glassy) { // lintel + frame sides + sill
+                        const V3 frame = Col(0.82f, 0.81f, 0.78f);
+                        const float yw = YawOfDir(Vec2(normal.x, normal.z));
+                        b.Box(MaterialClass::Paint, base + V3(0, y0 + wh + 0.09f, 0) + normal * 0.07f, {ww * 0.5f + 0.14f, 0.09f, 0.08f}, yw, frame);
+                        b.Box(MaterialClass::Paint, base - dirAcross * (ww * 0.5f + 0.05f) + V3(0, y0 + wh * 0.5f, 0) + normal * 0.05f, {0.05f, wh * 0.5f, 0.05f}, yw, frame);
+                        b.Box(MaterialClass::Paint, base + dirAcross * (ww * 0.5f + 0.05f) + V3(0, y0 + wh * 0.5f, 0) + normal * 0.05f, {0.05f, wh * 0.5f, 0.05f}, yw, frame);
                         b.Box(MaterialClass::Paint, base + V3(0, y0 - 0.07f, 0) + normal * 0.08f, {ww * 0.5f + 0.1f, 0.06f, 0.1f}, YawOfDir(Vec2(normal.x, normal.z)), Col(0.86f, 0.85f, 0.82f));
                     }
                 }
@@ -593,6 +598,39 @@ private:
         facade(frontOrigin, a3, n3, w, true);
         facade(at(hx, 0, 0), -n3, a3, d, false);
         facade(at(-hx, 0, 0), n3, -a3, d, false);
+        // ---- architectural trim: plinth, floor bands, cornice, corner pilasters (towers: mullion fins + spandrels + roof sign)
+        if (style != 3) {
+            const V3 trimCol = glm::clamp(wall * 1.07f + V3(0.04f), V3(0.0f), V3(1.0f));
+            const V3 darkTrim = wall * 0.78f;
+            auto band = [&](float y, float out, float t, V3 col) {
+                b.Box(MaterialClass::Paint, at(0, y, hz + out * 0.5f), {hx + out, t, out * 0.5f + 0.01f}, yaw, col);
+                b.Box(MaterialClass::Paint, at(hx + out * 0.5f, y, 0), {out * 0.5f + 0.01f, t, hz + out}, yaw, col);
+                b.Box(MaterialClass::Paint, at(-hx - out * 0.5f, y, 0), {out * 0.5f + 0.01f, t, hz + out}, yaw, col);
+            };
+            if (!glassy) {
+                band(0.35f, 0.1f, 0.35f, darkTrim);                                  // plinth
+                for (int f = 1; f < floors; ++f) band(groundH + (f - 1) * floorH - 0.05f + (storefront && f == 1 ? 0.0f : 0.0f), 0.07f, 0.09f, trimCol);
+                band(height - 0.12f, 0.32f, 0.2f, trimCol);                          // cornice
+                for (float sx : {-1.0f, 1.0f})
+                    for (float sz : {-1.0f, 1.0f}) b.Box(MaterialClass::Paint, at(sx * hx, height * 0.5f, sz * hz), {0.28f, height * 0.5f, 0.28f}, yaw, darkTrim);
+            } else {
+                band(0.5f, 0.12f, 0.5f, Col(0.12f, 0.13f, 0.15f));                     // podium base
+                for (int f = 1; f < floors; ++f) band(groundH + (f - 1) * floorH - 0.1f, 0.09f, 0.28f, Col(0.2f, 0.22f, 0.25f)); // spandrels
+                const int cols = std::max(1, static_cast<int>((w - 1.0f) / colW));
+                for (int c = 0; c <= cols; ++c) {
+                    const float cx = -w * 0.5f + w * c / cols;
+                    b.Box(MaterialClass::Metal, at(cx, height * 0.5f, hz + 0.07f), {0.07f, height * 0.5f, 0.09f}, yaw, Col(0.16f, 0.17f, 0.19f));
+                }
+                // illuminated roof sign (original abstract mark: two bars), colour per tower
+                static const V3 brand[] = {Col(0.2f, 0.7f, 1.0f), Col(1.0f, 0.5f, 0.2f), Col(0.6f, 1.0f, 0.5f), Col(1.0f, 0.3f, 0.6f)};
+                const V3 bc = brand[static_cast<int>(H(seed, 41) * 4) % 4];
+                CityMeshData& sm = m_b.Mesh(centre.x, centre.y, MaterialClass::Emissive);
+                const float sw = std::min(w * 0.5f, 8.0f);
+                const V3 s0 = at(-sw * 0.5f, height - 1.8f, hz + 0.12f), s1 = at(sw * 0.5f, height - 1.8f, hz + 0.12f);
+                Builder::Quad(sm, s0, s1, s1 + V3(0, 0.5f, 0), s0 + V3(0, 0.5f, 0), bc * 0.7f);
+                Builder::Quad(sm, s0 + V3(0, 0.8f, 0), s1 - a3 * (sw * 0.4f) + V3(0, 0.8f, 0), s1 - a3 * (sw * 0.4f) + V3(0, 1.1f, 0), s0 + V3(0, 1.1f, 0), bc * 0.7f);
+            }
+        }
         if (storefront) Storefront(at(0, 0, hz), a3, n3, w, groundH, seed, key, wall);
         else {
             // entrance door + canopy
@@ -635,7 +673,7 @@ private:
         // warm interior glow strip (evening)
         CityMeshData& em = m_b.Mesh(origin.x, origin.z, MaterialClass::Emissive);
         const V3 g0 = p0 + n3 * 0.02f + V3(0, 0.2f, 0), g1 = p1 + n3 * 0.02f + V3(0, 0.2f, 0);
-        Builder::Quad(em, g0 + V3(0, 1.0f, 0), g1 + V3(0, 1.0f, 0), g1 + V3(0, 2.2f, 0), g0 + V3(0, 2.2f, 0), Col(1.0f, 0.82f, 0.55f) * 0.55f);
+        Builder::Quad(em, g0 + V3(0, 1.0f, 0), g1 + V3(0, 1.0f, 0), g1 + V3(0, 2.2f, 0), g0 + V3(0, 2.2f, 0), Col(1.0f, 0.82f, 0.55f) * 0.3f);
         // frame mullions
         const int mull = std::max(1, static_cast<int>(w / 4.0f));
         for (int i = 0; i <= mull; ++i) {
@@ -1045,16 +1083,44 @@ void PartCylinderX(CityModelPart& p, V3 centre, float r, float halfWidth, V3 col
 }
 } // namespace
 
+namespace {
+// Quad with the winding chosen so that the normal points away from 'inside'.
+void QuadOut(CityMeshData& m, V3 a, V3 b, V3 c, V3 d, V3 col, V3 inside) {
+    const V3 n = glm::cross(b - a, d - a);
+    const V3 centre = (a + b + c + d) * 0.25f;
+    if (glm::dot(n, centre - inside) >= 0.0f) Builder::Quad(m, a, b, c, d, col, false);
+    else Builder::Quad(m, a, d, c, b, col, false);
+}
+// Closed hexahedron from a bottom and a top quad (same corner order); colours per face group.
+void PartFrustum(CityMeshData& m, const V3 bo[4], const V3 to[4], V3 col, V3 topCol) {
+    V3 inside(0.0f);
+    for (int i = 0; i < 4; ++i) inside += bo[i] + to[i];
+    inside /= 8.0f;
+    QuadOut(m, bo[0], bo[1], bo[2], bo[3], col * 0.5f, inside);
+    QuadOut(m, to[0], to[1], to[2], to[3], topCol, inside);
+    for (int i = 0; i < 4; ++i) QuadOut(m, bo[i], bo[(i + 1) % 4], to[(i + 1) % 4], to[i], col, inside);
+}
+// Rectangle inset on a quad face of a frustum (windows): scale about the face centre and push outward.
+void FaceInset(CityMeshData& m, V3 a, V3 b, V3 c, V3 d, float inset, float push, V3 col, V3 inside) {
+    const V3 centre = (a + b + c + d) * 0.25f;
+    const V3 n = glm::normalize(glm::cross(b - a, d - a));
+    const V3 out = glm::dot(n, centre - inside) >= 0.0f ? n : -n;
+    auto f = [&](V3 p) { return centre + (p - centre) * (1.0f - inset) + out * push; };
+    QuadOut(m, f(a), f(b), f(c), f(d), col, inside);
+}
+} // namespace
+
 CityModel BuildVehicleModel(uint32_t variant) {
     CityModel mdl;
     const uint32_t style = variant % 5; // 0 sedan 1 hatch 2 SUV 3 van 4 taxi
     static const V3 colours[] = {Col(0.75f, 0.1f, 0.1f), Col(0.1f, 0.25f, 0.6f), Col(0.85f, 0.85f, 0.87f), Col(0.1f, 0.1f, 0.11f), Col(0.55f, 0.57f, 0.6f),
                                  Col(0.1f, 0.4f, 0.28f), Col(0.9f, 0.7f, 0.12f), Col(0.45f, 0.2f, 0.12f)};
     V3 body = colours[(variant / 5) % 8];
-    float len = 4.5f, wid = 1.8f, hgt = 1.45f, cabinLen = 2.2f, cabinH = 0.55f, cabinBack = -0.2f;
-    if (style == 1) { len = 4.0f; cabinLen = 2.3f; cabinBack = -0.5f; }
-    if (style == 2) { len = 4.7f; wid = 1.9f; hgt = 1.75f; cabinLen = 2.8f; cabinH = 0.65f; cabinBack = -0.5f; }
-    if (style == 3) { len = 5.2f; wid = 2.0f; hgt = 2.2f; cabinLen = 4.2f; cabinH = 1.0f; cabinBack = -0.5f; }
+    // length, width, total height, cabin length / height, cabin centre offset, windshield + rear slope (metres of run)
+    float len = 4.5f, wid = 1.8f, hgt = 1.45f, cabinLen = 2.3f, cabinH = 0.55f, cabinBack = -0.25f, slopeF = 0.55f, slopeR = 0.45f;
+    if (style == 1) { len = 4.0f; cabinLen = 2.5f; cabinBack = -0.45f; slopeR = 0.2f; }
+    if (style == 2) { len = 4.7f; wid = 1.9f; hgt = 1.75f; cabinLen = 3.0f; cabinH = 0.68f; cabinBack = -0.5f; slopeF = 0.45f; slopeR = 0.15f; }
+    if (style == 3) { len = 5.2f; wid = 2.0f; hgt = 2.2f; cabinLen = 4.4f; cabinH = 1.05f; cabinBack = -0.4f; slopeF = 0.7f; slopeR = 0.0f; }
     if (style == 4) body = Col(0.95f, 0.75f, 0.1f);
     mdl.length = len;
     mdl.width = wid;
@@ -1062,43 +1128,87 @@ CityModel BuildVehicleModel(uint32_t variant) {
     mdl.wheelBase = len * 0.6f;
     mdl.wheelRadius = style >= 2 ? 0.38f : 0.33f;
     const float wr = mdl.wheelRadius;
+    const float hw = wid * 0.5f, hl = len * 0.5f;
+    const float lowH = hgt * 0.34f;
+    const float y0 = wr * 0.55f, yb = wr + lowH;         // sill and belt line
+    const V3 dark = Col(0.07f, 0.07f, 0.08f), chrome = Col(0.72f, 0.74f, 0.78f);
+
     CityModelPart b = MakePart("body");
     b.mesh.material = MaterialClass::Paint;
-    const float lowH = hgt * 0.38f;
-    PartBox(b, {0, wr + lowH * 0.5f, 0}, {wid * 0.5f, lowH * 0.5f, len * 0.5f}, body);
-    // bumpers
-    PartBox(b, {0, wr + 0.15f, len * 0.5f - 0.05f}, {wid * 0.5f + 0.02f, 0.14f, 0.12f}, Col(0.12f, 0.12f, 0.13f));
-    PartBox(b, {0, wr + 0.15f, -len * 0.5f + 0.05f}, {wid * 0.5f + 0.02f, 0.14f, 0.12f}, Col(0.12f, 0.12f, 0.13f));
-    if (style == 3) PartBox(b, {0, wr + lowH + (hgt - wr - lowH) * 0.5f, -0.6f}, {wid * 0.5f - 0.03f, (hgt - wr - lowH) * 0.5f, len * 0.5f - 0.7f}, body);
-    else PartBox(b, {0, wr + lowH + cabinH * 0.5f, cabinBack}, {wid * 0.5f - 0.12f, cabinH * 0.5f, cabinLen * 0.5f}, body * 0.97f);
-    if (style == 4) PartBox(b, {0, wr + lowH + cabinH + 0.1f, cabinBack}, {0.35f, 0.1f, 0.18f}, Col(0.95f, 0.95f, 0.9f));
+    // lower body: tapered towards the nose and the roof line of the shoulders
+    {
+        const V3 bo[4] = {{-hw * 0.96f, y0, -hl}, {hw * 0.96f, y0, -hl}, {hw * 0.92f, y0, hl}, {-hw * 0.92f, y0, hl}};
+        const V3 to[4] = {{-hw * 0.9f, yb, -hl * 0.97f}, {hw * 0.9f, yb, -hl * 0.97f}, {hw * 0.84f, yb - 0.04f, hl * 0.95f}, {-hw * 0.84f, yb - 0.04f, hl * 0.95f}};
+        PartFrustum(b.mesh, bo, to, body, body * 1.06f);
+    }
+    // cabin (greenhouse) with sloped windshield / rear window
+    const float zf = cabinBack + cabinLen * 0.5f, zr = cabinBack - cabinLen * 0.5f;
+    const V3 cbo[4] = {{-hw * 0.84f, yb - 0.02f, zr}, {hw * 0.84f, yb - 0.02f, zr}, {hw * 0.84f, yb - 0.02f, zf}, {-hw * 0.84f, yb - 0.02f, zf}};
+    const V3 cto[4] = {{-hw * 0.72f, yb + cabinH, zr + slopeR}, {hw * 0.72f, yb + cabinH, zr + slopeR}, {hw * 0.72f, yb + cabinH, zf - slopeF}, {-hw * 0.72f, yb + cabinH, zf - slopeF}};
+    PartFrustum(b.mesh, cbo, cto, body * 0.98f, body * 1.12f);
+    V3 cin(0.0f);
+    for (int i = 0; i < 4; ++i) cin += cbo[i] + cto[i];
+    cin /= 8.0f;
+    // wheel arches: dark patches on both flanks, door seams, grille, plates, mirrors, bumpers, chrome strip
+    const float axle = mdl.wheelBase * 0.5f;
+    for (int i = 0; i < 4; ++i) {
+        const float sx = (i & 1) ? -1.0f : 1.0f, z = i < 2 ? axle : -axle;
+        PartCylinderX(b, {sx * (hw * 0.93f), wr, z}, wr + 0.07f, 0.012f, dark, 14);
+    }
+    for (float sx : {-1.0f, 1.0f}) {
+        PartBox(b, {sx * hw * 0.935f, y0 + lowH * 0.45f, 0.35f}, {0.012f, lowH * 0.42f, 0.012f}, dark);            // door seams
+        PartBox(b, {sx * hw * 0.935f, y0 + lowH * 0.45f, -0.75f}, {0.012f, lowH * 0.42f, 0.012f}, dark);
+        PartBox(b, {sx * hw * 0.94f, yb - 0.22f, -0.2f}, {0.01f, 0.012f, 1.0f}, chrome);                          // body side line
+        PartBox(b, {sx * (hw * 0.86f), yb + 0.02f, zf - 0.15f}, {0.12f, 0.06f, 0.09f}, body * 0.9f);                // mirrors
+    }
+    PartBox(b, {0, y0 + lowH * 0.35f, hl * 0.96f}, {hw * 0.5f, lowH * 0.18f, 0.025f}, dark);                      // grille
+    PartBox(b, {0, y0 + lowH * 0.35f, hl * 0.965f + 0.02f}, {hw * 0.5f, 0.012f, 0.012f}, chrome);
+    PartBox(b, {0, y0 + 0.08f, hl - 0.04f}, {hw * 0.96f, 0.1f, 0.1f}, dark);                                        // bumpers
+    PartBox(b, {0, y0 + 0.08f, -hl + 0.04f}, {hw * 0.98f, 0.1f, 0.1f}, dark);
+    PartBox(b, {0, y0 + lowH * 0.5f, -hl - 0.01f}, {0.26f, 0.07f, 0.01f}, Col(0.93f, 0.93f, 0.9f));               // rear plate
+    PartBox(b, {0, y0 + 0.2f, hl + 0.0f}, {0.26f, 0.07f, 0.01f}, Col(0.93f, 0.93f, 0.9f));                          // front plate
+    if (style == 4) PartBox(b, {0, yb + cabinH + 0.1f, cabinBack}, {0.32f, 0.1f, 0.17f}, Col(0.95f, 0.95f, 0.9f)); // taxi sign
+    if (style == 2) { PartBox(b, {-hw * 0.7f, yb + cabinH + 0.04f, cabinBack}, {0.025f, 0.03f, cabinLen * 0.35f}, dark); PartBox(b, {hw * 0.7f, yb + cabinH + 0.04f, cabinBack}, {0.025f, 0.03f, cabinLen * 0.35f}, dark); } // roof rails
     mdl.parts.push_back(std::move(b));
+
+    // glass: windshield, rear window, side windows with a B pillar
     CityModelPart gl = MakePart("glass");
     gl.mesh.material = MaterialClass::Glass;
-    if (style == 3) {
-        PartBox(gl, {0, wr + lowH + 0.45f, len * 0.5f - 1.15f}, {wid * 0.5f - 0.02f, 0.38f, 0.05f}, Col(0.12f, 0.18f, 0.22f), false);
-    } else {
-        PartBox(gl, {0, wr + lowH + cabinH * 0.55f, cabinBack}, {wid * 0.5f - 0.1f, cabinH * 0.36f, cabinLen * 0.5f + 0.02f}, Col(0.10f, 0.16f, 0.2f), false);
+    const V3 tint = Col(0.09f, 0.14f, 0.18f);
+    // faces: 0 rear (bo0,bo1,to1,to0), 1 right (bo1,bo2,to2,to1), 2 front, 3 left
+    FaceInset(gl.mesh, cbo[2], cbo[3], cto[3], cto[2], 0.16f, 0.012f, tint, cin);   // windshield
+    FaceInset(gl.mesh, cbo[0], cbo[1], cto[1], cto[0], 0.2f, 0.012f, tint, cin);    // rear window
+    for (int side = 0; side < 2; ++side) {
+        const int i0 = side == 0 ? 1 : 3, i1 = side == 0 ? 2 : 0;                    // the two bottom corners of the side face
+        const V3 a0 = cbo[i0], a1 = cbo[i1], t0 = cto[i0], t1 = cto[i1];
+        const float split = style == 3 ? 0.3f : 0.52f;
+        auto lerp = [](V3 p, V3 q, float t) { return p + (q - p) * t; };
+        const V3 m0 = lerp(a0, a1, split), mt = lerp(t0, t1, split);
+        FaceInset(gl.mesh, a0, m0 - (m0 - a0) * 0.06f, mt - (mt - t0) * 0.06f, t0, 0.18f, 0.012f, tint, cin);
+        FaceInset(gl.mesh, m0 + (a1 - m0) * 0.06f, a1, t1, mt + (t1 - mt) * 0.06f, 0.18f, 0.012f, tint, cin);
     }
     mdl.parts.push_back(std::move(gl));
-    CityModelPart hl = MakePart("headlights");
-    hl.mesh.material = MaterialClass::Emissive;
-    PartBox(hl, {wid * 0.5f - 0.3f, wr + lowH * 0.7f, len * 0.5f + 0.01f}, {0.18f, 0.07f, 0.02f}, Col(1.0f, 0.95f, 0.8f), false);
-    PartBox(hl, {-wid * 0.5f + 0.3f, wr + lowH * 0.7f, len * 0.5f + 0.01f}, {0.18f, 0.07f, 0.02f}, Col(1.0f, 0.95f, 0.8f), false);
-    mdl.parts.push_back(std::move(hl));
+
+    CityModelPart hlp = MakePart("headlights");
+    hlp.mesh.material = MaterialClass::Emissive;
+    for (float sx : {-1.0f, 1.0f}) {
+        PartBox(hlp, {sx * (hw - 0.32f), y0 + lowH * 0.62f, hl + 0.015f}, {0.2f, 0.065f, 0.02f}, Col(0.9f, 0.88f, 0.75f), false);
+    }
+    mdl.parts.push_back(std::move(hlp));
     CityModelPart tl = MakePart("brakelights");
     tl.mesh.material = MaterialClass::Emissive;
-    PartBox(tl, {wid * 0.5f - 0.28f, wr + lowH * 0.75f, -len * 0.5f - 0.01f}, {0.2f, 0.06f, 0.02f}, Col(1.0f, 0.05f, 0.03f), false);
-    PartBox(tl, {-wid * 0.5f + 0.28f, wr + lowH * 0.75f, -len * 0.5f - 0.01f}, {0.2f, 0.06f, 0.02f}, Col(1.0f, 0.05f, 0.03f), false);
+    for (float sx : {-1.0f, 1.0f}) {
+        PartBox(tl, {sx * (hw - 0.3f), y0 + lowH * 0.7f, -hl - 0.015f}, {0.22f, 0.06f, 0.02f}, Col(0.9f, 0.05f, 0.03f), false);
+    }
     mdl.parts.push_back(std::move(tl));
-    const float axle = mdl.wheelBase * 0.5f;
     const char* names[4] = {"wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"};
     for (int i = 0; i < 4; ++i) {
-        const float x = (i & 1) ? -(wid * 0.5f - 0.2f) : (wid * 0.5f - 0.2f), z = i < 2 ? axle : -axle;
+        const float x = (i & 1) ? -(hw - 0.17f) : (hw - 0.17f), z = i < 2 ? axle : -axle;
         CityModelPart w = MakePart(names[i], {x, wr, z});
         w.mesh.material = MaterialClass::Paint;
-        PartCylinderX(w, {x, wr, z}, wr, 0.13f, Col(0.06f, 0.06f, 0.07f));
-        PartCylinderX(w, {x + ((i & 1) ? -0.14f : 0.14f), wr, z}, wr * 0.6f, 0.01f, Col(0.6f, 0.62f, 0.65f), 8);
+        PartCylinderX(w, {x, wr, z}, wr, 0.1f, Col(0.05f, 0.05f, 0.055f), 14);
+        PartCylinderX(w, {x + ((i & 1) ? -0.105f : 0.105f), wr, z}, wr * 0.62f, 0.008f, Col(0.62f, 0.64f, 0.68f), 10);
+        PartCylinderX(w, {x + ((i & 1) ? -0.112f : 0.112f), wr, z}, wr * 0.18f, 0.006f, Col(0.2f, 0.2f, 0.22f), 6);
         mdl.parts.push_back(std::move(w));
     }
     return mdl;

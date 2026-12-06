@@ -42,6 +42,7 @@ public:
         float showcaseStart = 0.0f;    // seconds into the showcase / benchmark route (screenshots of a given shot)
         bool hasPlayerStart = false;   // --city-player x z: start the on-foot player there (car stays on Main Street)
         float playerStartX = 0.0f, playerStartZ = 0.0f;
+        bool vehicleLineup = false;    // --city-lineup: parks one of every vehicle model (and pedestrians) in a row on Main Street (visual checks)
         bool startInCar = false;       // Explore starts inside the car (driving captures)
         bool openEditor = false;       // start with the editor window and top-down editor camera
         bool editSelfTest = false;     // --city-edit-test: edit the city through CityEditor, rebuild it live and log the outcome
@@ -57,6 +58,9 @@ public:
     // Per frame, after Testbed::Update (this may override the camera).
     void Update(Engine& engine, Testbed& testbed, float dt);
     void DrawUI(Engine& engine, Testbed& testbed);
+    // Streetlights, headlights, brake lights, signals and lit windows as real local lights (Vulkan display only; the GL path ignores them).
+    void SubmitLights(Engine& engine, Testbed& testbed);
+    uint32_t LightsSubmitted() const { return m_lightsSubmitted; }
 
     bool OwnsCamera() const { return m_mode != Mode::Explore || m_editorCamera; }
     Mode GetMode() const { return m_mode; }
@@ -81,6 +85,7 @@ private:
     void DestroyStatic(Engine& engine);
     void SpawnStatic(Engine& engine);
     void SpawnSignals(Engine& engine);
+    void SpawnLineup(Engine& engine);
     std::vector<Piece> Upload(Engine& engine, const city::CityMeshData& mesh, const std::string& name);
     const ModelAsset& Model(Engine& engine, bool vehicle, uint32_t variant);
     void AttachAgent(Engine& engine, Entity e, const city::CityAgentComponent& agent);
@@ -110,6 +115,7 @@ private:
     std::vector<SignalLens> m_lenses;
     std::vector<std::pair<Entity, glm::vec3>> m_emissiveStatic;   // lit windows / lamps / signs: scaled by the night factor
     float m_night = 0.0f;
+    uint32_t m_lightsSubmitted = 0;
     std::vector<ModelAsset> m_vehicleModels, m_pedModels;
     std::vector<bool> m_vehicleModelBuilt, m_pedModelBuilt;
     uint32_t m_uploadCounter = 0;
