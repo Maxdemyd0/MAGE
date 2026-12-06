@@ -69,6 +69,7 @@ CityDemo::~CityDemo() { if (m_soakCsv) std::fclose(m_soakCsv); }
 
 bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options) {
     m_options = options;
+    if (options.hideStats) m_showStats = false;
     m_soakNextRebuild = options.soakRebuildSeconds;
     m_mode = options.mode;
     namespace fs = std::filesystem;

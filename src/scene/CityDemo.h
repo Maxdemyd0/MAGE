@@ -46,6 +46,7 @@ public:
         float playerStartX = 0.0f, playerStartZ = 0.0f;
         bool soak = false;             // --city-soak: endless mode / weather / clock / renderer / rebuild cycling with memory logging
         std::string soakCsv;
+    bool hideStats = false;        // --city-clean: no statistics overlay (recordings)
     double soakRebuildSeconds = 600.0;   // --city-soak-rebuild <s>
         bool vehicleLineup = false;    // --city-lineup: parks one of every vehicle model (and pedestrians) in a row on Main Street (visual checks)
         bool startInCar = false;       // Explore starts inside the car (driving captures)
