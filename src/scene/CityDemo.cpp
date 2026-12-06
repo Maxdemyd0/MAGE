@@ -69,6 +69,7 @@ CityDemo::~CityDemo() { if (m_soakCsv) std::fclose(m_soakCsv); }
 
 bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options) {
     m_options = options;
+    m_soakNextRebuild = options.soakRebuildSeconds;
     m_mode = options.mode;
     namespace fs = std::filesystem;
     auto resolve = [&](const std::string& rel) {
@@ -124,6 +125,19 @@ bool CityDemo::Start(Engine& engine, Testbed& testbed) {
 // ------------------------------------------------------------------------------------------------ build
 
 std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData& mesh, const std::string& name) {
+    // Identical geometry (a rebuild of an unchanged chunk) reuses the meshes already uploaded: the mesh library
+    // has no removal, so re-uploading every rebuild grew private memory by ~330 MB per rebuild (soak finding).
+    uint64_t hash = 1469598103934665603ull;
+    auto mix = [&](const void* data, size_t bytes) {
+        const unsigned char* b = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < bytes; ++i) { hash ^= b[i]; hash *= 1099511628211ull; }
+    };
+    mix(name.data(), name.size());
+    mix(mesh.vertices.data(), mesh.vertices.size() * sizeof(mesh.vertices[0]));
+    mix(mesh.indices.data(), mesh.indices.size() * sizeof(mesh.indices[0]));
+    const int mat = static_cast<int>(mesh.material);
+    mix(&mat, sizeof(mat));
+    if (auto hit = m_uploadCache.find(hash); hit != m_uploadCache.end()) { ++m_uploadReuse; return hit->second; }
     struct Group { std::vector<uint32_t> tris; glm::vec3 sum{0.0f}; int n = 0; };
     std::unordered_map<uint32_t, Group> groups;
     auto quant = [](float c) { return static_cast<uint32_t>(std::clamp(c / 4.0f, 0.0f, 1.0f) * 31.0f + 0.5f); };
@@ -165,6 +179,7 @@ std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData
         }
         out.push_back(p);
     }
+    m_uploadCache.emplace(hash, out);
     return out;
 }
 
@@ -594,7 +609,7 @@ void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
         if (r.PathTracingAvailable()) { r.pathTracing = !r.pathTracing; ++m_soakPtToggles; }
     }
     if (m_soakTime >= m_soakNextRebuild) {
-        m_soakNextRebuild += 600.0;
+        m_soakNextRebuild += m_options.soakRebuildSeconds;
         m_editorNeedsApply = true;   // full city rebuild (geometry, entities, sim) every 10 minutes
         ++m_soakRebuilds;
     }
