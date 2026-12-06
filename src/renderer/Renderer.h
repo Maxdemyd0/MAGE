@@ -107,6 +107,12 @@ public:
     void BeginFrame(const Camera& camera, int width, int height);
     void Submit(const DrawCommand& command);
     void DrawLine(const glm::vec3& a, const glm::vec3& b, const glm::vec3& color);
+    // Local point / spot lights of this frame (cleared by BeginFrame). Shaded by the Vulkan renderer only (clustered, up to
+    // 256); the OpenGL renderer ignores them.
+    void SubmitLight(const LocalLight& light);
+    // Temporal anti-aliasing of the Vulkan raster path (off by default; the OpenGL renderer ignores it).
+    void SetTemporalAA(bool enabled) { m_temporalAA = enabled; }
+    bool TemporalAA() const { return m_temporalAA; }
     void DrawWireBox(const AABB& box, const glm::vec3& color);
     void EndFrame(uint32_t targetFramebuffer);
 
@@ -216,6 +222,8 @@ private:
     std::vector<DrawCommand> m_commands;
     std::vector<uint32_t> m_visible;
     std::vector<LineVertex> m_lines;
+    std::vector<LocalLight> m_localLights;
+    bool m_temporalAA = false;
 
     Camera m_camera;
     glm::mat4 m_view{1.0f};

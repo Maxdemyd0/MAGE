@@ -353,6 +353,8 @@ bool Renderer::VulkanRasterAvailable() const { return m_vkRaster && m_vkRaster->
 void Renderer::PrepareVulkanFrame() {
     const glm::mat4 lightVP = ComputeLightViewProjection();
     m_vkRaster->SetShadows(lighting.shadows, &lightVP[0][0], m_shadowSize);
+    m_vkRaster->SetTemporalAA(m_temporalAA);
+    m_vkRaster->SetLocalLights(m_localLights.data(), static_cast<uint32_t>(m_localLights.size()));
     static_assert(sizeof(LineVertex) == 24);
     m_vkRaster->SetDebugLines(m_lines.empty() ? nullptr : &m_lines[0].position.x, static_cast<uint32_t>(m_lines.size()));
     if (environment && environment->enabled) {
@@ -605,6 +607,8 @@ void Renderer::DestroyRenderTarget(RenderTarget& rt) {
 }
 
 // ============================================================================ Frame
+void Renderer::SubmitLight(const LocalLight& light) { m_localLights.push_back(light); }
+
 void Renderer::BeginFrame(const Camera& camera, int width, int height) {
     m_camera = camera;
     m_width = std::max(width, 1);
@@ -615,6 +619,7 @@ void Renderer::BeginFrame(const Camera& camera, int width, int height) {
     m_frustum.Extract(m_viewProj);
     m_commands.clear();
     m_lines.clear();
+    m_localLights.clear();
     const RenderStats previous = m_stats;
     m_stats = RenderStats{};
     if (m_vulkanDisplay) { // the UI is built before the Vulkan frame is recorded: it shows the last frame's numbers

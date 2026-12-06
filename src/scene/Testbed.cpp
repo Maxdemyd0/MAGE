@@ -445,6 +445,8 @@ void Testbed::DrawPathTracerWindow(Engine& engine, bool* open) {
         ImGui::SliderInt("Samples / pixel / frame", &s.samplesPerPixel, 1, 16);
         ImGui::SliderFloat("Render scale", &s.renderScale, 0.25f, 1.0f, "%.2f");
         ImGui::Checkbox("Emissive light sampling (NEE + MIS)", &s.lightSampling);
+        ImGui::Checkbox("Pick emitters by distance / orientation", &s.spatialLightSelection);
+        ImGui::SliderInt("Light samples / shading point", &s.lightSamples, 1, 8);
         ImGui::SliderFloat("Firefly clamp", &s.fireflyClamp, 1.0f, 1000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
     }
     if (ImGui::CollapsingHeader("Denoiser (SVGF-style)")) {

@@ -35,6 +35,8 @@ struct PathTracerSettings {
     int samplesPerPixel = 1;
     float renderScale = 1.0f;          // fraction of the output resolution that is traced
     bool lightSampling = true;         // next-event estimation of emissive surfaces (+ MIS)
+    bool spatialLightSelection = true; // pick emitters by power / distance / orientation (many-light scenes); false: by power only
+    int lightSamples = 2;              // emitter samples per shading point with spatial selection (1..8; the cost grows with it)
     float fireflyClamp = 64.0f;        // max luminance of an indirect sample (radiance units)
 
     // Denoiser
