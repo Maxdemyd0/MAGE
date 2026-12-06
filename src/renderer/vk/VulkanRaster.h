@@ -26,6 +26,7 @@ namespace mage {
 
 class Camera;
 class MeshLibrary;
+class TextureLibrary;
 struct DrawCommand;
 struct LightingSettings;
 
@@ -39,9 +40,10 @@ struct VulkanRasterStats {
     uint32_t culled = 0;
     uint32_t skipped = 0;            // commands this backend cannot draw yet (skinned meshes)
     uint32_t drawCalls = 0;          // indirect draws recorded (one per mesh x cull mode)
-    uint32_t residentMeshes = 0;
+    uint32_t residentMeshes = 0, residentTextures = 0;
     uint64_t uploadedBytes = 0;
     uint32_t pendingUploads = 0;     // staging transfers still in flight
+    uint32_t shadowCasters = 0;
     uint32_t livePasses = 0, culledPasses = 0, barriers = 0;
     uint32_t pipelines = 0;
     uint32_t descriptorPools = 0;
@@ -64,6 +66,12 @@ public:
     bool Init(const std::filesystem::path& shaderDirectory, vk::Context* shared = nullptr, std::string* error = nullptr, bool presentToWindows = false);
     void Shutdown();
     bool Available() const;
+
+    // Textures referenced by materials are uploaded on first use from the library's CPU mip chains (set once, must outlive the backend).
+    void SetTextureLibrary(const TextureLibrary* textures);
+    // Sun shadow map for the next frames: 'lightViewProj' is the 16 column-major floats of the OpenGL-convention
+    // (clip z -1..1) light view-projection used by the GL renderer; commands with castShadows write the map.
+    void SetShadows(bool enabled, const float* lightViewProj, int mapSize = 2048);
 
     // Renders the draw list into an RGBA8 image (top row first) and reads it back (synchronous).
     bool RenderToImage(const std::vector<DrawCommand>& commands, const MeshLibrary& meshes, const Camera& camera,

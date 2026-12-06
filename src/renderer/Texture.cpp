@@ -67,17 +67,19 @@ TextureHandle TextureLibrary::Add(const std::string& name, int width, int height
     t.name = name;
     t.srgb = srgb;
     t.mips = BuildMipChain(width, height, std::move(rgba), srgb);
-    glGenTextures(1, &t.gl);
-    glBindTexture(GL_TEXTURE_2D, t.gl);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    for (size_t i = 0; i < t.mips.size(); ++i)
-        glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(i), static_cast<GLint>(srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8), t.mips[i].width,
-                     t.mips[i].height, 0, GL_RGBA, GL_UNSIGNED_BYTE, t.mips[i].rgba.data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR_MIPMAP_LINEAR));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_REPEAT));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(GL_REPEAT));
-    glBindTexture(GL_TEXTURE_2D, 0);
+    if (glGenTextures) { // headless (Vulkan only / tests): the CPU mip chain is all the Vulkan backends need
+        glGenTextures(1, &t.gl);
+        glBindTexture(GL_TEXTURE_2D, t.gl);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        for (size_t i = 0; i < t.mips.size(); ++i)
+            glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(i), static_cast<GLint>(srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8), t.mips[i].width,
+                         t.mips[i].height, 0, GL_RGBA, GL_UNSIGNED_BYTE, t.mips[i].rgba.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR_MIPMAP_LINEAR));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_REPEAT));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(GL_REPEAT));
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
     const auto handle = static_cast<TextureHandle>(m_textures.size());
     m_textures.push_back(std::move(t));
     m_byName[Key(name, srgb)] = handle;
@@ -90,7 +92,7 @@ TextureHandle TextureLibrary::Find(const std::string& name, bool srgb) const {
 }
 
 void TextureLibrary::Destroy() {
-    for (Texture& t : m_textures) if (t.gl) glDeleteTextures(1, &t.gl);
+    for (Texture& t : m_textures) if (t.gl && glDeleteTextures) glDeleteTextures(1, &t.gl);
     m_textures.clear();
     m_byName.clear();
 }

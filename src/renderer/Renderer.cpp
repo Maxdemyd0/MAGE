@@ -305,18 +305,14 @@ void WriteBmpTopDown(const std::string& path, const std::vector<uint8_t>& rgba, 
 
 void Renderer::EndFrame(uint32_t targetFramebuffer) {
     // GL / Vulkan parity capture (MAGE_VK_PARITY=<file prefix>): renders one frame with both backends, writes
-    // <prefix>_gl.bmp, <prefix>_vk.bmp and <prefix>_diff.bmp and logs the difference. Shadows are off for both
-    // (the Vulkan backend has none yet) so the comparison measures what is ported.
+    // <prefix>_gl.bmp, <prefix>_vk.bmp and <prefix>_diff.bmp and logs the difference.
     static const char* parityPrefix = std::getenv("MAGE_VK_PARITY");
     const bool environmentPath = environment && environment->enabled;
     if (!parityPrefix || m_parityDone || m_frameIndex < 20 || !VulkanRasterAvailable() || (pathTracing && PathTracingAvailable()) || environmentPath) {
         EndFrameGl(targetFramebuffer);
         return;
     }
-    const bool shadows = lighting.shadows;
-    lighting.shadows = false;
     EndFrameGl(targetFramebuffer);
-    lighting.shadows = shadows;
     m_parityDone = true;
 
     const int w = m_width, h = m_height;
@@ -327,9 +323,7 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     std::vector<uint8_t> glTop(glPixels.size());
     for (int y = 0; y < h; ++y) std::copy_n(&glPixels[static_cast<size_t>(h - 1 - y) * w * 4], static_cast<size_t>(w) * 4, &glTop[static_cast<size_t>(y) * w * 4]);
-    lighting.shadows = false;
     const bool ok = CaptureVulkan(w, h, vkPixels);
-    lighting.shadows = shadows;
     if (!ok) { Log::Warn("Vulkan parity capture failed"); return; }
     double sum = 0.0;
     size_t differing = 0;
@@ -350,14 +344,16 @@ void Renderer::EndFrame(uint32_t targetFramebuffer) {
     WriteBmpTopDown(std::string(parityPrefix) + "_gl.bmp", glTop, w, h);
     WriteBmpTopDown(std::string(parityPrefix) + "_vk.bmp", vkPixels, w, h);
     WriteBmpTopDown(std::string(parityPrefix) + "_diff.bmp", diff, w, h);
-    Log::Info("Vulkan/GL parity ({}x{}, {} draws, shadows off): mean abs diff {:.2f}/255, {:.2f}% of pixels differ by more than 16", w, h,
-              m_commands.size(), meanAbs, fraction * 100.0);
+    Log::Info("Vulkan/GL parity ({}x{}, {} draws, shadows {}): mean abs diff {:.2f}/255, {:.2f}% of pixels differ by more than 16", w, h,
+              m_commands.size(), lighting.shadows ? "on" : "off", meanAbs, fraction * 100.0);
 }
 
 bool Renderer::VulkanRasterAvailable() const { return m_vkRaster && m_vkRaster->Available(); }
 
 bool Renderer::CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba) {
     if (!VulkanRasterAvailable()) return false;
+    const glm::mat4 lightVP = ComputeLightViewProjection();
+    m_vkRaster->SetShadows(lighting.shadows, &lightVP[0][0], m_shadowSize);
     return m_vkRaster->RenderToImage(m_commands, m_meshes, m_camera, lighting, width, height, rgba, frustumCulling);
 }
 
@@ -413,7 +409,8 @@ bool Renderer::Init(const std::filesystem::path& shaderDirectory, bool enablePat
         m_vkContext = std::make_shared<vk::Context>();
         std::string vkError;
         if (VulkanRaster::CreateSharedContext(*m_vkContext, vkError, false, true) && m_vkRaster->Init(shaderDirectory, m_vkContext.get(), &vkError)) {
-            Log::Info("Vulkan raster backend ready (shadow/texture/skinned parity pending; OpenGL remains the display path)");
+            m_vkRaster->SetTextureLibrary(&m_textures);
+            Log::Info("Vulkan raster backend ready (shadow / environment parity pending; OpenGL remains the display path)");
         } else {
             Log::Info("Vulkan raster backend unavailable: {}", vkError);
             m_vkRaster.reset();

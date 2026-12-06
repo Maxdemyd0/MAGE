@@ -93,9 +93,9 @@ Tests: `MAGE_VulkanRasterTests` (ctest `vulkan_raster`, 58 checks; GPU parts pri
 | PBR meshes (sun GGX + hemispheric ambient + fog + ACES, checker, emissive, double sided) | Implemented and verified | GL/Vulkan parity capture (`MAGE_VK_PARITY=<prefix>`, shadows off for both): testbed 1280x720, 778 draws, mean abs diff 0.02/255, 0.01 % of pixels differ > 16 (`docs/m3/vk_parity_*.png`). |
 | Procedural sky + sun disc | Implemented and verified | Same parity capture. |
 | Off-screen target + readback | Implemented and verified | `RenderToImage`, `Renderer::CaptureVulkan`. |
-| Shadow maps | Not implemented | Parity captures disable shadows on both sides. |
-| Textures (base colour, metal-rough, normal, emissive, alpha cutout) | Not implemented | Materials with textures render with factors only. |
-| Skinned meshes | Not implemented | Skipped and counted (`skipped`). |
+| Shadow maps (sun, 2048, 3x3 PCF, alpha-cutout casters, skinned casters) | Implemented and verified | Graph pass `shadow` + comparison sampler; GL/Vulkan parity capture with shadows on: 1280x720, 778 draws, mean abs diff 0.03/255, 0.03 % pixels > 16 (`docs/m3/vk_parity_shadows_*.png`); unit test checks a cube shadow. Cascades / local shadows belong to the lighting step. |
+| Textures (base colour, metal-rough, normal, emissive, alpha cutout) | Implemented; sampling and cutout verified by test, normal map and metal-rough maps unverified | Bindless 1024-slot update-after-bind array, textures uploaded on first use from the CPU mip chain (async), trilinear repeat. Test: split-colour texture renders un-mirrored, alpha cutout discards. Normal-map path (derivative frame with the flipped-viewport sign fix) has no screenshot comparison because the testbed has no normal-mapped materials. |
+| Skinned meshes | Implemented and verified | Per-frame vertex streaming into a dynamic buffer, one draw per skinned instance (baseVertex), culled like the rest, shadow casters. Test: streamed geometry renders pixel-identical to the same vertices as a static mesh. No animated-character screenshot comparison with GL yet. |
 | Environment path (HDR weather materials, water, vegetation, particles, composite fog) | Not implemented | Parity capture is skipped when the environment is active. |
 | Debug lines (physics debug), ImGui | Not implemented | ImGui still uses the OpenGL backend. |
 | Editor viewport target | Not implemented | |

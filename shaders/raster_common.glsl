@@ -13,6 +13,8 @@ layout(std140, set = 0, binding = 0) uniform FrameData {
     vec4 groundAmb;     // rgb ground colour, w ambient intensity
     vec4 planes[6];     // frustum planes (world space, inside = positive)
     uvec4 counts;       // x = instance count
+    mat4 lightViewProj; // Vulkan clip space of the sun shadow camera
+    vec4 shadowParams;  // x enabled, y texel size
 } frame;
 
 struct Instance {
@@ -20,10 +22,11 @@ struct Instance {
     vec4 normalCol0, normalCol1, normalCol2;
     vec4 albedoMetal;   // rgb albedo, a metallic
     vec4 emissiveRough; // rgb emissive, a roughness
-    vec4 params;        // x checker scale, y alpha
+    vec4 params;        // x checker scale, y alpha, z normal scale, w alpha cutoff
     vec4 boundsCenter;  // world AABB centre
     vec4 boundsExtent;  // world AABB half extent
     uvec4 info;         // x draw index
+    uvec4 tex;          // base colour, metal-rough, normal, emissive texture indices
 };
 
 layout(std430, set = 0, binding = 1) readonly buffer Instances { Instance instances[]; };

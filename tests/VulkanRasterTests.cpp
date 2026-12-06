@@ -6,6 +6,7 @@
 #include "core/Camera.h"
 #include "raytracing/PathTracer.h"
 #include "renderer/Renderer.h"
+#include "renderer/Texture.h"
 #include "renderer/vk/RenderGraph.h"
 #include "renderer/vk/VulkanRaster.h"
 
@@ -130,7 +131,7 @@ void TestGpu(const std::filesystem::path& shaders) {
     CHECK(red.r > red.g * 2 && red.r > red.b * 2);          // the red cube is where the camera looks
     const Rgba floor = Pixel(img, W, 20, H - 6);
     CHECK(floor.r > 10 && std::abs(floor.r - floor.b) < 40); // grey checkered floor, lit by the sun
-    CHECK(raster.Stats().drawn == 3 && raster.Stats().drawCalls == 3 && raster.Stats().livePasses == 4);
+    CHECK(raster.Stats().drawn == 3 && raster.Stats().drawCalls == 3 && raster.Stats().livePasses == 5);
     CHECK(raster.Stats().gpuMs > 0.0);
 
     // Deterministic: the same frame renders identical pixels.
@@ -191,6 +192,94 @@ void TestGpu(const std::filesystem::path& shaders) {
     withSkin[1].skinned = &skin;
     CHECK(raster.RenderToImage(withSkin, meshes, cam, light, W, H, img));
     CHECK(raster.Stats().skipped == 1);
+
+    // ---- textures (bindless array, uploaded on first use) ----
+    {
+        TextureLibrary textures;
+        textures.CreateDefaults();
+        raster.SetTextureLibrary(&textures);
+        std::vector<uint8_t> px(64 * 64 * 4);
+        std::vector<uint8_t> cut(64 * 64 * 4);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const size_t i = (static_cast<size_t>(y) * 64 + x) * 4;
+                const bool left = x < 32;
+                px[i] = 0; px[i + 1] = left ? 255 : 0; px[i + 2] = left ? 0 : 255; px[i + 3] = 255;
+                cut[i] = cut[i + 1] = cut[i + 2] = 255; cut[i + 3] = left ? 0 : 255;
+            }
+        const TextureHandle split = textures.Add("split", 64, 64, px, false), cutout = textures.Add("cutout", 64, 64, cut, false);
+        CHECK(split != 0 && cutout != 0);
+        Camera top;
+        top.position = {0, 8, 0.001f};
+        top.target = {0, 0, 0};
+        LightingSettings flat = light;
+        flat.fogDensity = 0.0f;
+        std::vector<DrawCommand> quad = {MakeCommand(plane, {0, 0, 0}, {8, 1, 8}, {1, 1, 1})};
+        quad[0].material.baseColorTexture = split;
+        CHECK(raster.RenderToImage(quad, meshes, top, flat, W, H, img));
+        CHECK(raster.Stats().residentTextures == 1);
+        const Rgba l = Pixel(img, W, W / 2 - 25, H / 2), r = Pixel(img, W, W / 2 + 25, H / 2);
+        std::printf("  textured plane: left %d,%d,%d  right %d,%d,%d\n", l.r, l.g, l.b, r.r, r.g, r.b);
+        CHECK(l.g > l.b * 3 && r.b > r.g * 3);                      // base colour texture is sampled (not swapped / mirrored)
+        quad[0].material.baseColorTexture = cutout;
+        quad[0].material.alphaCutoff = 0.5f;
+        CHECK(raster.RenderToImage(quad, meshes, top, flat, W, H, img));
+        const Rgba cl = Pixel(img, W, W / 2 - 25, H / 2), cr = Pixel(img, W, W / 2 + 25, H / 2);
+        std::printf("  cutout: left %d,%d,%d  right %d,%d,%d\n", cl.r, cl.g, cl.b, cr.r, cr.g, cr.b);
+        CHECK(cr.r > cl.r + 40);                                    // alpha cutout: the left half is discarded (background shows through)
+        CHECK(raster.Stats().residentTextures == 2);
+        raster.SetTextureLibrary(nullptr);
+    }
+
+    // ---- sun shadow map: a cube casts a shadow on the floor; shadows off renders the same frame brighter there ----
+    {
+        std::vector<DrawCommand> shadowScene = {MakeCommand(plane, {0, 0, 0}, {40, 1, 40}, {0.8f, 0.8f, 0.8f}), MakeCommand(cube, {0, 1.5f, 0}, {3, 3, 3}, {0.8f, 0.8f, 0.8f})};
+        const glm::vec3 L = glm::normalize(light.sunDirection);
+        const glm::mat4 lightVP = glm::ortho(-30.0f, 30.0f, -30.0f, 30.0f, 1.0f, 600.0f) * glm::lookAt(L * 250.0f, glm::vec3(0), glm::vec3(0, 1, 0));
+        Camera above;
+        above.position = {0, 30, -18};
+        above.target = {0, 0, 0};
+        std::vector<uint8_t> on, off;
+        raster.SetShadows(true, &lightVP[0][0], 2048);
+        CHECK(raster.RenderToImage(shadowScene, meshes, above, light, W, H, on));
+        CHECK(raster.Stats().shadowCasters == 2);
+        raster.SetShadows(false, &lightVP[0][0], 2048);
+        CHECK(raster.RenderToImage(shadowScene, meshes, above, light, W, H, off));
+        CHECK(raster.Stats().shadowCasters == 0);
+        int darker = 0, brighter = 0;
+        for (size_t i = 0; i < on.size(); i += 4) {
+            const int d = int(off[i]) - int(on[i]);
+            if (d > 25) ++darker;
+            if (d < -4) ++brighter;
+        }
+        std::printf("  shadow: %d pixels darker with shadows on, %d brighter\n", darker, brighter);
+        CHECK(darker > 100 && brighter == 0);
+    }
+
+    // ---- skinned (per-frame streamed) geometry equals the same vertices drawn as a static mesh ----
+    {
+        const MeshData* cubeData = meshes.GetData(cube);
+        std::vector<Vertex> moved = cubeData->vertices;
+        for (Vertex& v : moved) v.position.x += 3.0f;
+        SkinnedGeometry skin;
+        skin.id = 7;
+        skin.version = 1;
+        skin.vertices = &moved;
+        skin.bounds = meshes.Get(cube)->bounds;
+        skin.bounds.min.x += 3.0f;
+        skin.bounds.max.x += 3.0f;
+        std::vector<DrawCommand> a = {MakeCommand(cube, {0, 1, 0}, {2, 2, 2}, {0.2f, 0.7f, 0.9f})}, b = a;
+        a[0].skinned = &skin;
+        // scale applies to the model matrix, so the streamed vertices (+3 in local x) land at x = 6 in world space
+        b[0].model = glm::scale(glm::translate(glm::mat4(1.0f), {6, 1, 0}), glm::vec3(2.0f));
+        std::vector<uint8_t> imgA, imgB;
+        cam.target = {3, 1, 0};
+        CHECK(raster.RenderToImage(a, meshes, cam, light, W, H, imgA));
+        CHECK(raster.Stats().drawn == 1 && raster.Stats().skipped == 0);
+        CHECK(raster.RenderToImage(b, meshes, cam, light, W, H, imgB));
+        CHECK(imgA == imgB);
+        cam.target = {0.0f, 1.0f, 0.0f};
+    }
 
     // Descriptor sets are recycled every frame (no pool growth after the first frames).
     const uint32_t pools = raster.Stats().descriptorPools;
