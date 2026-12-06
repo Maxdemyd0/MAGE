@@ -7,8 +7,11 @@
 5. **Audio**: city events exist but the audio engine is not driven by them.
 6. **Pedestrians** use a 7-part articulated figure, not the engine's rigged character path.
 7. **Streaming**: entity streaming only. All ~1970 static entities exist for the session; not suited to a large city yet.
-8. **Rebuild memory**: every city rebuild (editor Apply, soak) uploads the meshes again and the mesh library has no removal, so repeated rebuilds grow memory. See BENCHMARK_REPORT.md for the measured effect.
-9. **Platforms**: only Windows was run. The Linux script is untested; macOS not attempted.
+8. **Memory**: the 60-minute soak still shows slow private-memory growth after warm-up (+43 MB in 50 minutes, decelerating, not flat). The per-rebuild mesh leak was fixed. See BENCHMARK_REPORT.md. No claim of "no leak".
+9. **Platforms**: only Windows was run on real hardware. On Linux the project builds in an Ubuntu 24.04 container, the headless city suites pass and the launcher falls back to OpenGL under software rendering; display/GPU tests and real-GPU Linux were not verified. macOS not attempted.
 10. **Chase camera** in the car has no collision test.
 11. **Autowalk** enter-car test is timing dependent after kinematic AI bodies were added; use `--city-in-car --autodrive` for driving captures.
 12. GL screenshots are not bit-identical to Vulkan (0.3-1.0/255 mean difference; rain is random).
+13. **Gameplay branch not merged**: articulated characters, vehicle entry/exit, AI/player vehicle ownership transfer, camera polish and physical interactions exist on `m3/gameplay`; a trial merge builds and passes 21/21 tests (`docs/M3_GAMEPLAY_MERGE_TRIAL.md`) but is awaiting CEO approval, so this package's screenshots, cinematic and soak are from main WITHOUT it.
+14. **Path tracing with the city** was not exercised by the soak (never toggled).
+15. **Audio, gamepad and subjective quality** were not judged by engineering; see CEO_MANUAL_CHECKLIST.md.

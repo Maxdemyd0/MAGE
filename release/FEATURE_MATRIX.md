@@ -19,8 +19,11 @@ Status words: **Done** = implemented and exercised by running it; **Partial** = 
 | Menu, Cinematic Showcase, Benchmark | Done | run |
 | City Editor (validated model + in-engine window, live rebuild) | Partial | model: 131 checks; rebuild: `--city-edit-test`; mouse interaction **unverified** |
 | Vulkan display path | Done (renderer session) | GL vs Vulkan captures within 1/255 mean difference |
-| Path tracer with the city | See BENCHMARK_REPORT.md (soak toggles it) | - |
-| One-click launchers | Windows done; Linux script **untested** | Windows run exit 0 |
+| Path tracer with the city | Not verified (soak never toggled it) | - |
+| One-click launchers | Windows done; Linux script exercised only in a software-rendered container (Vulkan failed, OpenGL fallback worked) | Windows run exit 0 on the final main build; Docker test `tools/docker/test-launcher.sh` |
+| 60-minute soak | Done, no crash; slow residual private-memory growth (+43 MB / 50 min after warm-up) | `docs/m3/city_soak_60min.csv`, `tools/analyze_soak.py` |
+| Gameplay layer (characters, vehicle entry/exit, AI<->player ownership, cameras, interactions) | **Not in main**; trial merge builds, 21/21 tests, city gameplay check PASS | `docs/M3_GAMEPLAY_MERGE_TRIAL.md`; awaiting CEO approval |
+| Real-time cinematic (86 s) | Done (screen recording of the live showcase) | `release/video/` |
 | Audio from city events | Not done (components/events only) | - |
 | Pedestrian rigged animation, ragdoll, vehicle damage | Not done | - |
 | Geometry chunk streaming (all static entities stay loaded) | Not done | fine for one district |
