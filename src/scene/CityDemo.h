@@ -40,6 +40,8 @@ public:
         float clockScale = 0.0f;       // sim seconds of clock per real second (0 = frozen clock)
         float rain = 0.0f;
         float showcaseStart = 0.0f;    // seconds into the showcase / benchmark route (screenshots of a given shot)
+        bool hasPlayerStart = false;   // --city-player x z: start the on-foot player there (car stays on Main Street)
+        float playerStartX = 0.0f, playerStartZ = 0.0f;
         bool startInCar = false;       // Explore starts inside the car (driving captures)
         bool openEditor = false;       // start with the editor window and top-down editor camera
         bool editSelfTest = false;     // --city-edit-test: edit the city through CityEditor, rebuild it live and log the outcome

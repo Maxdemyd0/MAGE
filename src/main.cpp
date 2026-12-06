@@ -100,7 +100,8 @@ int main(int argc, char** argv) {
     glm::vec3 fixedCameraPos{0.0f}, fixedCameraTarget{0.0f};
     bool cityMode = false;                   // --city
     bool cityEditTest = false, cityOpenEditor = false, cityInCar = false;
-    float cityStart = 0.0f;
+    float cityStart = 0.0f, cityPlayerX = 0.0f, cityPlayerZ = 0.0f;
+    bool cityHasPlayer = false;
     std::string cityModeArg = "menu", cityFile;
     int cityVehicles = -1, cityPeds = -1;
     double cityHour = -1.0;
@@ -159,6 +160,7 @@ int main(int argc, char** argv) {
         else if (arg == "--city-edit-test") cityEditTest = true;
         else if (arg == "--city-editor") cityOpenEditor = true;
         else if (arg == "--city-in-car") cityInCar = true;
+        else if (arg == "--city-player" && i + 2 < argc) { cityHasPlayer = true; cityPlayerX = static_cast<float>(std::atof(argv[i + 1])); cityPlayerZ = static_cast<float>(std::atof(argv[i + 2])); i += 2; }
         else if (arg == "--city-start" && i + 1 < argc) cityStart = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--city-vehicles" && i + 1 < argc) cityVehicles = std::clamp(std::atoi(argv[++i]), 0, 600);
         else if (arg == "--city-peds" && i + 1 < argc) cityPeds = std::clamp(std::atoi(argv[++i]), 0, 1200);
@@ -235,6 +237,9 @@ int main(int argc, char** argv) {
         co.editSelfTest = cityEditTest;
         co.openEditor = cityOpenEditor;
         co.startInCar = cityInCar;
+        co.hasPlayerStart = cityHasPlayer;
+        co.playerStartX = cityPlayerX;
+        co.playerStartZ = cityPlayerZ;
         co.showcaseStart = cityStart;
         if (citySeed >= 0) co.seed = static_cast<uint64_t>(citySeed);
         if (!city.Prepare(engine, testbed, co)) return 1;

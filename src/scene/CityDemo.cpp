@@ -94,7 +94,7 @@ bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options)
     testbed.customSpawn = true;
     testbed.spawnPosition = glm::vec3(130.0f, 0.75f, 193.0f);
     testbed.spawnYawDegrees = 90.0f;
-    testbed.playerOffset = glm::vec3(0.5f, 0.0f, 3.6f);
+    testbed.playerOffset = options.hasPlayerStart ? glm::vec3(options.playerStartX - 130.0f, 0.0f, options.playerStartZ - 193.0f) : glm::vec3(0.5f, 0.0f, 3.6f);
     return true;
 }
 
