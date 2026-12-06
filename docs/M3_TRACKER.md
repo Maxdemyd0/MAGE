@@ -8,7 +8,7 @@ Directive text: the Milestone 3 brief (sections 1-17). This file is the resume p
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Release build + 7 ctest suites | Implemented and verified | 7/7 at commit e8aa7ff |
-| Debug build + tests | Pending | see `build/ctest_debug_m3.log` |
+| Debug build + tests | Implemented and verified | 7/7 pass (170 s) at c1796d0 |
 | Raster "505 -> 360 FPS" regression | Not a regression (methodology) | M2's 505 FPS came from `--env-demo --autoplay --raster --resolution 2560x1440 --no-vsync`. Re-running that exact command on M2.1 code gives **510 FPS**. The 360 figure came from the new `--benchmark` run (fixed demo camera, 30 s, with the soak/stream hooks and per-frame recording), a different and heavier workload. |
 | PT "180 -> 161 traced FPS" regression | Not a regression (methodology) | Same autoplay command for path tracing at 1920x1080: **191 traced FPS** (GPU 4.96 ms) vs 180 in M2. |
 | Stress traced-FPS = 0 | Fixed, verified | Cause: `--stream-test` toggles the renderer to raster at 30 s, so the quit-time read saw raster. `--benchmark` now keeps the last traced FPS seen while path traced (`src/main.cpp`). A 15 s stress run read 247 traced FPS. |
