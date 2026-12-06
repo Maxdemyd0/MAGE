@@ -810,6 +810,45 @@ void TestPost(const std::filesystem::path& shaders) {
     const int ground = Luma(Pixel(adapted, W, W / 2, H - 20)), groundPlain = Luma(Pixel(plain, W, W / 2, H - 20));
     std::printf("  auto exposure: dark ground %d -> %d\n", groundPlain, ground);
     CHECK(ground > groundPlain + 25);
+    // Ambient occlusion: the ground right next to a sphere is darker than open ground, the open ground is unchanged.
+    post.autoExposure = false;
+    post.adaptation = 0.05f;
+    LightingSettings day = night;
+    day.ambientIntensity = 0.5f;
+    day.skyZenith = glm::vec3(0.12f, 0.15f, 0.2f);
+    day.skyHorizon = glm::vec3(0.18f, 0.2f, 0.22f);
+    day.groundColor = glm::vec3(0.5f);
+    std::vector<DrawCommand> ball = {scene[0], MakeCommand(sphere, {0, 1.0f, 0}, {2, 2, 2}, {0.5f, 0.5f, 0.5f})};
+    Camera top = cam;
+    top.position = {0.0f, 9.0f, -4.0f};
+    top.target = {0.0f, 0.0f, 0.0f};
+    auto project = [&](const glm::vec3& w, int& px, int& py) {
+        const glm::vec4 c = top.Projection(static_cast<float>(W) / H) * top.View() * glm::vec4(w, 1.0f);
+        px = static_cast<int>((c.x / c.w * 0.5f + 0.5f) * W);
+        py = static_cast<int>((1.0f - (c.y / c.w * 0.5f + 0.5f)) * H);
+    };
+    std::vector<uint8_t> aoOff, aoOn;
+    post.ssao = false;
+    raster.SetPost(post);
+    CHECK(raster.RenderToImage(ball, meshes, top, day, W, H, aoOff));
+    post.ssao = true;
+    post.aoRadius = 0.8f;
+    raster.SetPost(post);
+    CHECK(raster.RenderToImage(ball, meshes, top, day, W, H, aoOn));
+    // The darkening is strongest in the crease where the sphere meets the ground: look for the largest drop around the ball.
+    int cx, cy, fx, fy;
+    project({0.0f, 0.0f, 0.0f}, cx, cy);
+    project({7.0f, 0.0f, 3.0f}, fx, fy);
+    int maxDrop = 0;
+    for (int dy = -45; dy <= 45; ++dy)
+        for (int dx = -45; dx <= 45; ++dx)
+            maxDrop = std::max(maxDrop, Luma(Pixel(aoOff, W, cx + dx, cy + dy)) - Luma(Pixel(aoOn, W, cx + dx, cy + dy)));
+    const int openOff = Luma(Pixel(aoOff, W, fx, fy)), openOn = Luma(Pixel(aoOn, W, fx, fy));
+    std::printf("  ssao: largest darkening around the sphere %d, open ground %d -> %d\n", maxDrop, openOff, openOn);
+    CHECK(maxDrop >= 8);
+    CHECK(std::abs(openOn - openOff) <= 2);
+    Dump("post_ssao", aoOn, W, H);
+    Dump("post_ssao_off", aoOff, W, H);
 }
 
 int main(int, char** argv) {
