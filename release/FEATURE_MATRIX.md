@@ -19,10 +19,13 @@ Status words: **Done** = implemented and exercised by running it; **Partial** = 
 | Menu, Cinematic Showcase, Benchmark | Done | run |
 | City Editor (validated model + in-engine window, live rebuild) | Partial | model: 131 checks; rebuild: `--city-edit-test`; mouse interaction **unverified** |
 | Vulkan display path | Done (renderer session) | GL vs Vulkan captures within 1/255 mean difference |
-| Path tracer with the city | See BENCHMARK_REPORT.md (soak toggles it) | - |
-| One-click launchers | Windows done; Linux script **untested** | Windows run exit 0 |
-| Audio from city events | Partial | Footstep and impact dispatch runs in the engine; audible output pending |
-| Skeletal pedestrians, player ragdoll and cosmetic vehicle damage | Partial | Engine and physics tests; content and platform validation remain |
+| Path tracer with the city | Verified for a custom path-traced showcase sequence; the 60-minute soak did not toggle it | `docs/M3_GAMEPLAY_REPORT.md` |
+| One-click launchers | Windows done; Linux launcher exercised only in a software-rendered container (Vulkan failed, OpenGL fallback worked) | `tools/docker/test-launcher.sh` |
+| 60-minute city soak | Done; residual private-memory growth (+43 MB / 50 min after warm-up) | `docs/m3/city_soak_60min.csv`, `tools/analyze_soak.py` |
+| Gameplay layer (characters, vehicle entry/exit, AI/player ownership, cameras, interactions) | Complete on `m3/gameplay`; latest trial merge builds and 21/21 tests pass, awaiting device checks and approval | `docs/M3_GAMEPLAY_REPORT.md` |
+| Real-time cinematic (86 s) | Done; live showcase recording | `release/video/` |
+| Audio from city events | Partial; footstep and impact events dispatch, audible output pending | `docs/M3_GAMEPLAY_REPORT.md` manual checklist |
+| Skeletal pedestrians, ragdoll and vehicle damage feedback | Partial; constrained mannequin ragdoll and cosmetic damage; content validation remains | Gameplay tests and report limitations |
 | Geometry chunk streaming (all static entities stay loaded) | Not done | fine for one district |
 | Textures / baked lighting / authored art | Not done (procedural, flat colour) | - |
 | Linux / macOS | Not verified | - |

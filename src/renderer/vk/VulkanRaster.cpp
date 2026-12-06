@@ -771,6 +771,7 @@ void VulkanRaster::Impl::Shutdown() {
         ctx->DestroyBuffer(s.spotUbo);
         ctx->DestroyBuffer(s.spotVisible);
         ctx->DestroyBuffer(s.spotCommands);
+        ctx->DestroyBuffer(s.ptStaging);
         ctx->DestroyImage(s.fieldImage);
         s = Slot{};
     }

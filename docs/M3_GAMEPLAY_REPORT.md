@@ -152,6 +152,8 @@ Use `--gl` for the OpenGL run. For engine frame capture, add `--resolution 960x5
 
 The integration preview was advanced through main `0dd65ac` and built in Release. Its gameplay OpenGL and Vulkan checks, city integration and city tooling tests all passed (4/4, 23.37 seconds). A forced rebuild soak completed three 10-second rebuild intervals (4,821 frames, 33.8 seconds simulated); private memory rose from 796.7 MB to 803.4 MB between the first and third samples. `tools/analyze_soak.py` reported no issues. This is a targeted integration check, not a rerun of the full suite on that later snapshot. Main had advanced to `b14516c` before that preview; the original main worktree contains uncommitted Claude work and was left untouched.
 
+The latest main snapshot also carries a separate 60-minute city soak (without the gameplay feature enabled): 3,605 seconds, six rebuilds, 360 samples and normal shutdown. Private memory grew from 1,174 MB after warm-up at five minutes to 1,214 MB at 60 minutes (+40 MB across those marks; reported full interval +43 MB after warm-up). Growth slowed but did not reach zero. A first pre-cache run rose +336 MB at a rebuild; mesh upload caching in `7345280` corrected that repeated-upload growth. This city soak is evidence for the city baseline, not a 60-minute player-in-city gameplay soak.
+
 The live Release Benchmark route used 72 traffic vehicles and 120 pedestrians at 1600 x 900. Following a three-second warm-up, the 12-second OpenGL raster sample averaged 144.0 FPS with a 7.40 ms p95 frame time. The Vulkan raster sample averaged 75.3 FPS with a 16.06 ms p95 frame time on the same machine (RTX 4070 Ti SUPER). These are observations from this shared workstation and are not delivery FPS guarantees.
 
 The gameplay closure baseline passed the full Release suite (21/21, 90.91 seconds). After merging the latest committed `main` into the disposable integration trial, Debug passed all 21 tests in 292.53 seconds and Release passed all 21 in 84.81 seconds. The formerly failing Vulkan editor smoke passed in 5.24 seconds Debug and 5.01 seconds Release. The Vulkan path-traced smoke passed in 6.17 seconds Debug and 5.96 seconds Release. C# gameplay integration, both renderer paths, physics, animation, city integration and tooling are included in those suites.
@@ -174,6 +176,8 @@ From the gameplay worktree run `./build/bin/Release/MAGE_Runtime.exe --city --ci
 
 The gameplay implementation is not merged into `main`. Trial integration branch `m3/gameplay-integration-preview` at `b3b69e3` is available for review. Merge readiness requires recorded physical gamepad and audible-output checks plus explicit director or CEO approval.
 
+
+The tested tree was also merged into `m3/gameplay` from `main` without merging the gameplay branch into `main`. Resolving that feature-branch merge retained both gameplay capture/check options and main's rebuild cadence/clean-city options in `src/main.cpp`; the release feature and limitation tables now describe the combined branch and approval state. Gameplay and main source files match the full-suite trial tree.
 
 ### Latest trial build evidence
 

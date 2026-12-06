@@ -702,6 +702,22 @@ private:
         const V3 dp = origin + a3 * ((H(seed, 34) - 0.5f) * (w - 5.0f)) + n3 * 0.07f;
         CityMeshData& dm = m_b.Mesh(dp.x, dp.z, MaterialClass::Paint);
         Builder::Quad(dm, dp - a3 * 0.7f + V3(0, 0.05f, 0), dp + a3 * 0.7f + V3(0, 0.05f, 0), dp + a3 * 0.7f + V3(0, 2.4f, 0), dp - a3 * 0.7f + V3(0, 2.4f, 0), Col(0.25f, 0.2f, 0.18f));
+        // door frame, handle, threshold step
+        m_b.Box(MaterialClass::Metal, dp + n3 * 0.04f + V3(0, 1.25f, 0) - a3 * 0.78f, {0.07f, 1.25f, 0.06f}, yaw, Col(0.12f, 0.12f, 0.14f));
+        m_b.Box(MaterialClass::Metal, dp + n3 * 0.04f + V3(0, 1.25f, 0) + a3 * 0.78f, {0.07f, 1.25f, 0.06f}, yaw, Col(0.12f, 0.12f, 0.14f));
+        m_b.Box(MaterialClass::Metal, dp + n3 * 0.04f + V3(0, 2.5f, 0), {0.85f, 0.07f, 0.06f}, yaw, Col(0.12f, 0.12f, 0.14f));
+        m_b.Box(MaterialClass::Metal, dp + n3 * 0.11f + a3 * 0.5f + V3(0, 1.05f, 0), {0.03f, 0.14f, 0.03f}, yaw, Col(0.75f, 0.7f, 0.5f));
+        m_b.Box(MaterialClass::Concrete, dp + n3 * 0.3f + V3(0, 0.04f, 0), {0.9f, 0.04f, 0.3f}, yaw, Col(0.55f, 0.55f, 0.55f));
+        // wall lantern above the door (emissive) and a planter with shrubs either side
+        m_b.Box(MaterialClass::Emissive, dp + n3 * 0.16f + V3(0, 2.75f, 0), {0.1f, 0.13f, 0.08f}, yaw, Col(1.0f, 0.8f, 0.5f) * 0.6f);
+        for (int side = -1; side <= 1; side += 2) {
+            const V3 pc = dp + a3 * (1.5f * static_cast<float>(side)) + n3 * 0.45f;
+            if (std::abs((pc - origin).x * a3.x + (pc - origin).z * a3.z) > w * 0.5f - 0.7f) continue;
+            m_b.Box(MaterialClass::Wood, pc + V3(0, 0.28f, 0), {0.5f, 0.28f, 0.28f}, yaw, Col(0.38f, 0.26f, 0.16f));
+            const float gv = 0.8f + 0.4f * H(seed, 40 + side);
+            m_b.Box(MaterialClass::Foliage, pc + V3(0, 0.75f, 0), {0.42f, 0.24f, 0.22f}, yaw, Col(0.12f, 0.35f * gv, 0.12f));
+            m_b.Box(MaterialClass::Foliage, pc + V3(0.05f, 1.0f, 0), {0.3f, 0.2f, 0.18f}, yaw + 0.5f, Col(0.16f, 0.42f * gv, 0.14f));
+        }
         (void)key;
         (void)wall;
     }

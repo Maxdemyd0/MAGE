@@ -17,7 +17,7 @@ what was measured, and - first - what is **not** done. It is updated with every 
 | Editor tools | Done: validated model (`src/city/CityEditor.*`, 131 headless checks in ctest `city_tools`) + in-engine window (F6) with a top-down camera, road / destination / signal / split / delete tools, undo/redo, save/load and live "Apply" rebuild (rebuild exercised by `--city-edit-test`; mouse interaction is **not** automatically tested) |
 | Weather / time-of-day in the live engine | Done: sim clock drives `EnvironmentSystem::SetTimeOfDay`, rain level drives weather presets (rain screenshots below) |
 | In-engine screenshots | Produced from the real engine on the OpenGL raster path and re-captured on the Vulkan display path (limitation 1); real local lights appear on Vulkan only |
-| 60-minute soak | `--city-soak` implemented; result in the "Soak" section (pending until the run finishes) |
+| 60-minute soak | Completed (3605 s, 6 rebuilds): see `release/BENCHMARK_REPORT.md` section 3 and `docs/m3/city_soak_60min.csv`; leak fixed, residual growth not zero |
 
 ## What exists
 
@@ -116,7 +116,7 @@ Files: `src/scene/CityDemo.{h,cpp}` (build, agents, modes, camera paths, stats o
 5. **Audio**: components and events only; the `AudioEngine` is not driven by the city events yet (no tire/skid/footstep surfaces).
 6. **Content quality**: procedural low-poly buildings/vehicles/pedestrians, colour quantised to 5 bits per channel, no textures, no baked lighting. Pedestrians use a 7-part articulated figure instead of the engine's rigged character/`AnimatorComponent` path. 111 candidate lots were rejected during placement (some block interiors are empty courtyards). Striped shop awnings can look like floating slabs from some angles.
 7. **Streaming is entity streaming only**: all 1850 static entities exist for the whole session (no chunk load/unload of geometry); fine for one district, not for a large city.
-8. Not run on Linux/macOS (`launch_metropolis.sh` is written but untested). The 60-minute integrated soak (`--city-soak`) is recorded in the "Soak" section below.
-9. **Rebuilds leak GPU/CPU mesh data**: `BuildCity` re-uploads meshes on every rebuild and `MeshLibrary` has no removal; the soak rebuilds every 10 minutes to measure it.
+8. Not run on Linux/macOS (`launch_metropolis.sh` is written but untested). The 60-minute integrated soak is summarised in `release/BENCHMARK_REPORT.md`.
+9. **Rebuilds leak GPU/CPU mesh data**: `BuildCity` re-uploads meshes on every rebuild and `MeshLibrary` has no removal; FIXED by reusing identical uploads across rebuilds (the soak measured +336 MB per rebuild before, about 0-13 MB after).
 10. **Visual upgrade (this pass)**: vehicles now have a tapered body, sloped greenhouse, windshield/rear/side glass with pillars, wheel arches, door seams, grille, bumpers, plates, mirrors, roof rails/taxi sign, lens parts and 3-piece wheels; buildings gained plinth, floor bands, cornice, corner pilasters, lintels/frames, tower podium/spandrels/mullion fins and an abstract emissive roof sign (all procedural, triangles 300k -> 723k). Roads/sand/concrete get wet in rain (roughness x0.32, albedo x0.62 at full wet, eased in over ~4 s; `engine_wet_roads_night.png`). Ground and road materials otherwise remain flat colour: no textures, no puddle normal maps, no signage beyond emissive blocks.
 9. `Testbed` is shared with `MAGE_Editor`; the `customSpawn` fields default to the old behaviour.

@@ -1,6 +1,6 @@
-# MAGE - Project Metropolis: investor package (DRAFT v0.1)
+# MAGE - Project Metropolis: gameplay integration preview (v0.2)
 
-A playable, living coastal city built on the MAGE engine: simulated traffic and pedestrians, time of day and weather, a drivable car, cinematic camera paths and an in-engine editor. This is a **draft prototype package**; every status below is the measured state, not a roadmap.
+A playable, living coastal city built on the MAGE engine: simulated traffic and pedestrians, time of day and weather, a drivable car, cinematic camera paths and an in-engine editor. This is a **prototype package**: art is procedural low-poly. Gameplay is included on the isolated `m3/gameplay` branch; `main` remains unchanged pending director/CEO approval and physical-device checks (see LIMITATIONS.md). Every status is the measured state, not a roadmap. Quick start: `Launch_Metropolis.bat` (Windows) or `./launch_metropolis.sh` (Linux, minimally tested).
 
 | File | Contents |
 | --- | --- |
@@ -8,6 +8,10 @@ A playable, living coastal city built on the MAGE engine: simulated traffic and 
 | [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) | frame rates, sim cost, 60-minute soak (memory, heap) |
 | [LIMITATIONS.md](LIMITATIONS.md) | what is weak or missing |
 | [CONTROLS.md](CONTROLS.md) | launch + keys |
+| [TECHNOLOGY_OVERVIEW.md](TECHNOLOGY_OVERVIEW.md) | investor summary |
+| [CEO_MANUAL_CHECKLIST.md](CEO_MANUAL_CHECKLIST.md) | audio, gamepad and visual-quality checks that need a human |
+| [ATTRIBUTION.md](ATTRIBUTION.md) | asset provenance (all procedural / original) |
+| `video/` | 86 s real-time cinematic (screen recording of the showcase) |
 | `screenshots/` | captures produced by the running engine (not mock-ups) |
 
 Detailed engineering notes: `docs/M3_INTEGRATION_REPORT.md`, `docs/M3_TRACKER.md`. Art provenance: `assets/city/ATTRIBUTION.md` (all procedural / original).
