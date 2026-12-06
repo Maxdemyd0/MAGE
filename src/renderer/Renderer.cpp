@@ -354,6 +354,8 @@ bool Renderer::CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba) 
     if (!VulkanRasterAvailable()) return false;
     const glm::mat4 lightVP = ComputeLightViewProjection();
     m_vkRaster->SetShadows(lighting.shadows, &lightVP[0][0], m_shadowSize);
+    static_assert(sizeof(LineVertex) == 24);
+    m_vkRaster->SetDebugLines(m_lines.empty() ? nullptr : &m_lines[0].position.x, static_cast<uint32_t>(m_lines.size()));
     return m_vkRaster->RenderToImage(m_commands, m_meshes, m_camera, lighting, width, height, rgba, frustumCulling);
 }
 

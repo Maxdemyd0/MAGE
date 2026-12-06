@@ -225,7 +225,7 @@ struct VulkanRaster::Impl {
         VkSemaphore acquire = VK_NULL_HANDLE;
         VkQueryPool queries = VK_NULL_HANDLE;
         bool inFlight = false, timed = false;
-        vk::Buffer instances, commands, ubo, visible, dynamicVertices, shadowVisible, shadowCommands;
+        vk::Buffer instances, commands, ubo, visible, dynamicVertices, shadowVisible, shadowCommands, lines;
         DescriptorAllocator descriptors;
         uint32_t drawCount = 0, instanceCount = 0;
     };
@@ -234,6 +234,7 @@ struct VulkanRaster::Impl {
 
     // targets
     vk::Image hdr, depth, ldr, shadowMap;
+    std::vector<float> debugLines;
     bool shadowsEnabled = false;
     glm::mat4 lightViewProjGl{1.0f};
     int shadowSize = 2048;
@@ -400,22 +401,26 @@ VkPipeline VulkanRaster::Impl::GetPipeline(const std::string& key, VkFormat colo
         vkDestroyShaderModule(ctx->device, cs, nullptr);
     } else {
         const bool shadow = key.rfind("shadow", 0) == 0;
+        const bool line = key == "line";
         const bool mesh = key.rfind("mesh", 0) == 0 || shadow;
-        VkShaderModule vs = LoadShader(shadow ? "raster_shadow.vert" : mesh ? "raster_mesh.vert" : "raster_fullscreen.vert");
-        VkShaderModule fs = LoadShader(shadow ? "raster_shadow.frag" : mesh ? "raster_mesh.frag" : key == "sky" ? "raster_sky.frag" : "raster_tonemap.frag");
+        VkShaderModule vs = LoadShader(line ? "raster_line.vert" : shadow ? "raster_shadow.vert" : mesh ? "raster_mesh.vert" : "raster_fullscreen.vert");
+        VkShaderModule fs = LoadShader(line ? "raster_line.frag" : shadow ? "raster_shadow.frag" : mesh ? "raster_mesh.frag" : key == "sky" ? "raster_sky.frag" : "raster_tonemap.frag");
         if (!vs || !fs) return VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
         stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
 
+        VkVertexInputBindingDescription lineBinding{0, 24, VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription lineAttrs[2] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12}};
         VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
         VkVertexInputAttributeDescription attrs[3] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
                                                       {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
                                                       {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)}};
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        if (mesh) { vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &binding; vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = attrs; }
+        if (line) { vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &lineBinding; vi.vertexAttributeDescriptionCount = 2; vi.pVertexAttributeDescriptions = lineAttrs; }
+        else if (mesh) { vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &binding; vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = attrs; }
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        ia.topology = line ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
         vp.viewportCount = vp.scissorCount = 1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -428,10 +433,10 @@ VkPipeline VulkanRaster::Impl::GetPipeline(const std::string& key, VkFormat colo
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        const bool usesDepth = mesh || key == "sky";
+        const bool usesDepth = mesh || key == "sky" || line;
         ds.depthTestEnable = usesDepth ? VK_TRUE : VK_FALSE;
-        ds.depthWriteEnable = mesh ? VK_TRUE : VK_FALSE;
-        ds.depthCompareOp = mesh ? VK_COMPARE_OP_LESS : VK_COMPARE_OP_LESS_OR_EQUAL;
+        ds.depthWriteEnable = (mesh && !line) ? VK_TRUE : VK_FALSE;
+        ds.depthCompareOp = (mesh && !line) ? VK_COMPARE_OP_LESS : VK_COMPARE_OP_LESS_OR_EQUAL;
         VkPipelineColorBlendAttachmentState att{};
         att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -444,7 +449,7 @@ VkPipeline VulkanRaster::Impl::GetPipeline(const std::string& key, VkFormat colo
         VkPipelineRenderingCreateInfoKHR rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
         rendering.colorAttachmentCount = shadow ? 0 : 1;
         rendering.pColorAttachmentFormats = &colorFormat;
-        rendering.depthAttachmentFormat = usesDepth ? kDepthFormat : VK_FORMAT_UNDEFINED;
+        rendering.depthAttachmentFormat = kDepthFormat; // every graphics pipeline renders with the depth target bound (the tonemap pass keeps it for the lines)
 
         VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering};
         ci.stageCount = 2;
@@ -577,6 +582,7 @@ void VulkanRaster::Impl::Shutdown() {
         ctx->DestroyBuffer(s.dynamicVertices);
         ctx->DestroyBuffer(s.shadowVisible);
         ctx->DestroyBuffer(s.shadowCommands);
+        ctx->DestroyBuffer(s.lines);
         s = Slot{};
     }
     for (vk::Image& t : gpuTextures) ctx->DestroyImage(t);
@@ -1106,6 +1112,14 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     VkPipeline meshBack = GetPipeline("mesh_back", kHdrFormat), meshNone = GetPipeline("mesh_none", kHdrFormat);
     VkPipeline shadowBack = GetPipeline("shadow_back", VK_FORMAT_UNDEFINED), shadowNone = GetPipeline("shadow_none", VK_FORMAT_UNDEFINED);
     if (!shadowBack || !shadowNone) return false;
+    const uint32_t lineCount = static_cast<uint32_t>(debugLines.size() / 6) & ~1u;
+    stats.lineVertices = lineCount;
+    VkPipeline linePipeline = GetPipeline("line", outFormat);
+    if (lineCount > 0) {
+        EnsureBuffer(slot.lines, lineCount * 24ull, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::MemoryKind::Upload);
+        if (!slot.lines.buffer || !linePipeline) return false;
+        std::memcpy(slot.lines.mapped, debugLines.data(), lineCount * 24ull);
+    }
     VkPipeline skyPipeline = GetPipeline("sky", kHdrFormat), tonemapPipeline = GetPipeline("tonemap", outFormat);
     if (!tonemapPipeline || !cullPipeline || !meshBack || !meshNone || !skyPipeline) return false;
 
@@ -1195,7 +1209,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         depthAtt.imageView = depth.view;
         depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // the line overlay depth-tests against it
         depthAtt.clearValue.depthStencil = {1.0f, 0};
         VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
         ri.renderArea = {{0, 0}, {width, height}};
@@ -1225,17 +1239,23 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         vkCmdDraw(slot.cmd, 3, 1, 0, 0);
         vkCmdEndRenderingKHR(slot.cmd);
     });
-    graph.AddPass("tonemap", {{rHdr, State::ShaderReadFragment}}, {{rTarget, State::ColorAttachment}}, [&](void*) {
+    graph.AddPass("tonemap", {{rHdr, State::ShaderReadFragment}}, {{rTarget, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
         VkRenderingAttachmentInfoKHR color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
         color.imageView = targetView;
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingAttachmentInfoKHR depthKeep{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+        depthKeep.imageView = depth.view;
+        depthKeep.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthKeep.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        depthKeep.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
         ri.renderArea = {{0, 0}, {width, height}};
         ri.layerCount = 1;
         ri.colorAttachmentCount = 1;
         ri.pColorAttachments = &color;
+        ri.pDepthAttachment = &depthKeep;
         vkCmdBeginRenderingKHR(slot.cmd, &ri);
         const VkViewport vp{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
         const VkRect2D sc{{0, 0}, {width, height}};
@@ -1244,6 +1264,14 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline);
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
         vkCmdDraw(slot.cmd, 3, 1, 0, 0);
+        if (lineCount > 0) {
+            const VkViewport flipped{0.0f, static_cast<float>(height), static_cast<float>(width), -static_cast<float>(height), 0.0f, 1.0f};
+            vkCmdSetViewport(slot.cmd, 0, 1, &flipped);
+            vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
+            const VkDeviceSize zero = 0;
+            vkCmdBindVertexBuffers(slot.cmd, 0, 1, &slot.lines.buffer, &zero);
+            vkCmdDraw(slot.cmd, lineCount, 1, 0, 0);
+        }
         vkCmdEndRenderingKHR(slot.cmd);
     });
     if (offscreen) {
@@ -1334,6 +1362,9 @@ bool VulkanRaster::Init(const std::filesystem::path& shaderDirectory, vk::Contex
 }
 
 void VulkanRaster::Shutdown() { m->Shutdown(); }
+void VulkanRaster::SetDebugLines(const float* vertices, uint32_t vertexCount) {
+    m->debugLines.assign(vertices, vertices + static_cast<size_t>(vertexCount) * 6);
+}
 void VulkanRaster::SetShadows(bool enabled, const float* lightViewProj, int mapSize) {
     m->shadowsEnabled = enabled;
     if (lightViewProj) std::memcpy(&m->lightViewProjGl[0][0], lightViewProj, sizeof(float) * 16);
@@ -1422,6 +1453,8 @@ VulkanRaster::~VulkanRaster() = default;
 bool VulkanRaster::Init(const std::filesystem::path&, vk::Context*, std::string* error, bool) { if (error) *error = "built with MAGE_ENABLE_VULKAN_RT=OFF"; return false; }
 void VulkanRaster::Shutdown() {}
 void VulkanRaster::SetTextureLibrary(const TextureLibrary*) {}
+void VulkanRaster::SetDebugLines(const float*, uint32_t) {}
+void VulkanRaster::SetShadows(bool, const float*, int) {}
 bool VulkanRaster::Available() const { return false; }
 bool VulkanRaster::RenderToImage(const std::vector<DrawCommand>&, const MeshLibrary&, const Camera&, const LightingSettings&, int, int, std::vector<uint8_t>&, bool) { return false; }
 bool VulkanRaster::AttachWindow(GLFWwindow*, bool) { return false; }

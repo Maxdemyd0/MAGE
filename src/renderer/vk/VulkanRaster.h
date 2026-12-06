@@ -43,7 +43,7 @@ struct VulkanRasterStats {
     uint32_t residentMeshes = 0, residentTextures = 0;
     uint64_t uploadedBytes = 0;
     uint32_t pendingUploads = 0;     // staging transfers still in flight
-    uint32_t shadowCasters = 0;
+    uint32_t shadowCasters = 0, lineVertices = 0;
     uint32_t livePasses = 0, culledPasses = 0, barriers = 0;
     uint32_t pipelines = 0;
     uint32_t descriptorPools = 0;
@@ -71,6 +71,9 @@ public:
     void SetTextureLibrary(const TextureLibrary* textures);
     // Sun shadow map for the next frames: 'lightViewProj' is the 16 column-major floats of the OpenGL-convention
     // (clip z -1..1) light view-projection used by the GL renderer; commands with castShadows write the map.
+    // Immediate-mode debug lines for the next frame (pairs of {x,y,z,r,g,b} vertices, 6 floats each), drawn depth-tested
+    // over the tonemapped image like the GL line renderer.
+    void SetDebugLines(const float* vertices, uint32_t vertexCount);
     void SetShadows(bool enabled, const float* lightViewProj, int mapSize = 2048);
 
     // Renders the draw list into an RGBA8 image (top row first) and reads it back (synchronous).

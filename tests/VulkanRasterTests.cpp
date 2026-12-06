@@ -231,6 +231,37 @@ void TestGpu(const std::filesystem::path& shaders) {
         raster.SetTextureLibrary(nullptr);
     }
 
+    // ---- debug lines: depth tested against the scene, drawn after tonemapping with their raw colour ----
+    {
+        std::vector<DrawCommand> one = {MakeCommand(cube, {0, 1, 0}, {2, 2, 2}, {0.5f, 0.5f, 0.5f})};
+        const float lines[12] = {-4, 1, 0, 0, 1, 0,  4, 1, 0, 0, 1, 0}; // green line through the cube centre
+        raster.SetDebugLines(lines, 2);
+        CHECK(raster.RenderToImage(one, meshes, cam, light, 640, 360, img));
+        CHECK(raster.Stats().lineVertices == 2);
+        const glm::mat4 vp = cam.Projection(640.0f / 360.0f) * cam.View();
+        auto project = [&](const glm::vec3& p) {
+            const glm::vec4 c = vp * glm::vec4(p, 1.0f);
+            return glm::ivec2(static_cast<int>((c.x / c.w * 0.5f + 0.5f) * 640), static_cast<int>((1.0f - (c.y / c.w * 0.5f + 0.5f)) * 360));
+        };
+        const glm::ivec2 outside = project({2.6f, 1, 0}), inside = project({0.0f, 1, 0});
+        auto greenest = [&](const glm::ivec2& c) { // the line is one pixel wide: take the greenest pixel nearby
+            Rgba best = Pixel(img, 640, c.x, c.y);
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const Rgba p = Pixel(img, 640, c.x + dx, c.y + dy);
+                    if (p.g - p.r > best.g - best.r) best = p;
+                }
+            return best;
+        };
+        const Rgba o = greenest(outside), i = greenest(inside);
+        std::printf("  lines: outside cube %d,%d,%d  behind cube face %d,%d,%d\n", o.r, o.g, o.b, i.r, i.g, i.b);
+        CHECK(o.g > 200 && o.r < 60 && o.b < 60); // raw colour, not tonemapped
+        CHECK(!(i.g > 200 && i.r < 60));          // hidden by the cube's front face
+        raster.SetDebugLines(nullptr, 0);
+        CHECK(raster.RenderToImage(one, meshes, cam, light, 640, 360, img));
+        CHECK(raster.Stats().lineVertices == 0);
+    }
+
     // ---- sun shadow map: a cube casts a shadow on the floor; shadows off renders the same frame brighter there ----
     {
         std::vector<DrawCommand> shadowScene = {MakeCommand(plane, {0, 0, 0}, {40, 1, 40}, {0.8f, 0.8f, 0.8f}), MakeCommand(cube, {0, 1.5f, 0}, {3, 3, 3}, {0.8f, 0.8f, 0.8f})};
