@@ -225,7 +225,9 @@ add_library(mage_city STATIC
     src/city/TrafficSim.h           src/city/TrafficSim.cpp
     src/city/PedestrianSim.h        src/city/PedestrianSim.cpp
     src/city/CitySim.h              src/city/CitySim.cpp
-    src/city/CityGeometry.h         src/city/CityGeometry.cpp)
+    src/city/CityGeometry.h         src/city/CityGeometry.cpp
+    src/city/CameraPath.h           src/city/CameraPath.cpp
+    src/city/CityEditor.h           src/city/CityEditor.cpp)
 target_include_directories(mage_city PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(mage_city PUBLIC GLM_FORCE_RADIANS)
 target_link_libraries(mage_city PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json)
@@ -275,6 +277,9 @@ if(BUILD_TESTING)
     target_link_libraries(MAGE_CityIntegrationBench PRIVATE mage_city_world mage_city_ecs)
     target_compile_definitions(MAGE_CityIntegrationBench PRIVATE MAGE_CITY_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets/city")
     add_test(NAME city_integration_bench_smoke COMMAND MAGE_CityIntegrationBench --smoke)
+    mage_add_city_executable(MAGE_CityToolsTests tests/CityToolsTests.cpp)
+    target_compile_definitions(MAGE_CityToolsTests PRIVATE MAGE_CITY_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets/city")
+    add_test(NAME city_tools COMMAND MAGE_CityToolsTests)
     # Software showcase / screenshot tool: renders the generated district with the CPU debug rasterizer.
     mage_add_city_executable(MAGE_CityShowcase src/tools/CityShowcase.cpp)
     target_link_libraries(MAGE_CityShowcase PRIVATE mage_city_world mage_city_ecs)
