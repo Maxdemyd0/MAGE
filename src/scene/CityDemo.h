@@ -118,6 +118,9 @@ private:
     struct SignalLens { Entity entity = NullEntity; city::NodeId node = 0; int phase = 0; };
     std::vector<SignalLens> m_lenses;
     std::vector<std::pair<Entity, glm::vec3>> m_emissiveStatic;   // lit windows / lamps / signs: scaled by the night factor
+    struct WetSurface { Entity entity = NullEntity; float roughness = 0.9f; glm::vec3 albedo{0.5f}; };
+    std::vector<WetSurface> m_wetStatic;                          // roads / ground: glossier and darker while it rains
+    float m_wet = 0.0f;
     float m_night = 0.0f;
     uint32_t m_lightsSubmitted = 0;
     double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 60.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;

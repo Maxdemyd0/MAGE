@@ -174,6 +174,7 @@ void CityDemo::DestroyStatic(Engine& engine) {
     for (const SignalLens& l : m_lenses) engine.DestroyEntity(l.entity);
     m_lenses.clear();
     m_emissiveStatic.clear();
+    m_wetStatic.clear();
 }
 
 void CityDemo::SpawnStatic(Engine& engine) {
@@ -199,6 +200,9 @@ void CityDemo::SpawnStatic(Engine& engine) {
                 if (e == NullEntity) continue;
                 m_static.push_back(e);
                 if (m.material == MaterialClass::Emissive) m_emissiveStatic.push_back({e, p.emissive});
+                if (m.material == MaterialClass::Asphalt || m.material == MaterialClass::Marking ||
+                    m.material == MaterialClass::Sand || m.material == MaterialClass::Concrete)
+                    m_wetStatic.push_back({e, mp.roughness, p.albedo});
                 ++pieces;
             }
         }
@@ -463,6 +467,17 @@ void CityDemo::SyncEnvironment(Engine& engine) {
     Registry& reg = engine.GetRegistry();
     for (const auto& [e, base] : m_emissiveStatic)
         if (auto* mc = reg.TryGet<MeshComponent>(e)) mc->emissive = base * (0.04f + 0.96f * m_night);
+    // Wet roads: ease toward the rain level, then lower roughness and darken the albedo (puddle-like sheen).
+    const float target = std::clamp(rain * 1.4f, 0.0f, 1.0f);
+    const float before = m_wet;
+    m_wet += std::clamp(target - m_wet, -0.004f, 0.004f);   // per frame; ~4 s to fully wet at 60 FPS, slower to dry
+    if (std::abs(m_wet - before) > 1e-5f || (m_wet > 0.0f && before == 0.0f)) {
+        for (const WetSurface& w : m_wetStatic)
+            if (auto* mc = reg.TryGet<MeshComponent>(w.entity)) {
+                mc->roughness = w.roughness * (1.0f - 0.68f * m_wet);
+                mc->albedo = w.albedo * (1.0f - 0.38f * m_wet);
+            }
+    }
 }
 
 void CityDemo::SubmitLights(Engine& engine, Testbed& testbed) {
