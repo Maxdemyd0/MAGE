@@ -31,6 +31,8 @@ struct SurfaceHit {
     float ior;
     float t;
     float lightPdfArea; // area-measure pdf of sampling this point through light NEE (0 = not a light)
+    float lightFactor;  // area pdf per unit of light selection probability: 1 / (triangles * triangle area)
+    uint lightIndex;    // index into lights[] of the emitter this point belongs to
     bool water;         // water surface (delta dielectric interface)
     bool frontFace;     // the ray arrives from the outside (air side) of the surface
     vec3 sigmaA;        // water: absorption (1/m)
@@ -138,6 +140,8 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
         hit.clearcoat = 0.0;
         hit.transmission = 0.0;
         hit.lightPdfArea = 0.0;
+        hit.lightFactor = 0.0;
+        hit.lightIndex = 0u;
         return true;
     }
     if (any(notEqual(inst.textures, uvec4(0u)))) {
@@ -173,11 +177,15 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
         }
     }
     hit.lightPdfArea = 0.0;
+    hit.lightFactor = 0.0;
+    hit.lightIndex = 0u;
     if (inst.misc.y > 0.0) {
         vec3 a, b, c;
         TriangleWorld(inst, prim, a, b, c);
         float area = 0.5 * length(cross(b - a, c - a));
-        hit.lightPdfArea = inst.misc.y / (float(inst.ids.y) * max(area, 1e-8));
+        hit.lightFactor = 1.0 / (float(inst.ids.y) * max(area, 1e-8));
+        hit.lightIndex = uint(inst.misc.z + 0.5);
+        hit.lightPdfArea = inst.misc.y * hit.lightFactor;
     }
     float checker = inst.layer.x;
     if (checker > 0.0) {
@@ -393,17 +401,47 @@ vec3 SampleSunDirection(inout uint rng) {
 
 float SunPdf() { return 1.0 / (2.0 * PI * (1.0 - ubo.sunDir.w)); }
 
-// Picks an emissive instance (by power) and a point on it. Returns its MIS-weighted contribution.
-vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
-    uint count = ubo.counts.x;
-    if (count == 0u || (ubo.counts.z & CAMERA_LIGHT_SAMPLING) == 0u) return vec3(0.0);
-    float u = Rand(rng);
-    uint lo = 0u, hi = count - 1u;
-    while (lo < hi) {
-        uint mid = (lo + hi) / 2u;
-        if (lights[mid].cdf < u) lo = mid + 1u; else hi = mid;
-    }
-    Light light = lights[lo];
+const uint MAX_SPATIAL_LIGHTS = 65536u;
+bool SpatialLightSelection() { return (ubo.params0.w & FLAG_SPATIAL_LIGHTS) != 0u && ubo.counts.x <= MAX_SPATIAL_LIGHTS; }
+
+// Relative chance of picking emitter 'l' for a shading point p with normal n: emitted power over the squared distance to its
+// bounding sphere, zero when the whole sphere lies below the surface's horizon (so the sample can never be wasted there).
+float LightImportance(Light l, vec3 p, vec3 n, float twoSided) {
+    vec3 d = l.posRadius.xyz - p;
+    float r = l.posRadius.w;
+    float dist2 = max(dot(d, d), 1e-6);
+    float dist = sqrt(dist2);
+    float lit = twoSided > 0.5 ? 1.0 : max(dot(n, d) / dist + min(r / dist, 1.0), 0.0);
+    return l.power * lit / (dist2 + r * r);
+}
+
+// Two-level selection: the lights are sorted along a space filling curve and grouped by 16; entry N + c of lights[] is the
+// bounding sphere / total power of group c. Picking a group by importance, then a light inside it, costs ~N/16 + 16 evaluations
+// instead of N, and the exact selection probability is the product of both steps (unbiased, MIS stays consistent).
+const uint LIGHT_GROUP = 16u;
+float TotalGroupImportance(vec3 p, vec3 n, float twoSided) {
+    uint N = ubo.counts.x, groups = (N + LIGHT_GROUP - 1u) / LIGHT_GROUP;
+    float sum = 0.0;
+    for (uint c = 0u; c < groups; ++c) sum += LightImportance(lights[N + c], p, n, twoSided);
+    return sum;
+}
+float GroupLightImportance(uint c, vec3 p, vec3 n, float twoSided) {
+    uint N = ubo.counts.x, first = c * LIGHT_GROUP, last = min(first + LIGHT_GROUP, N);
+    float sum = 0.0;
+    for (uint i = first; i < last; ++i) sum += LightImportance(lights[i], p, n, twoSided);
+    return sum;
+}
+// Probability that SampleEmitters at (p, n) picks light 'idx' for one sample.
+float LightSelectionPdf(uint idx, vec3 p, vec3 n, float twoSided) {
+    uint c = idx / LIGHT_GROUP;
+    float tg = TotalGroupImportance(p, n, twoSided);
+    float tl = GroupLightImportance(c, p, n, twoSided);
+    if (tg <= 0.0 || tl <= 0.0) return 0.0;
+    return LightImportance(lights[ubo.counts.x + c], p, n, twoSided) / tg * LightImportance(lights[idx], p, n, twoSided) / tl;
+}
+
+// One light sample on emitter 'light' chosen with probability selectPdf: returns its MIS-weighted contribution.
+vec3 EmitterContribution(Light light, float selectPdf, SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
     Instance inst = instances[light.instance];
     uint tri = min(uint(Rand(rng) * float(inst.ids.y)), inst.ids.y - 1u);
     vec3 p0, p1, p2;
@@ -424,13 +462,67 @@ vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
     vec3 f = EvalBSDF(h, V, L);
     float NdotL = dot(h.normal, L);
     if (NdotL <= 0.0 || max(f.r, max(f.g, f.b)) <= 0.0) return vec3(0.0);
-    float pdfLight = light.pdf / (float(inst.ids.y) * area) * dist2 / cosLight;
+    float pdfLight = selectPdf / (float(inst.ids.y) * area) * dist2 / cosLight;
     vec3 vis = Transmittance(origin, L, dist * 0.999);
     if (max(vis.r, max(vis.g, vis.b)) <= 0.0) return vec3(0.0);
     float w = PowerHeuristic(pdfLight, PdfBSDF(h, V, L));
     vec3 emitted = inst.emissionRoughness.rgb;
     if (inst.textures.w != 0u) emitted *= SampleTexture(inst.textures.w, InterpolateUV(inst, tri, vec2(su * (1.0 - v), su * v)), 0.0).rgb;
     return f * NdotL * emitted * vis * w / pdfLight;
+}
+
+
+// Next-event estimation of emissive surfaces. Spatial mode: one pass over all emitters draws K reservoir samples by
+// importance (power, distance, orientation); legacy mode: one power-weighted pick per call.
+vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
+    uint count = ubo.counts.x;
+    if (count == 0u || (ubo.counts.z & CAMERA_LIGHT_SAMPLING) == 0u) return vec3(0.0);
+    if (!SpatialLightSelection()) {
+        float u = Rand(rng);
+        uint lo = 0u, hi = count - 1u;
+        while (lo < hi) {
+            uint mid = (lo + hi) / 2u;
+            if (lights[mid].cdf < u) lo = mid + 1u; else hi = mid;
+        }
+        return EmitterContribution(lights[lo], lights[lo].pdf, h, V, origin, rng);
+    }
+    uint K = clamp((ubo.params0.w >> 8u) & 255u, 1u, 8u);
+    float two = h.transmission > 0.0 ? 1.0 : 0.0;
+    uint groups = (count + LIGHT_GROUP - 1u) / LIGHT_GROUP;
+    uint selGroup[8];
+    float selGroupW[8];
+    for (uint k = 0u; k < 8u; ++k) { selGroup[k] = 0xffffffffu; selGroupW[k] = 0.0; }
+    float totalG = 0.0;
+    for (uint c = 0u; c < groups; ++c) { // K reservoirs over the groups (one random number per group, Weyl-shifted per sample)
+        float w = LightImportance(lights[count + c], origin, h.normal, two);
+        if (w <= 0.0) continue;
+        totalG += w;
+        float pr = w / totalG;
+        float u = Rand(rng);
+        for (uint k = 0u; k < K; ++k)
+            if (fract(u + float(k) * 0.6180339887) < pr) { selGroup[k] = c; selGroupW[k] = w; }
+    }
+    if (totalG <= 0.0) return vec3(0.0);
+    vec3 total = vec3(0.0);
+    for (uint k = 0u; k < K; ++k) {
+        if (selGroup[k] == 0xffffffffu) continue;
+        uint first = selGroup[k] * LIGHT_GROUP, last = min(first + LIGHT_GROUP, count);
+        float sumL = 0.0;
+        for (uint i = first; i < last; ++i) sumL += LightImportance(lights[i], origin, h.normal, two);
+        if (sumL <= 0.0) continue;
+        float target = Rand(rng) * sumL, run = 0.0;
+        uint pick = last - 1u;
+        float wPick = 0.0;
+        for (uint i = first; i < last; ++i) {
+            float w = LightImportance(lights[i], origin, h.normal, two);
+            run += w;
+            wPick = w;
+            if (w > 0.0 && run >= target) { pick = i; break; }
+        }
+        if (wPick <= 0.0) continue;
+        total += EmitterContribution(lights[pick], selGroupW[k] / totalG * wPick / sumL, h, V, origin, rng);
+    }
+    return total / float(K);
 }
 
 // ---------------------------------------------------------------------------- water
@@ -529,6 +621,8 @@ void main() {
 
         vec3 throughput = vec3(1.0);
         vec3 radiance = vec3(0.0);
+        vec3 prevPos = vec3(0.0), prevNormal = vec3(0.0, 1.0, 0.0);
+        float prevTwoSided = 0.0; // where the last light sample was taken (MIS needs the same selection pdf)
         float lastPdf = -1.0;      // < 0: previous event was delta (or the camera)
         bool inWater = ubo.water.w > 0.5;     // the camera is below a water surface
         vec3 sigmaA = ubo.water.xyz, sigmaS = ubo.waterScatter.xyz;
@@ -611,7 +705,11 @@ void main() {
                 float w = 1.0;
                 if (lastPdf >= 0.0 && h.lightPdfArea > 0.0 && (ubo.counts.z & CAMERA_LIGHT_SAMPLING) != 0u) {
                     float cosLight = abs(dot(h.geoNormal, dir));
-                    float pdfLight = h.lightPdfArea * h.t * h.t / max(cosLight, 1e-4);
+                    float selPdf = h.lightPdfArea / max(h.lightFactor, 1e-20);
+                    if (SpatialLightSelection()) { // the pdf the previous shading point had for picking this emitter
+                        selPdf = LightSelectionPdf(h.lightIndex, prevPos, prevNormal, prevTwoSided);
+                    }
+                    float pdfLight = selPdf * h.lightFactor * h.t * h.t / max(cosLight, 1e-4);
                     w = PowerHeuristic(lastPdf, pdfLight);
                 }
                 radiance += ClampLum(throughput * h.emission * w, clampLum);
@@ -672,6 +770,7 @@ void main() {
                     }
                 }
                 // Next-event estimation: emissive surfaces.
+                prevPos = offsetOrigin; prevNormal = h.normal; prevTwoSided = h.transmission > 0.0 ? 1.0 : 0.0;
                 vec3 e = throughput * SampleEmitters(h, V, offsetOrigin, rng);
                 radiance += bounce > 0u ? ClampLum(e, clampLum) : e;
             }

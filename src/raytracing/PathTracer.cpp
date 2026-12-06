@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <unordered_map>
@@ -88,8 +89,16 @@ struct GpuLight {
     uint32_t instance;
     float cdf;
     float pdf;
-    float pad;
+    float power;
+    glm::vec4 posRadius; // world bounding sphere of the emitter
 };
+static_assert(sizeof(GpuLight) == 32);
+
+// Diagnostics: MAGE_PT_SPATIAL_LIGHTS=0/1 and MAGE_PT_LIGHT_SAMPLES=n override the settings (before / after captures).
+int EnvInt(const char* name, int fallback) {
+    const char* v = std::getenv(name);
+    return v && *v ? std::atoi(v) : fallback;
+}
 
 constexpr uint32_t kFlagStatic = 1u, kFlagReset = 2u, kFlagAccumulate = 4u;
 constexpr uint32_t kCameraAutoExposure = 1u, kCameraLightSampling = 2u, kCameraAerial = 4u;
@@ -199,6 +208,7 @@ struct PathTracer::Impl {
     std::vector<uint32_t> meshTriangles;
     std::vector<glm::uvec4> meshRanges; // firstIndex, vertexOffset, indexCount
     std::vector<glm::vec3> meshExtents;
+    std::vector<glm::vec3> meshCenters;
 
     // Render targets shared by both frame slots (ordered on the single queue).
     struct Targets {
@@ -359,6 +369,7 @@ void PathTracer::Impl::DestroyGeometry() {
     meshTriangles.clear();
     meshRanges.clear();
     meshExtents.clear();
+    meshCenters.clear();
     for (vk::Buffer* b : {&vertices, &indices, &meshTable}) ctx->DestroyBuffer(*b);
 }
 
@@ -448,6 +459,7 @@ bool PathTracer::Impl::BuildGeometry(const MeshLibrary& meshes) {
         meshTriangles.push_back(d ? static_cast<uint32_t>(d->indices.size() / 3) : 0u);
         const Mesh* mesh = meshes.Get(h);
         meshExtents.push_back(mesh ? mesh->bounds.max - mesh->bounds.min : glm::vec3(1.0f));
+        meshCenters.push_back(mesh ? (mesh->bounds.max + mesh->bounds.min) * 0.5f : glm::vec3(0.0f));
         if (!d) continue;
         for (const Vertex& v : d->vertices)
             vertexData.insert(vertexData.end(), {v.position.x, v.position.y, v.position.z, v.normal.x, v.normal.y, v.normal.z, v.uv.x, v.uv.y});
@@ -593,7 +605,7 @@ void PathTracer::Impl::EnsureInstanceCapacity(FrameSlot& slot, uint32_t count) {
     slot.instanceBuffer = ctx->CreateBuffer(capacity * sizeof(VkAccelerationStructureInstanceKHR),
                                            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, vk::MemoryKind::Upload);
     slot.instanceData = ctx->CreateBuffer(capacity * sizeof(GpuInstance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
-    slot.lights = ctx->CreateBuffer(capacity * sizeof(GpuLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    slot.lights = ctx->CreateBuffer((capacity + capacity / 16 + 2) * sizeof(GpuLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
 
     VkAccelerationStructureGeometryKHR geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
@@ -1042,7 +1054,8 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
                                 glm::vec3(glm::length(glm::vec3(c.model[0])), glm::length(glm::vec3(c.model[1])), glm::length(glm::vec3(c.model[2])));
             const float area = 2.0f * (e.x * e.y + e.y * e.z + e.x * e.z) + 1e-4f;
             const float weight = emitted * area;
-            s.lightScratch.push_back(GpuLight{count, weight, 0.0f, 0.0f});
+            const glm::vec3 center = glm::vec3(c.model * glm::vec4(s.meshCenters[c.mesh], 1.0f));
+            s.lightScratch.push_back(GpuLight{count, weight, 0.0f, weight, glm::vec4(center, 0.5f * glm::length(e))});
             lightTotal += weight;
         }
         s.currentModels.push_back(c.model);
@@ -1051,17 +1064,45 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     s.stats.instances = count;
     if (count == 0) return s.Result();
 
+    // Sort the emitters along a Morton curve so groups of 16 consecutive lights are spatially coherent (two-level selection).
+    if (s.lightScratch.size() > 1) {
+        glm::vec3 lo(1e30f), hi(-1e30f);
+        for (const GpuLight& l : s.lightScratch) { lo = glm::min(lo, glm::vec3(l.posRadius)); hi = glm::max(hi, glm::vec3(l.posRadius)); }
+        const glm::vec3 span = glm::max(hi - lo, glm::vec3(1e-3f));
+        const auto spread = [](uint32_t v) { v &= 0x3ff; v = (v | (v << 16)) & 0x30000ff; v = (v | (v << 8)) & 0x300f00f; v = (v | (v << 4)) & 0x30c30c3; v = (v | (v << 2)) & 0x9249249; return v; };
+        const auto morton = [&](const GpuLight& l) {
+            const glm::vec3 q = glm::clamp((glm::vec3(l.posRadius) - lo) / span, glm::vec3(0.0f), glm::vec3(1.0f)) * 1023.0f;
+            return spread(static_cast<uint32_t>(q.x)) | (spread(static_cast<uint32_t>(q.y)) << 1) | (spread(static_cast<uint32_t>(q.z)) << 2);
+        };
+        std::stable_sort(s.lightScratch.begin(), s.lightScratch.end(), [&](const GpuLight& a, const GpuLight& b) { return morton(a) < morton(b); });
+    }
     float running = 0.0f;
+    uint32_t lightIndex = 0;
     for (GpuLight& l : s.lightScratch) {
         l.pdf = l.cdf / lightTotal;
         running += l.pdf;
         l.cdf = running;
         s.instanceScratch[l.instance].misc.y = l.pdf;
+        s.instanceScratch[l.instance].misc.z = static_cast<float>(lightIndex++);
     }
     if (!s.lightScratch.empty()) s.lightScratch.back().cdf = 1.0f;
     s.stats.lights = static_cast<uint32_t>(s.lightScratch.size());
     std::memcpy(slot->instanceData.mapped, s.instanceScratch.data(), s.instanceScratch.size() * sizeof(GpuInstance));
-    if (!s.lightScratch.empty()) std::memcpy(slot->lights.mapped, s.lightScratch.data(), s.lightScratch.size() * sizeof(GpuLight));
+    if (!s.lightScratch.empty()) {
+        // lights[N + g]: bounding sphere and summed power of group g (lights 16g .. 16g + 15), read by the two-level selection
+        std::vector<GpuLight> all = s.lightScratch;
+        for (size_t first = 0; first < s.lightScratch.size(); first += 16) {
+            const size_t last = std::min(first + 16, s.lightScratch.size());
+            glm::vec3 center(0.0f);
+            float power = 0.0f;
+            for (size_t i = first; i < last; ++i) { center += glm::vec3(s.lightScratch[i].posRadius); power += s.lightScratch[i].power; }
+            center /= static_cast<float>(last - first);
+            float radius = 0.0f;
+            for (size_t i = first; i < last; ++i) radius = std::max(radius, glm::length(glm::vec3(s.lightScratch[i].posRadius) - center) + s.lightScratch[i].posRadius.w);
+            all.push_back(GpuLight{static_cast<uint32_t>(first), static_cast<float>(last - first), 0.0f, power, glm::vec4(center, radius)});
+        }
+        std::memcpy(slot->lights.mapped, all.data(), all.size() * sizeof(GpuLight));
+    }
 
     for (auto it = slot->skinned.begin(); it != slot->skinned.end();) { // this slot is idle: safe to free
         if (it->second.lastUsed + 120 < s.submitted) {
@@ -1094,6 +1135,8 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     settingsHash.Add(settings.maxBounces);
     settingsHash.Add(settings.samplesPerPixel);
     settingsHash.Add(settings.lightSampling);
+    settingsHash.Add(EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0));
+    settingsHash.Add(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples));
     settingsHash.Add(settings.fireflyClamp);
     settingsHash.Add(settings.sunAngularDiameterDeg);
     settingsHash.Add(settings.sunIntensity);
@@ -1160,7 +1203,9 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     ubo.camera = glm::vec4(settings.exposureCompensation, settings.manualEV100, std::clamp(settings.bloomIntensity, 0.0f, 1.0f), apertureRadius);
     const glm::vec3 nightTint(0.6f, 0.75f, 1.0f);
     ubo.night = glm::vec4(nightTint / Luminance(nightTint) * (settings.nightSkyLuminance / kRadianceToLuminance), settings.fireflyClamp);
-    const uint32_t flags = (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (settings.accumulate ? kFlagAccumulate : 0u);
+    const uint32_t flags = (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (settings.accumulate ? kFlagAccumulate : 0u) |
+                           (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples), 1, 8)) << 8) |
+                           (EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0) != 0 ? 65536u : 0u);
     ubo.params0 = glm::uvec4(s.frameIndex, static_cast<uint32_t>(std::clamp(settings.maxBounces, 0, 16)),
                              static_cast<uint32_t>(std::clamp(settings.samplesPerPixel, 1, 64)), flags);
     ubo.params1 = glm::vec4(kRadianceToLuminance, static_cast<float>(std::max(settings.maxHistory, 1)), settings.colorSigma,

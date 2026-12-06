@@ -59,6 +59,7 @@ layout(std140, set = 0, binding = 5) uniform Frame {
 const uint FLAG_STATIC = 1u;
 const uint FLAG_RESET = 2u;
 const uint FLAG_ACCUMULATE = 4u;
+const uint FLAG_SPATIAL_LIGHTS = 65536u; // params0.w bit 16: pick emitters by distance / orientation; bits 8..15: light samples per shading point
 const uint CAMERA_AUTO_EXPOSURE = 1u;
 const uint CAMERA_LIGHT_SAMPLING = 2u;
 const uint CAMERA_AERIAL = 4u;
@@ -75,7 +76,7 @@ layout(set = 0, binding = 13, rgba16f) uniform image2D filterTemp[2];  // rgb il
 layout(set = 0, binding = 14, rgba8) uniform writeonly image2D outColor;
 layout(set = 0, binding = 15, rgba32f) uniform image2D gGuide;      // xyz normal, w view distance (-1 = sky)
 
-struct Light { uint instance; float cdf; float pdf; float pad; };
+struct Light { uint instance; float cdf; float pdf; float power; vec4 posRadius; }; // posRadius: world bounding sphere of the emitter
 layout(std430, set = 0, binding = 16) readonly buffer Lights { Light lights[]; };
 
 layout(std430, set = 0, binding = 17) buffer Exposure {
