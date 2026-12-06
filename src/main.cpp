@@ -103,6 +103,8 @@ int main(int argc, char** argv) {
     bool gameplayCheck = false;
     bool cityMode = false;                   // --city
     bool cityGameplayCheck = false, cityEditTest = false, cityOpenEditor = false, cityInCar = false;
+    bool cityLineup = false, citySoak = false;
+    std::string citySoakCsv;
     float cityStart = 0.0f, cityPlayerX = 0.0f, cityPlayerZ = 0.0f;
     bool cityHasPlayer = false;
     std::string cityModeArg = "menu", cityFile, cityShowcase;
@@ -167,6 +169,9 @@ int main(int argc, char** argv) {
         else if (arg == "--city-edit-test") cityEditTest = true;
         else if (arg == "--city-editor") cityOpenEditor = true;
         else if (arg == "--city-in-car") cityInCar = true;
+        else if (arg == "--city-lineup") cityLineup = true;
+        else if (arg == "--city-soak") { citySoak = true; if (quitAfterSeconds <= 0.0) quitAfterSeconds = 3600.0; }
+        else if (arg == "--city-soak-csv" && i + 1 < argc) citySoakCsv = argv[++i];
         else if (arg == "--city-player" && i + 2 < argc) { cityHasPlayer = true; cityPlayerX = static_cast<float>(std::atof(argv[i + 1])); cityPlayerZ = static_cast<float>(std::atof(argv[i + 2])); i += 2; }
         else if (arg == "--city-start" && i + 1 < argc) cityStart = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--city-vehicles" && i + 1 < argc) cityVehicles = std::clamp(std::atoi(argv[++i]), 0, 600);
@@ -254,6 +259,10 @@ int main(int argc, char** argv) {
         if (cityGameplayCheck) co.gameplayCapture = screenshotPath;
         co.openEditor = cityOpenEditor;
         co.startInCar = cityInCar;
+        co.vehicleLineup = cityLineup;
+        co.soak = citySoak;
+        co.soakCsv = citySoakCsv;
+        if (citySoak) { co.mode = mage::CityDemo::Mode::Showcase; autodrive = true; }
         co.hasPlayerStart = cityHasPlayer;
         co.playerStartX = cityPlayerX;
         co.playerStartZ = cityPlayerZ;
@@ -315,6 +324,7 @@ int main(int argc, char** argv) {
     bool quitting = false;
     float maxSpeedKmh = 0.0f;
 
+    engine.OnRender = [&] { if (cityMode) city.SubmitLights(engine, testbed); };
     engine.OnFixedUpdate = [&](float dt) {
         if (gameplayGround) ground.FixedUpdate(engine, dt);
         else if (cityMode) city.FixedGameplay(engine, dt);

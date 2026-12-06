@@ -1,0 +1,28 @@
+# Project Metropolis - feature matrix (honest status)
+
+Status words: **Done** = implemented and exercised by running it; **Partial** = works with stated gaps; **Not done** = absent. "Verified" says how.
+
+| Feature | Status | Verified by |
+| --- | --- | --- |
+| Road network, lanes, junction connectors, signals | Done | ctest `city` (15 suites) |
+| Traffic (IDM car following, lane changes, parking, yielding) | Done | ctest `city`, 4-minute sim stress test, live in engine |
+| Pedestrians (sidewalks, crossings, waiting, umbrellas in rain) | Done | ctest, live in engine |
+| Deterministic sim + replay-style save/load | Done | ctest `city_integration` (state hash equal on replay). Not a mid-run snapshot |
+| Procedural urban geometry (roads, buildings with trim, trees, lamps, parks, beach, water, curved roads) | Done | ctest + screenshots |
+| Project Metropolis district (26 nodes / 41 roads, 212 buildings, ~723k triangles) | Done | engine run |
+| Engine hookup (meshes, agents, signals, physics colliders, env time/weather) | Done | `MAGE_Runtime --city`, screenshots, benchmark |
+| Vehicle models (greenhouse, windows, wheel arches, lights, 16 looks) | Done (procedural, low-poly) | `--city-lineup` screenshot |
+| Real local lights (streetlamps, headlights, brake lights, signals, lit windows) | Done on the **Vulkan display path only** (GL path ignores them) | night screenshots |
+| Day/night and rain, wet roads | Done | screenshots (`engine_wet_roads_night.png`) |
+| Player on foot + drivable car, traffic reacts to player | Done / Partial | headless tests for the reaction; autowalk enter-car run is timing dependent |
+| Camera: third person, showcase paths, camera collision on foot | Done | screenshots. Car chase camera has no collision |
+| Menu, Cinematic Showcase, Benchmark | Done | run |
+| City Editor (validated model + in-engine window, live rebuild) | Partial | model: 131 checks; rebuild: `--city-edit-test`; mouse interaction **unverified** |
+| Vulkan display path | Done (renderer session) | GL vs Vulkan captures within 1/255 mean difference |
+| Path tracer with the city | See BENCHMARK_REPORT.md (soak toggles it) | - |
+| One-click launchers | Windows done; Linux script **untested** | Windows run exit 0 |
+| Audio from city events | Not done (components/events only) | - |
+| Pedestrian rigged animation, ragdoll, vehicle damage | Not done | - |
+| Geometry chunk streaming (all static entities stay loaded) | Not done | fine for one district |
+| Textures / baked lighting / authored art | Not done (procedural, flat colour) | - |
+| Linux / macOS | Not verified | - |

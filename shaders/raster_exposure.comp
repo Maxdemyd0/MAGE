@@ -1,0 +1,34 @@
+// Auto exposure: one workgroup averages log2 luminance over the smallest bloom level (set 0 binding 4) and moves the exposure
+// state (set 2 binding 14) towards 'key / average'. pc.f.x = key, pc.f.y = adaptation rate per frame.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "raster_common.glsl"
+#include "raster_env.glsl"
+#include "raster_post.glsl"
+layout(set = 0, binding = 4) uniform sampler2D lumaSource;
+layout(local_size_x = 64) in;
+shared float partial[64];
+
+void main() {
+    ivec2 size = textureSize(lumaSource, 0);
+    uint n = uint(size.x * size.y);
+    float sum = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < n; i += 64u) {
+        vec3 c = texelFetch(lumaSource, ivec2(int(i) % size.x, int(i) / size.x), 0).rgb;
+        sum += log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
+    }
+    partial[gl_LocalInvocationID.x] = sum;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (gl_LocalInvocationID.x < s) partial[gl_LocalInvocationID.x] += partial[gl_LocalInvocationID.x + s];
+        barrier();
+    }
+    if (gl_LocalInvocationID.x == 0u) {
+        float avg = exp2(partial[0] / float(max(n, 1u)));
+        float target = clamp(pc.f.x / avg, 0.05, 40.0);
+        float cur = exposureState[2] > 0.5 ? exposureState[0] : target;
+        exposureState[0] = mix(cur, target, pc.f.y);
+        exposureState[1] = avg;
+        exposureState[2] = 1.0;
+    }
+}

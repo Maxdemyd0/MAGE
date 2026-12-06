@@ -4,6 +4,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "raster_common.glsl"
 #include "raster_env.glsl"
+#include "raster_post.glsl"
 layout(set = 0, binding = 4) uniform sampler2D hdrImage;
 layout(set = 0, binding = 5) uniform sampler2DShadow shadowMap;
 layout(location = 0) in vec2 vNdc;
@@ -83,7 +84,7 @@ void main() {
         }
         hdr = hdr * T + inscatter;
     }
-    vec3 ldr = Present(hdr);
+    vec3 ldr = PresentPost(hdr, uv);
     ldr += (IGN(gl_FragCoord.xy) - 0.5) / 255.0; // dither
     outColor = vec4(ldr, 1.0);
 }

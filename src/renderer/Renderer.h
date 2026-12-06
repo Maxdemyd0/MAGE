@@ -113,6 +113,9 @@ public:
     // Temporal anti-aliasing of the Vulkan raster path (off by default; the OpenGL renderer ignores it).
     void SetTemporalAA(bool enabled) { m_temporalAA = enabled; }
     bool TemporalAA() const { return m_temporalAA; }
+    // Bloom / auto exposure of the Vulkan raster path (off by default).
+    void SetPost(const PostSettings& post) { m_post = post; }
+    const PostSettings& Post() const { return m_post; }
     void DrawWireBox(const AABB& box, const glm::vec3& color);
     void EndFrame(uint32_t targetFramebuffer);
 
@@ -224,6 +227,7 @@ private:
     std::vector<LineVertex> m_lines;
     std::vector<LocalLight> m_localLights;
     bool m_temporalAA = false;
+    PostSettings m_post;
 
     Camera m_camera;
     glm::mat4 m_view{1.0f};

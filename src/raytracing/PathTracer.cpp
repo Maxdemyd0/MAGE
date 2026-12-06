@@ -922,7 +922,8 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     s.SyncLibraries();
 
     // ---- Resolution ----------------------------------------------------------------------------
-    const float scale = std::clamp(settings.renderScale, 0.25f, 1.0f);
+    const char* scaleEnv = std::getenv("MAGE_PT_RENDER_SCALE"); // diagnostics
+    const float scale = std::clamp(scaleEnv && *scaleEnv ? static_cast<float>(std::atof(scaleEnv)) : settings.renderScale, 0.25f, 1.0f);
     const uint32_t w = std::max(1u, static_cast<uint32_t>(std::lround(outputWidth * scale)));
     const uint32_t h = std::max(1u, static_cast<uint32_t>(std::lround(outputHeight * scale)));
     if (w != s.width || h != s.height) s.RecreateTargets(w, h);

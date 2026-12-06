@@ -17,3 +17,6 @@ fonts, audio or scans are used or referenced.
 Placeholder status: there are no placeholder cube buildings; every building is generated with facade
 windows, parapet/roof detail and an entrance or storefront. These are nevertheless **low-poly
 procedural assets**, not hand-authored production art (see `docs/M3_INTEGRATION_REPORT.md`, limitations).
+
+## Visual upgrade (vehicles, facades, lights)
+Vehicle bodies (lofted greenhouse, windows, wheel arches, lenses, plates), building trim (plinth, floor bands, cornices, pilasters, window frames, tower fins and spandrels, abstract two-bar roof signs) and the light placement (`CityDemo::SubmitLights`) are generated procedurally by this project's own code (`src/city/CityGeometry.cpp`, `src/scene/CityDemo.cpp`). No third-party meshes, textures, logos or brand marks were added; the roof-sign mark is an abstract original shape.
