@@ -1,0 +1,101 @@
+// GPU particle simulation: precipitation volume around the camera + emitter / burst particles (same maths as the OpenGL path).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "raster_common.glsl"
+#include "raster_env.glsl"
+layout(local_size_x = 256) in;
+struct Particle { vec4 pos; vec4 vel; vec4 color; vec4 prm; vec4 ext; };
+// pos.w life left (s, < 0 dead) | vel.w size | prm: kind, max life, gravity, flags (1 collide, 2 emissive) | ext: growth, drag, wind, seed
+layout(std430, set = 2, binding = 4) buffer Particles { Particle p[]; };
+layout(std430, set = 2, binding = 5) readonly buffer Spawns { Particle s[]; };
+layout(std430, set = 2, binding = 6) readonly buffer SpawnIndices { uint idx[]; };
+
+float Hash(uint n) { n = (n << 13u) ^ n; n = n * (n * n * 15731u + 789221u) + 1376312589u; return float(n & 0x7fffffffu) / float(0x7fffffff); }
+float Ground(vec3 q, vec3 cam) {
+    vec2 uv = (q.xz - env.fieldParams.xy) / (env.fieldParams.z * env.fieldParams.w);
+    if (env.fieldParams.w < 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return cam.y - 40.0;
+    float h = texelFetch(fieldTex, clamp(ivec2(uv * env.fieldParams.w), ivec2(0), ivec2(env.fieldParams.w) - 1), 0).w;
+    return h < -1000.0 ? cam.y - 40.0 : h;
+}
+const vec3 kBox = vec3(26.0, 18.0, 26.0);
+void SpawnPrecip(uint i, vec3 cam) {
+    float uTime = env.partA.y, uRain = env.partA.z, uSnow = env.partA.w;
+    vec3 uWind = env.wind.xyz;
+    uint seed = i * 9781u + uint(uTime * 1000.0) * 6271u;
+    bool snow = Hash(seed + 7u) < uSnow / max(uRain + uSnow, 1e-3);
+    vec3 off = vec3(Hash(seed) * 2.0 - 1.0, Hash(seed + 1u), Hash(seed + 2u) * 2.0 - 1.0) * kBox;
+    off.y = mix(-4.0, kBox.y, Hash(seed + 1u));
+    p[i].pos = vec4(cam + off, 10.0);
+    float fall = snow ? 1.1 + Hash(seed + 3u) * 0.6 : 7.5 + Hash(seed + 3u) * 2.0;
+    p[i].vel = vec4(uWind * (snow ? 0.9 : 0.6) + vec3(0.0, -fall, 0.0), snow ? 0.018 + 0.012 * Hash(seed + 4u) : 0.0045);
+    p[i].color = snow ? vec4(0.95, 0.96, 1.0, 0.85) : vec4(0.75, 0.8, 0.9, 0.32);
+    p[i].prm = vec4(snow ? 1.0 : 0.0, 10.0, 0.0, 1.0);
+    p[i].ext = vec4(0.0, 0.0, snow ? 0.9 : 0.6, Hash(seed + 5u));
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint mode = pc.u.x; // 0 spawn, 1 simulate, 2 reset (everything dead)
+    vec3 cam = frame.cameraFog.xyz;
+    float dt = env.partA.x, uTime = env.partA.y;
+    vec3 uWind = env.wind.xyz;
+    uint count = uint(env.partB.x), precipCount = uint(env.partB.y), precipActive = uint(env.partB.z), spawnCount = uint(env.partB.w);
+    if (mode == 2u) {
+        if (i < count) { p[i].pos = vec4(0.0, 0.0, 0.0, -1.0); p[i].vel = vec4(0.0); p[i].prm = vec4(0.0, 1.0, 0.0, 0.0); }
+        return;
+    }
+    if (mode == 0u) {
+        if (i >= spawnCount) return;
+        p[idx[i]] = s[i];
+        return;
+    }
+    if (i >= count) return;
+    Particle q = p[i];
+    int kind = int(q.prm.x + 0.5);
+    if (i < precipCount) {
+        if (i >= precipActive) { p[i].pos.w = -1.0; return; }
+        if (q.pos.w < 0.0 || kind > 2) { SpawnPrecip(i, cam); return; }
+        if (kind == 2) { // rain splash on the ground
+            q.pos.w -= dt;
+            q.vel.w += dt * 0.25;
+            if (q.pos.w <= 0.0) SpawnPrecip(i, cam); else p[i] = q;
+            return;
+        }
+        vec3 wind = uWind * q.ext.z;
+        q.vel.xz += (wind.xz - q.vel.xz) * min(dt * (kind == 1 ? 2.0 : 0.8), 1.0);
+        if (kind == 1) q.vel.xz += vec2(sin(uTime * 1.3 + q.ext.w * 30.0), cos(uTime * 1.1 + q.ext.w * 20.0)) * 0.6 * dt; // flutter
+        q.pos.xyz += q.vel.xyz * dt;
+        vec3 rel = q.pos.xyz - cam;
+        rel.xz = mod(rel.xz + kBox.xz, 2.0 * kBox.xz) - kBox.xz; // wrap around the camera box
+        q.pos.xyz = cam + rel;
+        float g = Ground(q.pos.xyz, cam);
+        if (q.pos.y < g || rel.y < -kBox.y) {
+            if (kind == 0 && q.pos.y < g && rel.y > -kBox.y) { // becomes a tiny splash
+                q.pos.y = g + 0.02;
+                q.pos.w = 0.12;
+                q.prm.x = 2.0;
+                q.vel = vec4(0.0, 0.0, 0.0, 0.02);
+                q.color = vec4(0.8, 0.85, 0.9, 0.5);
+                p[i] = q;
+            } else SpawnPrecip(i, cam);
+            return;
+        }
+        p[i] = q;
+        return;
+    }
+    if (q.pos.w <= 0.0) return;
+    q.pos.w -= dt;
+    float drag = q.ext.y;
+    q.vel.xyz += (vec3(0.0, -9.81 * q.prm.z, 0.0) + uWind * q.ext.z * drag) * dt;
+    q.vel.xyz *= exp(-drag * dt);
+    q.pos.xyz += q.vel.xyz * dt;
+    q.vel.w += q.ext.x * dt;
+    if ((int(q.prm.w) & 1) != 0) {
+        float g = Ground(q.pos.xyz, cam);
+        if (q.pos.y < g) {
+            q.pos.y = g;
+            if (kind == 6) { q.vel.y = -q.vel.y * 0.35; q.vel.xz *= 0.6; } // sparks bounce
+            else q.pos.w = min(q.pos.w, 0.05);
+        }
+    }
+    p[i] = q;
+}

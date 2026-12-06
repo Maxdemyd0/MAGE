@@ -7,6 +7,7 @@
 #include "core/Camera.h"
 #include "core/Log.h"
 #include "raytracing/VulkanContext.h"
+#include "renderer/EnvironmentGeometry.h"
 #include "renderer/Renderer.h"
 #include "renderer/vk/RenderGraph.h"
 
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <unordered_map>
 
 namespace mage {
 
@@ -28,6 +30,8 @@ constexpr uint32_t kFramesInFlight = 2;
 constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat kOffscreenFormat = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr uint32_t kMaxWaterBodies = 16;
+constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
 struct InstanceGpu {
     glm::mat4 model;
@@ -47,6 +51,20 @@ struct FrameUbo {
     glm::vec4 shadowParams;
 };
 static_assert(sizeof(FrameUbo) == 416, "FrameUbo must match raster_common.glsl (std140)");
+
+struct WaterBodyGpu { glm::vec4 bounds, levelTurb, absorption, scatter, waveA[4], waveB[4]; };
+struct EnvUbo { // mirrors EnvData in raster_env.glsl (std140: mat4 / vec4 only)
+    glm::mat4 view, proj, invProj;
+    glm::vec4 fieldParams, envGlobal, flags, wind, screen;
+    glm::vec4 layerColor[16];
+    glm::vec4 sunDirStrength, moonDirStrength, sunColorPhase, skyA, skyB, cloudOffset, fogColorDensity, fogParams, compParams;
+    glm::vec4 fogMin[8], fogMax[8], fogVolColor[8];
+    glm::vec4 waterAbsorption, waterScatter, partA, partB, cameraRight, cameraUp;
+    WaterBodyGpu water[kMaxWaterBodies];
+};
+static_assert(sizeof(EnvUbo) == 4224, "EnvUbo must match raster_env.glsl (std140)");
+struct PushConstants { uint32_t u[4]; float f[4]; };
+static_assert(sizeof(PushConstants) == 32, "push constant block");
 
 struct GpuMesh {
     vk::Buffer vertices, indices;
@@ -197,12 +215,14 @@ struct VulkanRaster::Impl {
 
     // pipelines
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout envLayout = VK_NULL_HANDLE;   // set 2: environment data, weather field, scene copies, particles
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     std::filesystem::path pipelineCachePath;
     std::vector<std::pair<std::string, VkPipeline>> pipelines;
     VkSampler sampler = VK_NULL_HANDLE;
     VkSampler shadowSampler = VK_NULL_HANDLE;  // hardware depth compare (PCF)
+    VkSampler nearestSampler = VK_NULL_HANDLE; // depth copies
     VkSampler textureSampler = VK_NULL_HANDLE; // repeat, trilinear (matches the GL texture state)
 
     // textures: one global update-after-bind array, slot i = TextureHandle i (unused slots point at the white texture)
@@ -226,6 +246,11 @@ struct VulkanRaster::Impl {
         VkQueryPool queries = VK_NULL_HANDLE;
         bool inFlight = false, timed = false;
         vk::Buffer instances, commands, ubo, visible, dynamicVertices, shadowVisible, shadowCommands, lines;
+        // environment path (per slot: rewritten every frame / on a version change while the slot is idle)
+        vk::Buffer envUbo, fieldStaging, vegBuffer, spawnData, spawnIdx;
+        vk::Image fieldImage;
+        uint32_t fieldSize = 0;
+        uint64_t vegVersion = ~0ull;
         DescriptorAllocator descriptors;
         uint32_t drawCount = 0, instanceCount = 0;
     };
@@ -234,6 +259,20 @@ struct VulkanRaster::Impl {
 
     // targets
     vk::Image hdr, depth, ldr, shadowMap;
+    vk::Image hdrCopy, depthCopy;      // opaque scene copies (water refraction / reflections, particles, fog composite)
+    VkExtent2D copyExtent{};
+    // environment path
+    const EnvRenderSettings* environment = nullptr;
+    envgeo::VegetationMeshes vegMeshes;
+    bool vegMeshesValid = false;
+    std::vector<float> vegData;
+    std::vector<envgeo::VegetationCluster> vegClusters;
+    uint64_t vegVersion = ~0ull;
+    vk::Buffer waterVertices, waterIndices, particleBuffer, dummyBuffer;
+    uint32_t waterIndexCount = 0, particleCapacity = 0, particlePrecip = 0, particleRing = 0, particleRng = 1;
+    bool particleReset = false;
+    float particleSimTime = 0.0f;
+    std::unordered_map<uint64_t, float> emitterAccum;
     std::vector<float> debugLines;
     bool shadowsEnabled = false;
     glm::mat4 lightViewProjGl{1.0f};
@@ -264,6 +303,9 @@ struct VulkanRaster::Impl {
 
     vk::Image CreateTarget(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect);
     void EnsureTargets(uint32_t w, uint32_t h, bool offscreen);
+    void EnsureEnvironmentResources(uint32_t w, uint32_t h);
+    struct ParticleFrame { uint32_t spawnCount = 0, active = 0; float dt = 0.0f; };
+    ParticleFrame PrepareParticles(Slot& slot, const EnvRenderSettings& e, const glm::vec3& camera);
     void EnsureBuffer(vk::Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, vk::MemoryKind kind);
     void UploadBuffer(vk::Buffer& dst, const void* data, VkDeviceSize size);
     void PollUploads(bool wait);
@@ -360,10 +402,28 @@ bool VulkanRaster::Impl::CreateLayoutsAndSampler() {
         dai.pSetLayouts = &texLayout;
         if (vkAllocateDescriptorSets(ctx->device, &dai, &texSet) != VK_SUCCESS) return false;
     }
-    const VkDescriptorSetLayout setLayouts[2] = {setLayout, texLayout};
+    {   // set 2: environment
+        const VkShaderStageFlags frag = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        VkDescriptorSetLayoutBinding eb[7]{};
+        eb[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, all, nullptr};
+        eb[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr};
+        eb[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr};
+        eb[3] = {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr};
+        eb[4] = {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, nullptr};
+        eb[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, nullptr};
+        eb[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, nullptr};
+        VkDescriptorSetLayoutCreateInfo eci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        eci.bindingCount = 7;
+        eci.pBindings = eb;
+        if (vkCreateDescriptorSetLayout(ctx->device, &eci, nullptr, &envLayout) != VK_SUCCESS) return false;
+    }
+    const VkDescriptorSetLayout setLayouts[3] = {setLayout, texLayout, envLayout};
+    const VkPushConstantRange push{kPushStages, 0, sizeof(PushConstants)};
     VkPipelineLayoutCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pci.setLayoutCount = 2;
+    pci.setLayoutCount = 3;
     pci.pSetLayouts = setLayouts;
+    pci.pushConstantRangeCount = 1;
+    pci.pPushConstantRanges = &push;
     if (vkCreatePipelineLayout(ctx->device, &pci, nullptr, &pipelineLayout) != VK_SUCCESS) return false;
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
@@ -380,19 +440,56 @@ bool VulkanRaster::Impl::CreateLayoutsAndSampler() {
         tsi.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
         tsi.maxLod = VK_LOD_CLAMP_NONE;
         if (vkCreateSampler(ctx->device, &tsi, nullptr, &textureSampler) != VK_SUCCESS) return false;
+        VkSamplerCreateInfo nsi = sci;
+        nsi.magFilter = nsi.minFilter = VK_FILTER_NEAREST;
+        if (vkCreateSampler(ctx->device, &nsi, nullptr, &nearestSampler) != VK_SUCCESS) return false;
     }
     return vkCreateSampler(ctx->device, &sci, nullptr, &sampler) == VK_SUCCESS;
 }
 
-// key: "cull", "mesh_back", "mesh_none", "sky", "tonemap" (colorFormat only matters for the pass writing the target)
+namespace {
+enum class VertexInput { None, Mesh, Line, MeshInstanced, Water };
+struct GraphicsDesc {
+    const char* vs; const char* fs;
+    VertexInput input = VertexInput::None;
+    VkCullModeFlags cull = VK_CULL_MODE_NONE;
+    bool clockwise = false;          // front face (the shadow map is drawn unflipped)
+    bool depthBias = false;
+    bool colorTarget = true;         // false: depth only
+    bool depthTest = false, depthWrite = false;
+    VkCompareOp depthOp = VK_COMPARE_OP_LESS;
+    bool premultipliedBlend = false;
+    bool lines = false;
+};
+constexpr VkCullModeFlags kBack = VK_CULL_MODE_BACK_BIT, kNoCull = VK_CULL_MODE_NONE;
+bool Describe(const std::string& key, GraphicsDesc& d) {
+    const bool lessEqual = true;
+    if (key == "mesh_back" || key == "mesh_none") d = {"raster_mesh.vert", "raster_mesh.frag", VertexInput::Mesh, key == "mesh_back" ? kBack : kNoCull, false, false, true, true, true, VK_COMPARE_OP_LESS};
+    else if (key == "shadow_back" || key == "shadow_none") d = {"raster_shadow.vert", "raster_shadow.frag", VertexInput::Mesh, key == "shadow_back" ? kBack : kNoCull, true, true, false, true, true, VK_COMPARE_OP_LESS};
+    else if (key == "sky") d = {"raster_fullscreen.vert", "raster_sky.frag", VertexInput::None, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS_OR_EQUAL};
+    else if (key == "envsky") d = {"raster_fullscreen.vert", "raster_envsky.frag", VertexInput::None, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS_OR_EQUAL};
+    else if (key == "tonemap") d = {"raster_fullscreen.vert", "raster_tonemap.frag"};
+    else if (key == "composite") d = {"raster_fullscreen.vert", "raster_composite.frag"};
+    else if (key == "line") { d = {"raster_line.vert", "raster_line.frag", VertexInput::Line, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS_OR_EQUAL}; d.lines = true; }
+    else if (key == "veg") d = {"raster_veg.vert", "raster_veg.frag", VertexInput::MeshInstanced, VK_CULL_MODE_NONE, false, false, true, true, true, VK_COMPARE_OP_LESS};
+    else if (key == "vegshadow") d = {"raster_vegshadow.vert", "raster_empty.frag", VertexInput::MeshInstanced, VK_CULL_MODE_NONE, true, true, false, true, true, VK_COMPARE_OP_LESS};
+    else if (key == "water") d = {"raster_water.vert", "raster_water.frag", VertexInput::Water, VK_CULL_MODE_NONE, false, false, true, true, true, VK_COMPARE_OP_LESS};
+    else if (key == "particle") { d = {"raster_particle.vert", "raster_particle.frag", VertexInput::None, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS}; d.premultipliedBlend = true; }
+    else return false;
+    (void)lessEqual;
+    return true;
+}
+} // namespace
+
+// key: compute "cull" / "particles", graphics see Describe() above (colorFormat only matters for pipelines that write a colour target)
 VkPipeline VulkanRaster::Impl::GetPipeline(const std::string& key, VkFormat colorFormat) {
     const std::string full = key + "@" + std::to_string(static_cast<int>(colorFormat));
     for (auto& p : pipelines)
         if (p.first == full) return p.second;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    if (key == "cull") {
-        VkShaderModule cs = LoadShader("raster_cull.comp");
+    if (key == "cull" || key == "particles") {
+        VkShaderModule cs = LoadShader(key == "cull" ? "raster_cull.comp" : "raster_particles.comp");
         if (!cs) return VK_NULL_HANDLE;
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
@@ -400,56 +497,84 @@ VkPipeline VulkanRaster::Impl::GetPipeline(const std::string& key, VkFormat colo
         vkCreateComputePipelines(ctx->device, pipelineCache, 1, &ci, nullptr, &pipeline);
         vkDestroyShaderModule(ctx->device, cs, nullptr);
     } else {
-        const bool shadow = key.rfind("shadow", 0) == 0;
-        const bool line = key == "line";
-        const bool mesh = key.rfind("mesh", 0) == 0 || shadow;
-        VkShaderModule vs = LoadShader(line ? "raster_line.vert" : shadow ? "raster_shadow.vert" : mesh ? "raster_mesh.vert" : "raster_fullscreen.vert");
-        VkShaderModule fs = LoadShader(line ? "raster_line.frag" : shadow ? "raster_shadow.frag" : mesh ? "raster_mesh.frag" : key == "sky" ? "raster_sky.frag" : "raster_tonemap.frag");
+        GraphicsDesc d;
+        if (!Describe(key, d)) return VK_NULL_HANDLE;
+        VkShaderModule vs = LoadShader(d.vs);
+        VkShaderModule fs = LoadShader(d.fs);
         if (!vs || !fs) return VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr};
         stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr};
 
-        VkVertexInputBindingDescription lineBinding{0, 24, VK_VERTEX_INPUT_RATE_VERTEX};
-        VkVertexInputAttributeDescription lineAttrs[2] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12}};
-        VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-        VkVertexInputAttributeDescription attrs[3] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
-                                                      {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
-                                                      {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)}};
+        VkVertexInputBindingDescription bindings[2]{};
+        VkVertexInputAttributeDescription attrs[5]{};
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        if (line) { vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &lineBinding; vi.vertexAttributeDescriptionCount = 2; vi.pVertexAttributeDescriptions = lineAttrs; }
-        else if (mesh) { vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &binding; vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = attrs; }
+        const VkVertexInputAttributeDescription meshAttrs[3] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
+                                                                {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
+                                                                {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)}};
+        switch (d.input) {
+        case VertexInput::Line:
+            bindings[0] = {0, 24, VK_VERTEX_INPUT_RATE_VERTEX};
+            attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+            attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
+            vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = bindings; vi.vertexAttributeDescriptionCount = 2; vi.pVertexAttributeDescriptions = attrs;
+            break;
+        case VertexInput::Mesh:
+            bindings[0] = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+            std::copy(meshAttrs, meshAttrs + 3, attrs);
+            vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = bindings; vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = attrs;
+            break;
+        case VertexInput::MeshInstanced: // binding 1: one {position, scale} + {rotation, tint, layer, seed} pair per instance
+            bindings[0] = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+            bindings[1] = {1, envgeo::kInstanceFloats * sizeof(float), VK_VERTEX_INPUT_RATE_INSTANCE};
+            std::copy(meshAttrs, meshAttrs + 3, attrs);
+            attrs[3] = {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+            attrs[4] = {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16};
+            vi.vertexBindingDescriptionCount = 2; vi.pVertexBindingDescriptions = bindings; vi.vertexAttributeDescriptionCount = 5; vi.pVertexAttributeDescriptions = attrs;
+            break;
+        case VertexInput::Water:
+            bindings[0] = {0, sizeof(glm::vec3), VK_VERTEX_INPUT_RATE_VERTEX};
+            attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+            vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = bindings; vi.vertexAttributeDescriptionCount = 1; vi.pVertexAttributeDescriptions = attrs;
+            break;
+        case VertexInput::None: break;
+        }
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology = line ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        ia.topology = d.lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
         vp.viewportCount = vp.scissorCount = 1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
         rs.polygonMode = VK_POLYGON_MODE_FILL;
-        rs.cullMode = (key == "mesh_back" || key == "shadow_back") ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        rs.cullMode = d.cull;
         // main view: same as GL, the viewport is flipped with a negative height; the shadow map is drawn unflipped
-        rs.frontFace = shadow ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        if (shadow) { rs.depthBiasEnable = VK_TRUE; rs.depthBiasConstantFactor = 2.0f; rs.depthBiasSlopeFactor = 3.0f; }
+        rs.frontFace = d.clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        if (d.depthBias) { rs.depthBiasEnable = VK_TRUE; rs.depthBiasConstantFactor = 2.0f; rs.depthBiasSlopeFactor = 3.0f; }
         rs.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        const bool usesDepth = mesh || key == "sky" || line;
-        ds.depthTestEnable = usesDepth ? VK_TRUE : VK_FALSE;
-        ds.depthWriteEnable = (mesh && !line) ? VK_TRUE : VK_FALSE;
-        ds.depthCompareOp = (mesh && !line) ? VK_COMPARE_OP_LESS : VK_COMPARE_OP_LESS_OR_EQUAL;
+        ds.depthTestEnable = d.depthTest ? VK_TRUE : VK_FALSE;
+        ds.depthWriteEnable = d.depthWrite ? VK_TRUE : VK_FALSE;
+        ds.depthCompareOp = d.depthOp;
         VkPipelineColorBlendAttachmentState att{};
         att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        if (d.premultipliedBlend) {
+            att.blendEnable = VK_TRUE;
+            att.srcColorBlendFactor = att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            att.dstColorBlendFactor = att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            att.colorBlendOp = att.alphaBlendOp = VK_BLEND_OP_ADD;
+        }
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = shadow ? 0 : 1;
+        cb.attachmentCount = d.colorTarget ? 1 : 0;
         cb.pAttachments = &att;
         const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dsi{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         dsi.dynamicStateCount = 2;
         dsi.pDynamicStates = dyn;
         VkPipelineRenderingCreateInfoKHR rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
-        rendering.colorAttachmentCount = shadow ? 0 : 1;
+        rendering.colorAttachmentCount = d.colorTarget ? 1 : 0;
         rendering.pColorAttachmentFormats = &colorFormat;
-        rendering.depthAttachmentFormat = kDepthFormat; // every graphics pipeline renders with the depth target bound (the tonemap pass keeps it for the lines)
+        rendering.depthAttachmentFormat = kDepthFormat; // every graphics pipeline renders with the depth target bound (the final pass keeps it for the lines)
 
         VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering};
         ci.stageCount = 2;
@@ -583,6 +708,12 @@ void VulkanRaster::Impl::Shutdown() {
         ctx->DestroyBuffer(s.shadowVisible);
         ctx->DestroyBuffer(s.shadowCommands);
         ctx->DestroyBuffer(s.lines);
+        ctx->DestroyBuffer(s.envUbo);
+        ctx->DestroyBuffer(s.fieldStaging);
+        ctx->DestroyBuffer(s.vegBuffer);
+        ctx->DestroyBuffer(s.spawnData);
+        ctx->DestroyBuffer(s.spawnIdx);
+        ctx->DestroyImage(s.fieldImage);
         s = Slot{};
     }
     for (vk::Image& t : gpuTextures) ctx->DestroyImage(t);
@@ -592,7 +723,9 @@ void VulkanRaster::Impl::Shutdown() {
     if (texLayout) vkDestroyDescriptorSetLayout(ctx->device, texLayout, nullptr);
     if (textureSampler) vkDestroySampler(ctx->device, textureSampler, nullptr);
     if (shadowSampler) vkDestroySampler(ctx->device, shadowSampler, nullptr);
+    if (nearestSampler) vkDestroySampler(ctx->device, nearestSampler, nullptr);
     shadowSampler = VK_NULL_HANDLE;
+    nearestSampler = VK_NULL_HANDLE;
     texPool = VK_NULL_HANDLE; texLayout = VK_NULL_HANDLE; textureSampler = VK_NULL_HANDLE; texSet = VK_NULL_HANDLE;
     for (GpuMesh& m : gpuMeshes) { ctx->DestroyBuffer(m.vertices); ctx->DestroyBuffer(m.indices); }
     gpuMeshes.clear();
@@ -600,6 +733,14 @@ void VulkanRaster::Impl::Shutdown() {
     ctx->DestroyImage(depth);
     ctx->DestroyImage(ldr);
     ctx->DestroyImage(shadowMap);
+    ctx->DestroyImage(hdrCopy);
+    ctx->DestroyImage(depthCopy);
+    ctx->DestroyBuffer(waterVertices);
+    ctx->DestroyBuffer(waterIndices);
+    ctx->DestroyBuffer(particleBuffer);
+    ctx->DestroyBuffer(dummyBuffer);
+    copyExtent = {};
+    particleCapacity = 0;
     ctx->DestroyBuffer(readback);
     targetExtent = {};
     SavePipelineCache();
@@ -609,6 +750,8 @@ void VulkanRaster::Impl::Shutdown() {
     if (sampler) vkDestroySampler(ctx->device, sampler, nullptr);
     if (pipelineLayout) vkDestroyPipelineLayout(ctx->device, pipelineLayout, nullptr);
     if (setLayout) vkDestroyDescriptorSetLayout(ctx->device, setLayout, nullptr);
+    if (envLayout) vkDestroyDescriptorSetLayout(ctx->device, envLayout, nullptr);
+    envLayout = VK_NULL_HANDLE;
     pipelineCache = VK_NULL_HANDLE;
     sampler = VK_NULL_HANDLE;
     pipelineLayout = VK_NULL_HANDLE;
@@ -652,8 +795,8 @@ void VulkanRaster::Impl::EnsureTargets(uint32_t w, uint32_t h, bool offscreen) {
         ctx->DestroyImage(depth);
         ctx->DestroyImage(ldr);
         ctx->DestroyBuffer(readback);
-        hdr = CreateTarget(w, h, kHdrFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-        depth = CreateTarget(w, h, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+        hdr = CreateTarget(w, h, kHdrFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        depth = CreateTarget(w, h, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
         targetExtent = {w, h};
         if (offscreen) {
             ldr = CreateTarget(w, h, kOffscreenFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -661,6 +804,37 @@ void VulkanRaster::Impl::EnsureTargets(uint32_t w, uint32_t h, bool offscreen) {
     }
     if (offscreen && !readback.buffer)
         readback = ctx->CreateBuffer(static_cast<VkDeviceSize>(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
+}
+
+// Scene copies for water / particles / fog, the water grid and a dummy storage buffer (created on first use of the environment).
+void VulkanRaster::Impl::EnsureEnvironmentResources(uint32_t w, uint32_t h) {
+    if (!dummyBuffer.buffer) dummyBuffer = ctx->CreateBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly);
+    if (!waterVertices.buffer) {
+        const int n = envgeo::kWaterGrid;
+        std::vector<glm::vec3> grid;
+        std::vector<uint32_t> idx;
+        grid.reserve(static_cast<size_t>(n + 1) * (n + 1));
+        for (int z = 0; z <= n; ++z)
+            for (int x = 0; x <= n; ++x) grid.emplace_back(static_cast<float>(x) / n, 0.0f, static_cast<float>(z) / n);
+        for (int z = 0; z < n; ++z)
+            for (int x = 0; x < n; ++x) {
+                const uint32_t a = static_cast<uint32_t>(z * (n + 1) + x), b = a + 1, c = a + n + 1, d = c + 1;
+                for (uint32_t i : {a, c, b, b, c, d}) idx.push_back(i);
+            }
+        waterIndexCount = static_cast<uint32_t>(idx.size());
+        waterVertices = ctx->CreateBuffer(grid.size() * sizeof(glm::vec3), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::GpuOnly);
+        waterIndices = ctx->CreateBuffer(idx.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::GpuOnly);
+        UploadBuffer(waterVertices, grid.data(), grid.size() * sizeof(glm::vec3));
+        UploadBuffer(waterIndices, idx.data(), idx.size() * sizeof(uint32_t));
+    }
+    if (!hdrCopy.image || copyExtent.width != w || copyExtent.height != h) {
+        vkDeviceWaitIdle(ctx->device);
+        ctx->DestroyImage(hdrCopy);
+        ctx->DestroyImage(depthCopy);
+        hdrCopy = CreateTarget(w, h, kHdrFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        depthCopy = CreateTarget(w, h, kDepthFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+        copyExtent = {w, h};
+    }
 }
 
 void VulkanRaster::Impl::EnsureBuffer(vk::Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, vk::MemoryKind kind) {
@@ -906,6 +1080,84 @@ void VulkanRaster::Impl::CollectSlot(Slot& s) {
     }
 }
 
+// CPU side of the particle system: spawn requests of emitters (continuous) and bursts (splashes, sparks) go to the slot's spawn
+// buffers; the compute shader applies them and simulates the persistent particle buffer (same rules as the OpenGL path).
+VulkanRaster::Impl::ParticleFrame VulkanRaster::Impl::PrepareParticles(Slot& slot, const EnvRenderSettings& e, const glm::vec3& cam) {
+    using namespace envgeo;
+    ParticleFrame pf;
+    const uint32_t capacity = static_cast<uint32_t>(std::clamp(e.quality.maxParticles, 4096, 262144));
+    if (capacity != particleCapacity || !particleBuffer.buffer) {
+        vkDeviceWaitIdle(ctx->device);
+        ctx->DestroyBuffer(particleBuffer);
+        particleBuffer = ctx->CreateBuffer(static_cast<VkDeviceSize>(capacity) * kParticleFloats * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly);
+        particleCapacity = capacity;
+        particlePrecip = std::min(capacity / 2u, 40000u);
+        particleRing = 0;
+        particleReset = true;
+    }
+    pf.dt = std::clamp(e.realDt, 0.0f, 0.1f);
+    particleSimTime += pf.dt;
+    std::vector<float> spawnData;
+    std::vector<uint32_t> spawnIndex;
+    const int emitterSlots = static_cast<int>(particleCapacity) - static_cast<int>(particlePrecip);
+    auto spawn = [&](int kind, const glm::vec3& pos, const glm::vec3& v, float size, float life, const glm::vec4& color, float gravity, int flags,
+                     float growth, float drag, float wind) {
+        if (emitterSlots <= 0 || spawnIndex.size() >= 8192) return;
+        const float f[kParticleFloats] = {pos.x, pos.y, pos.z, life, v.x, v.y, v.z, size, color.r, color.g, color.b, color.a,
+                                          static_cast<float>(kind), life, gravity, static_cast<float>(flags), growth, drag, wind, Rand01(particleRng)};
+        spawnData.insert(spawnData.end(), f, f + kParticleFloats);
+        spawnIndex.push_back(particlePrecip + particleRing);
+        particleRing = (particleRing + 1) % static_cast<uint32_t>(emitterSlots);
+    };
+    auto jitter = [&](float amount) { return glm::vec3(Rand01(particleRng) - 0.5f, Rand01(particleRng) - 0.5f, Rand01(particleRng) - 0.5f) * 2.0f * amount; };
+    for (const ParticleEmitterDesc& em : e.emitters) {
+        if (!em.enabled || glm::distance(em.position, cam) > 250.0f) continue;
+        const uint64_t key = (static_cast<uint64_t>(std::hash<std::string>{}(em.name)) * 31u) ^ static_cast<uint64_t>(std::hash<float>{}(em.position.x * 3.1f + em.position.z));
+        float rate = em.rate;
+        if (em.weatherScaled) rate *= std::clamp(e.rain + glm::length(e.wind) / 12.0f, 0.0f, 2.0f);
+        float& acc = emitterAccum[key];
+        acc += rate * pf.dt;
+        const int n = std::min(static_cast<int>(acc), 400);
+        acc -= static_cast<float>(n);
+        for (int i = 0; i < n; ++i) {
+            const glm::vec3 pos = em.position + jitter(1.0f) * em.areaHalfExtents;
+            const glm::vec3 v = em.velocity + jitter(em.velocityJitter);
+            spawn(3 + static_cast<int>(em.kind), pos, v, em.size * (0.7f + 0.6f * Rand01(particleRng)), em.lifetime * (0.7f + 0.6f * Rand01(particleRng)), em.color,
+                  em.gravity, (em.collide ? 1 : 0) | (em.emissive ? 2 : 0), em.kind == ParticleKind::Sparks ? 0.0f : em.sizeGrowth, em.drag, em.windInfluence);
+        }
+    }
+    if (emitterAccum.size() > 512) emitterAccum.clear();
+    for (const ParticleBurst& b : e.bursts) {
+        for (int i = 0; i < std::min(b.count, 400); ++i) {
+            glm::vec3 v = b.velocity;
+            if (b.kind == ParticleKind::Splash) {
+                const float a = Rand01(particleRng) * 6.2832f, r = 0.4f + 1.4f * Rand01(particleRng);
+                v += glm::vec3(std::cos(a) * r, Rand01(particleRng) * 1.5f, std::sin(a) * r);
+                spawn(7, b.position + jitter(0.1f), v, b.size * (0.6f + 0.8f * Rand01(particleRng)), 0.5f + 0.6f * Rand01(particleRng), b.color, 1.0f, 1, 0.0f, 0.4f, 0.2f);
+            } else {
+                v += jitter(1.0f);
+                spawn(3 + static_cast<int>(b.kind), b.position + jitter(0.2f), v, b.size, 1.0f + Rand01(particleRng), b.color,
+                      b.kind == ParticleKind::Sparks ? 1.0f : 0.0f, b.kind == ParticleKind::Sparks ? 3 : 0, 0.1f, 0.5f, 0.5f);
+            }
+        }
+    }
+    pf.spawnCount = static_cast<uint32_t>(spawnIndex.size());
+    EnsureBuffer(slot.spawnData, std::max<size_t>(spawnData.size() * sizeof(float), 256), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    EnsureBuffer(slot.spawnIdx, std::max<size_t>(spawnIndex.size() * sizeof(uint32_t), 256), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    if (!spawnData.empty() && slot.spawnData.mapped && slot.spawnIdx.mapped) {
+        std::memcpy(slot.spawnData.mapped, spawnData.data(), spawnData.size() * sizeof(float));
+        std::memcpy(slot.spawnIdx.mapped, spawnIndex.data(), spawnIndex.size() * sizeof(uint32_t));
+    } else {
+        pf.spawnCount = 0;
+    }
+    const float precipAmount = std::clamp(std::max(e.rain, e.snow * 1.3f), 0.0f, 1.0f);
+    pf.active = static_cast<uint32_t>(static_cast<float>(particlePrecip) * precipAmount * std::clamp(e.quality.renderScale * 1.5f, 0.4f, 1.0f));
+    stats.particles = particleCapacity;
+    stats.precipitation = pf.active;
+    stats.emitterSpawns = pf.spawnCount;
+    return pf;
+}
+
 bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, const MeshLibrary& meshes, const Camera& camera,
                                      const LightingSettings& lighting, uint32_t width, uint32_t height, bool cull, Output output,
                                      std::vector<uint8_t>* rgba) {
@@ -1081,6 +1333,138 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     EnsureTargets(width, height, output == Output::Offscreen);
     if (!hdr.image || !depth.image || (output == Output::Offscreen && (!ldr.image || !readback.buffer))) return false;
 
+    // ---- environment inputs -------------------------------------------------------------------------------
+    const EnvRenderSettings* env = environment;
+    const bool envOn = env != nullptr;
+    stats.environment = envOn;
+    stats.vegetationDraws = stats.grassInstances = stats.bushInstances = stats.treeInstances = stats.waterBodies = stats.particles = stats.precipitation = stats.emitterSpawns = 0;
+    struct VegDraw { MeshHandle mesh; uint32_t kind; float maxDistance; uint32_t first, count; };
+    std::vector<VegDraw> vegDraws, vegShadowDraws;
+    std::vector<uint32_t> waterDraws;
+    bool fieldPresent = false, particlesOn = false;
+    ParticleFrame pf;
+    if (!dummyBuffer.buffer) dummyBuffer = ctx->CreateBuffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly);
+    EnsureBuffer(slot.spawnData, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    EnsureBuffer(slot.spawnIdx, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    EnsureBuffer(slot.envUbo, sizeof(EnvUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
+    if (!slot.envUbo.buffer || !dummyBuffer.buffer || !slot.spawnData.buffer || !slot.spawnIdx.buffer) return false;
+    EnvUbo eu{};
+    eu.view = camera.View();
+    eu.proj = camera.Projection(aspect);
+    eu.invProj = glm::inverse(eu.proj);
+    eu.screen = glm::vec4(static_cast<float>(width), static_cast<float>(height), 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height));
+    if (envOn) {
+        const EnvRenderSettings& e = *env;
+        EnsureEnvironmentResources(width, height);
+        if (!hdrCopy.image || !depthCopy.image || !waterVertices.buffer) return false;
+        // vegetation: clusters are rebuilt when the version changes; every slot copies the packed instances when it is idle
+        if (e.vegetation && vegMeshesValid) {
+            for (MeshHandle h : {vegMeshes.grass, vegMeshes.bush, vegMeshes.trunk, vegMeshes.canopy, vegMeshes.canopyLow}) EnsureMesh(h, meshes);
+            if (e.vegetationVersion != vegVersion) {
+                envgeo::BuildVegetationClusters(e, vegData, vegClusters);
+                vegVersion = e.vegetationVersion;
+            }
+            if (!vegData.empty() && slot.vegVersion != vegVersion) {
+                EnsureBuffer(slot.vegBuffer, vegData.size() * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::MemoryKind::Upload);
+                if (!slot.vegBuffer.buffer) return false;
+                std::memcpy(slot.vegBuffer.mapped, vegData.data(), vegData.size() * sizeof(float));
+                slot.vegVersion = vegVersion;
+            }
+            const QualitySettings& q = e.quality;
+            const glm::vec2 cam2(camera.position.x, camera.position.z);
+            Frustum lightFrustum;
+            lightFrustum.Extract(lightViewProjGl);
+            for (const envgeo::VegetationCluster& c : vegClusters) {
+                const float maxD = c.kind == 0 ? q.grassDistance : c.kind == 1 ? std::min(q.treeDistance, 220.0f) : q.treeDistance;
+                const glm::vec2 closest = glm::clamp(cam2, glm::vec2(c.min.x, c.min.z), glm::vec2(c.max.x, c.max.z));
+                const float d = glm::distance(closest, cam2);
+                if (d <= maxD && frustum.IntersectsAABB(c.min, c.max)) {
+                    if (c.kind == 0) { vegDraws.push_back({vegMeshes.grass, 0, maxD, c.first, c.count}); stats.grassInstances += c.count; }
+                    else if (c.kind == 1) { vegDraws.push_back({vegMeshes.bush, 1, maxD, c.first, c.count}); stats.bushInstances += c.count; }
+                    else {
+                        vegDraws.push_back({vegMeshes.trunk, 2, maxD, c.first, c.count});
+                        vegDraws.push_back({d < 110.0f ? vegMeshes.canopy : vegMeshes.canopyLow, 3, maxD, c.first, c.count});
+                        stats.treeInstances += c.count;
+                    }
+                }
+                if (shadowsEnabled && c.kind != 0 && lightFrustum.IntersectsAABB(c.min, c.max)) {
+                    if (c.kind == 1) vegShadowDraws.push_back({vegMeshes.bush, 1, maxD, c.first, c.count});
+                    else { vegShadowDraws.push_back({vegMeshes.trunk, 2, maxD, c.first, c.count}); vegShadowDraws.push_back({vegMeshes.canopyLow, 3, maxD, c.first, c.count}); }
+                }
+            }
+            stats.vegetationDraws = static_cast<uint32_t>(vegDraws.size());
+        } else {
+            vegClusters.clear();
+            vegData.clear();
+            vegVersion = ~0ull;
+        }
+        // surface field (wetness, puddles, snow, ground height), uploaded every frame into the slot's own image
+        if (e.field && e.fieldSize > 0) {
+            const uint32_t n = static_cast<uint32_t>(e.fieldSize);
+            if (!slot.fieldImage.image || slot.fieldSize != n) {
+                ctx->DestroyImage(slot.fieldImage);
+                slot.fieldImage = CreateTarget(n, n, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                slot.fieldSize = n;
+            }
+            EnsureBuffer(slot.fieldStaging, static_cast<VkDeviceSize>(n) * n * 8, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, vk::MemoryKind::Upload);
+            if (slot.fieldImage.image && slot.fieldStaging.buffer) {
+                std::memcpy(slot.fieldStaging.mapped, e.field, static_cast<size_t>(n) * n * 8);
+                fieldPresent = true;
+            }
+        }
+        pf = PrepareParticles(slot, e, camera.position);
+        particlesOn = particleBuffer.buffer != VK_NULL_HANDLE;
+        // water bodies in view
+        for (uint32_t i = 0; i < e.water.size() && i < kMaxWaterBodies; ++i) {
+            const EnvWaterBody& w = e.water[i];
+            WaterBodyGpu& g = eu.water[i];
+            g.bounds = glm::vec4(w.min, w.max);
+            g.levelTurb = glm::vec4(w.level, w.turbidity, w.flow);
+            g.absorption = glm::vec4(w.absorption, 0.0f);
+            g.scatter = glm::vec4(w.scatter, 0.0f);
+            for (size_t k = 0; k < 4 && k < w.waves.size(); ++k) {
+                g.waveA[k] = glm::vec4(w.waves[k].direction, w.waves[k].amplitude, w.waves[k].wavelength);
+                g.waveB[k] = glm::vec4(w.waves[k].steepness, w.waves[k].speed, 0.0f, 0.0f);
+            }
+            if (frustum.IntersectsAABB(glm::vec3(w.min.x, w.level - 2.0f, w.min.y), glm::vec3(w.max.x, w.level + 2.0f, w.max.y))) {
+                waterDraws.push_back(i);
+                ++stats.waterBodies;
+            }
+        }
+        eu.flags = glm::vec4(1.0f, e.debugField ? 1.0f : 0.0f, e.quality.screenSpaceReflections ? 1.0f : 0.0f, e.underwater ? 1.0f : 0.0f);
+        eu.fieldParams = fieldPresent ? glm::vec4(e.fieldOrigin, e.fieldCell, static_cast<float>(e.fieldSize)) : glm::vec4(0.0f);
+        eu.envGlobal = glm::vec4(e.globalWetness, e.globalSnow, e.rain, e.realTime);
+        eu.wind = glm::vec4(e.wind, 0.0f);
+        for (size_t i = 0; i < 16; ++i) eu.layerColor[i] = i < e.vegetationLayers.size() ? glm::vec4(e.vegetationLayers[i].color, 1.0f) : glm::vec4(0.3f, 0.45f, 0.15f, 1.0f);
+        eu.sunDirStrength = glm::vec4(glm::normalize(e.sunDirection), e.sunStrength);
+        eu.moonDirStrength = glm::vec4(glm::normalize(e.moonDirection), e.moonStrength);
+        eu.sunColorPhase = glm::vec4(e.sunColor, e.moonPhase);
+        eu.skyA = glm::vec4(e.starVisibility, e.cloudCover, e.cloudDarkness, e.haze);
+        eu.skyB = glm::vec4(e.gameTime, e.lightning, e.nightBrightness, 0.0f);
+        eu.cloudOffset = glm::vec4(e.cloudOffset, 0.0f, 0.0f);
+        eu.fogColorDensity = glm::vec4(e.fogColor, e.fogDensity);
+        eu.fogParams = glm::vec4(e.fogHeightFalloff, e.fogBaseHeight, e.volumetricStrength, static_cast<float>(std::clamp(e.quality.volumetricSteps, 4, 96)));
+        const uint32_t fogCount = static_cast<uint32_t>(std::min<size_t>(e.fogVolumes.size(), 8));
+        eu.compParams = glm::vec4(150.0f, shadowsEnabled ? 1.0f : 0.0f, static_cast<float>(fogCount), 0.0f);
+        for (uint32_t i = 0; i < fogCount; ++i) {
+            eu.fogMin[i] = glm::vec4(e.fogVolumes[i].min, e.fogVolumes[i].density);
+            eu.fogMax[i] = glm::vec4(e.fogVolumes[i].max, e.fogVolumes[i].edgeFade);
+            eu.fogVolColor[i] = glm::vec4(e.fogVolumes[i].color, 0.0f);
+        }
+        const bool under = e.underwater && e.underwaterBody >= 0 && e.underwaterBody < static_cast<int>(e.water.size());
+        if (under) {
+            const EnvWaterBody& w = e.water[static_cast<size_t>(e.underwaterBody)];
+            eu.waterAbsorption = glm::vec4(w.absorption, 1.0f);
+            eu.waterScatter = glm::vec4(w.scatter, 0.0f);
+        }
+        eu.partA = glm::vec4(pf.dt, particleSimTime, e.rain, e.snow);
+        eu.partB = glm::vec4(static_cast<float>(particleCapacity), static_cast<float>(particlePrecip), static_cast<float>(pf.active), static_cast<float>(pf.spawnCount));
+        const glm::mat4 invView = glm::inverse(eu.view);
+        eu.cameraRight = glm::vec4(glm::vec3(invView[0]), 0.0f);
+        eu.cameraUp = glm::vec4(glm::vec3(invView[1]), 0.0f);
+    }
+    std::memcpy(slot.envUbo.mapped, &eu, sizeof(eu));
+
     // ---- descriptors --------------------------------------------------------------------------------------
     VkDescriptorSet set = slot.descriptors.Allocate(setLayout);
     if (!set) return false;
@@ -1105,6 +1489,26 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         writes[nw++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, target, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shadowInfo, nullptr, nullptr};
     }
     vkUpdateDescriptorSets(ctx->device, nw, writes, 0, nullptr);
+    VkDescriptorSet envSet = slot.descriptors.Allocate(envLayout);
+    if (!envSet) return false;
+    {
+        const VkDescriptorBufferInfo ubo{slot.envUbo.buffer, 0, sizeof(EnvUbo)};
+        const VkImageView fieldView = fieldPresent ? slot.fieldImage.view : whiteTexture.view;
+        const VkDescriptorImageInfo fieldInfo{sampler, fieldView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo colorInfo{sampler, envOn ? hdrCopy.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo depthInfo{nearestSampler, envOn ? depthCopy.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorBufferInfo particleInfo{envOn && particleBuffer.buffer ? particleBuffer.buffer : dummyBuffer.buffer, 0, VK_WHOLE_SIZE};
+        const VkDescriptorBufferInfo spawnInfo{slot.spawnData.buffer, 0, VK_WHOLE_SIZE}, spawnIdxInfo{slot.spawnIdx.buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet ew[7]{};
+        ew[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo, nullptr};
+        ew[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fieldInfo, nullptr, nullptr};
+        ew[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &colorInfo, nullptr, nullptr};
+        ew[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo, nullptr, nullptr};
+        ew[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &particleInfo, nullptr};
+        ew[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &spawnInfo, nullptr};
+        ew[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 6, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &spawnIdxInfo, nullptr};
+        vkUpdateDescriptorSets(ctx->device, 7, ew, 0, nullptr);
+    }
 
     // ---- pipelines for this output format -----------------------------------------------------------------
     const VkFormat outFormat = output == Output::Swapchain ? swapFormat : kOffscreenFormat;
@@ -1122,6 +1526,18 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     }
     VkPipeline skyPipeline = GetPipeline("sky", kHdrFormat), tonemapPipeline = GetPipeline("tonemap", outFormat);
     if (!tonemapPipeline || !cullPipeline || !meshBack || !meshNone || !skyPipeline) return false;
+    VkPipeline vegPipe = VK_NULL_HANDLE, vegShadowPipe = VK_NULL_HANDLE, waterPipe = VK_NULL_HANDLE, particlePipe = VK_NULL_HANDLE, simPipe = VK_NULL_HANDLE,
+               envSkyPipe = VK_NULL_HANDLE, compositePipe = VK_NULL_HANDLE;
+    if (envOn) {
+        vegPipe = GetPipeline("veg", kHdrFormat);
+        vegShadowPipe = GetPipeline("vegshadow", VK_FORMAT_UNDEFINED);
+        waterPipe = GetPipeline("water", kHdrFormat);
+        particlePipe = GetPipeline("particle", kHdrFormat);
+        simPipe = GetPipeline("particles", VK_FORMAT_UNDEFINED);
+        envSkyPipe = GetPipeline("envsky", kHdrFormat);
+        compositePipe = GetPipeline("composite", outFormat);
+        if (!vegPipe || !vegShadowPipe || !waterPipe || !particlePipe || !simPipe || !envSkyPipe || !compositePipe) return false;
+    }
 
     // ---- record -------------------------------------------------------------------------------------------
     vkResetFences(ctx->device, 1, &slot.fence);
@@ -1152,11 +1568,37 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     const auto rVis = graph.AddResource("visible", rg::Kind::Buffer, true);
     const auto rReadback = graph.AddResource("readback", rg::Kind::Buffer, true, State::Undefined, offscreen ? State::HostRead : State::Undefined);
     const auto rShadow = graph.AddResource("shadowMap", rg::Kind::Image);
-    ec.images.resize(8);
+    ec.images.resize(16);
+    const auto rHdrCopy = graph.AddResource("hdrCopy", rg::Kind::Image);
+    const auto rDepthCopy = graph.AddResource("depthCopy", rg::Kind::Image);
+    const auto rField = graph.AddResource("weatherField", rg::Kind::Image);
+    const auto rParticles = graph.AddResource("particles", rg::Kind::Buffer, true);
     ec.images[rShadow] = {shadowMap.image, VK_IMAGE_ASPECT_DEPTH_BIT};
     ec.images[rHdr] = {hdr.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rDepth] = {depth.image, VK_IMAGE_ASPECT_DEPTH_BIT};
     ec.images[rTarget] = {targetImage, VK_IMAGE_ASPECT_COLOR_BIT};
+    ec.images[rHdrCopy] = {hdrCopy.image, VK_IMAGE_ASPECT_COLOR_BIT};
+    ec.images[rDepthCopy] = {depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT};
+    ec.images[rField] = {slot.fieldImage.image, VK_IMAGE_ASPECT_COLOR_BIT};
+
+    const auto pushConstants = [&](uint32_t u0, float f0) {
+        PushConstants pc{};
+        pc.u[0] = u0;
+        pc.f[0] = f0;
+        vkCmdPushConstants(slot.cmd, pipelineLayout, kPushStages, 0, sizeof(pc), &pc);
+    };
+    const auto drawVegetation = [&](const std::vector<VegDraw>& list, bool shadowPass) {
+        for (const VegDraw& d : list) {
+            if (d.mesh >= gpuMeshes.size() || !gpuMeshes[d.mesh].resident) continue;
+            const GpuMesh& gm = gpuMeshes[d.mesh];
+            if (!shadowPass) pushConstants(d.kind, d.maxDistance);
+            const VkBuffer vbs[2] = {gm.vertices.buffer, slot.vegBuffer.buffer};
+            const VkDeviceSize offs[2] = {0, 0};
+            vkCmdBindVertexBuffers(slot.cmd, 0, 2, vbs, offs);
+            vkCmdBindIndexBuffer(slot.cmd, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(slot.cmd, gm.indexCount, d.count, 0, 0, d.first);
+        }
+    };
 
     graph.AddPass("cull", {{rInst, State::ShaderReadCompute}}, {{rCmds, State::StorageReadWriteCompute}, {rVis, State::StorageWriteCompute}}, [&](void*) {
         if (instanceCount == 0) return;
@@ -1195,21 +1637,54 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
             vkCmdBindIndexBuffer(slot.cmd, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexedIndirect(slot.cmd, slot.shadowCommands.buffer, static_cast<VkDeviceSize>(d) * 20, 1, 20);
         }
+        if (!vegShadowDraws.empty()) {
+            vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vegShadowPipe);
+            drawVegetation(vegShadowDraws, true);
+        }
         vkCmdEndRenderingKHR(slot.cmd);
     });
-    graph.AddPass("scene", {{rCmds, State::IndirectArgs}, {rVis, State::ShaderReadVertex}, {rInst, State::ShaderReadVertex}, {rShadow, State::ShaderReadFragment}},
-                  {{rHdr, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
+    if (fieldPresent) {
+        graph.AddPass("weatherField", {}, {{rField, State::TransferDst}}, [&](void*) {
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {slot.fieldSize, slot.fieldSize, 1};
+            vkCmdCopyBufferToImage(slot.cmd, slot.fieldStaging.buffer, slot.fieldImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        });
+    }
+    if (envOn && particlesOn && particleBuffer.buffer) {
+        std::vector<rg::Access> simReads;
+        if (fieldPresent) simReads.push_back({rField, State::ShaderReadCompute});
+        graph.AddPass("particleSim", simReads, {{rParticles, State::StorageReadWriteCompute}}, [&](void*) {
+            vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, simPipe);
+            vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &set, 0, nullptr);
+            vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 2, 1, &envSet, 0, nullptr);
+            const uint32_t groups = (particleCapacity + 255) / 256;
+            const auto step = [&](uint32_t mode, uint32_t count) {
+                pushConstants(mode, 0.0f);
+                vkCmdDispatch(slot.cmd, (count + 255) / 256, 1, 1);
+                VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+                vkCmdPipelineBarrier(slot.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            };
+            if (particleReset) { step(2, particleCapacity); particleReset = false; }
+            if (pf.spawnCount > 0) step(0, pf.spawnCount);
+            pushConstants(1, 0.0f);
+            vkCmdDispatch(slot.cmd, groups, 1, 1);
+        });
+    }
+
+    // Main scene pass (also reused as a loader for the water / particle passes: they continue on the same targets).
+    const auto beginScene = [&](bool clear) {
         VkRenderingAttachmentInfoKHR color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
         color.imageView = hdr.view;
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         color.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
         VkRenderingAttachmentInfoKHR depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
         depthAtt.imageView = depth.view;
         depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // the line overlay depth-tests against it
+        depthAtt.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // later passes and the line overlay use it
         depthAtt.clearValue.depthStencil = {1.0f, 0};
         VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
         ri.renderArea = {{0, 0}, {width, height}};
@@ -1224,6 +1699,12 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         vkCmdSetScissor(slot.cmd, 0, 1, &sc);
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1, &texSet, 0, nullptr);
+        vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 2, 1, &envSet, 0, nullptr);
+    };
+    std::vector<rg::Access> sceneReads = {{rCmds, State::IndirectArgs}, {rVis, State::ShaderReadVertex}, {rInst, State::ShaderReadVertex}, {rShadow, State::ShaderReadFragment}};
+    if (fieldPresent) sceneReads.push_back({rField, State::ShaderReadFragment});
+    graph.AddPass("scene", sceneReads, {{rHdr, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
+        beginScene(true);
         VkPipeline bound = VK_NULL_HANDLE;
         for (uint32_t d = 0; d < drawCount; ++d) {
             VkPipeline p = draws[d].doubleSided ? meshNone : meshBack;
@@ -1235,11 +1716,63 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
             vkCmdBindIndexBuffer(slot.cmd, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexedIndirect(slot.cmd, slot.commands.buffer, static_cast<VkDeviceSize>(d) * 20, 1, 20);
         }
-        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
+        if (envOn && !vegDraws.empty()) {
+            vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vegPipe);
+            drawVegetation(vegDraws, false);
+        }
+        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, envOn ? envSkyPipe : skyPipeline);
         vkCmdDraw(slot.cmd, 3, 1, 0, 0);
         vkCmdEndRenderingKHR(slot.cmd);
     });
-    graph.AddPass("tonemap", {{rHdr, State::ShaderReadFragment}}, {{rTarget, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
+
+    if (envOn) {
+        // Water reads a copy of the opaque scene (refraction, reflections); particles and the fog composite read the depth.
+        const bool water = !waterDraws.empty();
+        const auto copyImage = [&](VkImage src, VkImage dst, VkImageAspectFlags aspect) {
+            VkImageCopy rc{};
+            rc.srcSubresource = {aspect, 0, 0, 1};
+            rc.dstSubresource = {aspect, 0, 0, 1};
+            rc.extent = {width, height, 1};
+            vkCmdCopyImage(slot.cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rc);
+        };
+        if (water) {
+            graph.AddPass("copyScene", {{rHdr, State::TransferSrc}, {rDepth, State::TransferSrc}}, {{rHdrCopy, State::TransferDst}, {rDepthCopy, State::TransferDst}}, [&](void*) {
+                copyImage(hdr.image, hdrCopy.image, VK_IMAGE_ASPECT_COLOR_BIT);
+                copyImage(depth.image, depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT);
+            });
+            graph.AddPass("water", {{rHdrCopy, State::ShaderReadFragment}, {rDepthCopy, State::ShaderReadFragment}}, {{rHdr, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
+                beginScene(false);
+                vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPipe);
+                const VkDeviceSize zero = 0;
+                vkCmdBindVertexBuffers(slot.cmd, 0, 1, &waterVertices.buffer, &zero);
+                vkCmdBindIndexBuffer(slot.cmd, waterIndices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                for (uint32_t body : waterDraws) {
+                    pushConstants(body, 0.0f);
+                    vkCmdDrawIndexed(slot.cmd, waterIndexCount, 1, 0, 0, 0);
+                }
+                vkCmdEndRenderingKHR(slot.cmd);
+            });
+            graph.AddPass("copyDepth", {{rDepth, State::TransferSrc}}, {{rDepthCopy, State::TransferDst}}, [&](void*) { // particles fade against the water surface too
+                copyImage(depth.image, depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT);
+            });
+        } else {
+            graph.AddPass("copyDepth", {{rDepth, State::TransferSrc}}, {{rDepthCopy, State::TransferDst}}, [&](void*) {
+                copyImage(depth.image, depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT);
+            });
+        }
+        if (particlesOn && particleBuffer.buffer) {
+            graph.AddPass("particles", {{rDepthCopy, State::ShaderReadFragment}, {rParticles, State::ShaderReadVertex}}, {{rHdr, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
+                beginScene(false);
+                vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particlePipe);
+                vkCmdDraw(slot.cmd, particleCapacity * 6, 1, 0, 0);
+                vkCmdEndRenderingKHR(slot.cmd);
+            });
+        }
+    }
+
+    std::vector<rg::Access> finalReads = {{rHdr, State::ShaderReadFragment}};
+    if (envOn) { finalReads.push_back({rDepthCopy, State::ShaderReadFragment}); finalReads.push_back({rShadow, State::ShaderReadFragment}); }
+    graph.AddPass(envOn ? "composite" : "tonemap", finalReads, {{rTarget, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
         VkRenderingAttachmentInfoKHR color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
         color.imageView = targetView;
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1261,8 +1794,9 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         const VkRect2D sc{{0, 0}, {width, height}};
         vkCmdSetViewport(slot.cmd, 0, 1, &vp);
         vkCmdSetScissor(slot.cmd, 0, 1, &sc);
-        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline);
+        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, envOn ? compositePipe : tonemapPipeline);
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+        vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 2, 1, &envSet, 0, nullptr);
         vkCmdDraw(slot.cmd, 3, 1, 0, 0);
         if (lineCount > 0) {
             const VkViewport flipped{0.0f, static_cast<float>(height), static_cast<float>(width), -static_cast<float>(height), 0.0f, 1.0f};
@@ -1371,6 +1905,11 @@ void VulkanRaster::SetShadows(bool enabled, const float* lightViewProj, int mapS
     m->shadowSize = std::clamp(mapSize, 256, 8192);
 }
 void VulkanRaster::SetTextureLibrary(const TextureLibrary* textures) { m->textureLib = textures; }
+void VulkanRaster::SetEnvironment(const EnvRenderSettings* environment, const envgeo::VegetationMeshes* vegetation) {
+    m->environment = environment;
+    m->vegMeshesValid = vegetation && vegetation->Valid();
+    if (m->vegMeshesValid) m->vegMeshes = *vegetation;
+}
 bool VulkanRaster::Available() const { return m->stats.available; }
 const VulkanRasterStats& VulkanRaster::Stats() const { return m->stats; }
 vk::Context* VulkanRaster::Context() { return m->ctx; }
@@ -1455,6 +1994,7 @@ void VulkanRaster::Shutdown() {}
 void VulkanRaster::SetTextureLibrary(const TextureLibrary*) {}
 void VulkanRaster::SetDebugLines(const float*, uint32_t) {}
 void VulkanRaster::SetShadows(bool, const float*, int) {}
+void VulkanRaster::SetEnvironment(const EnvRenderSettings*, const envgeo::VegetationMeshes*) {}
 bool VulkanRaster::Available() const { return false; }
 bool VulkanRaster::RenderToImage(const std::vector<DrawCommand>&, const MeshLibrary&, const Camera&, const LightingSettings&, int, int, std::vector<uint8_t>&, bool) { return false; }
 bool VulkanRaster::AttachWindow(GLFWwindow*, bool) { return false; }

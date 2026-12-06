@@ -4,6 +4,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_nonuniform_qualifier : require
 #include "raster_common.glsl"
+#include "raster_env.glsl"
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vNormal;
@@ -74,11 +75,13 @@ void main() {
         albedo *= mix(0.55, 1.0, checker) * (1.0 - 0.35 * clamp(line, 0.0, 1.0));
     }
     vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
+    vec3 geoN = N;
     if (inst.tex.z != 0u) {
         vec3 nm = texture(textures[nonuniformEXT(inst.tex.z)], vUV).xyz * 2.0 - 1.0;
         N = PerturbNormal(N, vec3(nm.xy * inst.params.z, nm.z));
     }
     float roughness = clamp(inst.emissiveRough.a * mr.g, 0.04, 1.0);
+    if (env.flags.x > 0.5) ApplyWeather(vWorldPos, geoN, albedo, roughness, metallic, N);
     vec3 V = normalize(frame.cameraFog.xyz - vWorldPos);
     vec3 L = normalize(frame.sunDirInt.xyz);
     vec3 H = normalize(V + L);
@@ -101,6 +104,7 @@ void main() {
     vec3 ambient = (1.0 - Fa) * (1.0 - metallic) * albedo * hemi + Fa * SkyColor(R) * ambientK * (1.0 - roughness * 0.85);
 
     vec3 color = direct + ambient + inst.emissiveRough.rgb * texture(textures[nonuniformEXT(inst.tex.w)], vUV).rgb;
+    if (env.flags.x > 0.5) { outColor = vec4(color, 1.0); return; } // environment path: fog and tonemapping happen in the composite pass
     float dist = length(frame.cameraFog.xyz - vWorldPos);
     float fog = 1.0 - exp(-pow(dist * frame.cameraFog.w, 1.6));
     color = mix(color, SkyColor(-V), clamp(fog, 0.0, 1.0));

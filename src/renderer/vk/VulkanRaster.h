@@ -21,6 +21,7 @@
 struct GLFWwindow;
 
 namespace mage::vk { class Context; }
+namespace mage::envgeo { struct VegetationMeshes; }
 
 namespace mage {
 
@@ -29,6 +30,7 @@ class MeshLibrary;
 class TextureLibrary;
 struct DrawCommand;
 struct LightingSettings;
+struct EnvRenderSettings;
 
 struct VulkanRasterStats {
     bool available = false;
@@ -44,6 +46,10 @@ struct VulkanRasterStats {
     uint64_t uploadedBytes = 0;
     uint32_t pendingUploads = 0;     // staging transfers still in flight
     uint32_t shadowCasters = 0, lineVertices = 0;
+    // Environment path (weather, sky, vegetation, water, particles, fog composite).
+    bool environment = false;
+    uint32_t vegetationDraws = 0, grassInstances = 0, bushInstances = 0, treeInstances = 0;
+    uint32_t waterBodies = 0, particles = 0, precipitation = 0, emitterSpawns = 0;
     uint32_t livePasses = 0, culledPasses = 0, barriers = 0;
     uint32_t pipelines = 0;
     uint32_t descriptorPools = 0;
@@ -75,6 +81,11 @@ public:
     // over the tonemapped image like the GL line renderer.
     void SetDebugLines(const float* vertices, uint32_t vertexCount);
     void SetShadows(bool enabled, const float* lightViewProj, int mapSize = 2048);
+    // Environment for the next frames (null = off): procedural sky, weather on materials, instanced vegetation with wind,
+    // Gerstner water (refraction, screen-space reflections), GPU rain / snow / emitters, ray-marched fog with light shafts
+    // and the underwater tint, all in HDR with the composite replacing the plain tonemap. The settings (and the vegetation
+    // meshes, registered in the MeshLibrary passed to the render call) must stay valid until the render call returns.
+    void SetEnvironment(const EnvRenderSettings* environment, const envgeo::VegetationMeshes* vegetation);
 
     // Renders the draw list into an RGBA8 image (top row first) and reads it back (synchronous).
     bool RenderToImage(const std::vector<DrawCommand>& commands, const MeshLibrary& meshes, const Camera& camera,

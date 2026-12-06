@@ -24,6 +24,7 @@
 #include "renderer/Texture.h"
 #include "renderer/Shader.h"
 #include "raytracing/PathTracer.h"
+#include "renderer/EnvironmentGeometry.h"
 #include "renderer/vk/VulkanRaster.h"
 
 namespace mage::vk { class Context; }
@@ -120,7 +121,8 @@ public:
     bool VulkanRasterAvailable() const;
     // Renders the draw list of the current frame (valid from BeginFrame until the next BeginFrame) with the
     // Vulkan backend into an RGBA8 image, top row first; used for GL/Vulkan parity screenshots.
-    bool CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba);
+    // 'warmupFrames' extra frames are rendered first so the GPU particle simulation (rain, snow, splashes) has a history.
+    bool CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba, int warmupFrames = 0);
 
     // Hardware path tracer (unavailable when the GPU or the build lacks Vulkan ray queries).
     PathTracer* GetPathTracer() { return m_pathTracer.get(); }
@@ -145,6 +147,8 @@ private:
     // Environment render path (RendererEnvironment.cpp).
     std::unique_ptr<EnvGpu> m_env;
     bool EnsureEnvironmentGpu();
+    void EnsureVegetationMeshes();
+    envgeo::VegetationMeshes m_vegMeshes; // meshes of the environment vegetation (shared by the GL and Vulkan paths)
     void ShutdownEnvironmentGpu();
     void BindWeatherUniforms(Shader& s, int unit);
     void RenderRasterEnvironment(uint32_t target);

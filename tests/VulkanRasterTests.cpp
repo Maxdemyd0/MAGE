@@ -5,6 +5,7 @@
 // GPU tests print SKIPPED (and pass) when no suitable Vulkan device is present.
 #include "core/Camera.h"
 #include "raytracing/PathTracer.h"
+#include "renderer/EnvironmentGeometry.h"
 #include "renderer/Renderer.h"
 #include "renderer/Texture.h"
 #include "renderer/vk/RenderGraph.h"
@@ -16,6 +17,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <numeric>
 
@@ -328,6 +331,219 @@ void TestGpu(const std::filesystem::path& shaders) {
     second.Shutdown();
 }
 
+// ------------------------------------------------------------------------------------------------ environment
+namespace {
+int DiffPixels(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int threshold = 24) {
+    int n = 0;
+    for (size_t i = 0; i + 3 < a.size() && i + 3 < b.size(); i += 4)
+        n += (std::abs(int(a[i]) - int(b[i])) + std::abs(int(a[i + 1]) - int(b[i + 1])) + std::abs(int(a[i + 2]) - int(b[i + 2]))) > threshold ? 1 : 0;
+    return n;
+}
+struct Mean { double r = 0, g = 0, b = 0; };
+Mean BlockMean(const std::vector<uint8_t>& img, int w, int x0, int y0, int x1, int y1) {
+    Mean m;
+    int n = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const Rgba p = Pixel(img, w, x, y);
+            m.r += p.r; m.g += p.g; m.b += p.b;
+            ++n;
+        }
+    m.r /= n; m.g /= n; m.b /= n;
+    return m;
+}
+// MAGE_TEST_DUMP=<dir>: writes the environment test images as BMP files (visual inspection / evidence).
+void Dump(const char* name, const std::vector<uint8_t>& rgba, int w, int h) {
+    const char* dir = std::getenv("MAGE_TEST_DUMP");
+    if (!dir) return;
+    const std::filesystem::path path = std::filesystem::path(dir) / (std::string(name) + ".bmp");
+    std::FILE* f = std::fopen(path.string().c_str(), "wb");
+    if (!f) return;
+    const uint32_t row = (static_cast<uint32_t>(w) * 3 + 3) & ~3u, size = 54 + row * static_cast<uint32_t>(h);
+    uint8_t head[54] = {'B', 'M'};
+    std::memcpy(head + 2, &size, 4);
+    const uint32_t off = 54, dib = 40, planes = 1, bpp = 24;
+    std::memcpy(head + 10, &off, 4); std::memcpy(head + 14, &dib, 4);
+    const int32_t ww = w, hh = -h;
+    std::memcpy(head + 18, &ww, 4); std::memcpy(head + 22, &hh, 4);
+    std::memcpy(head + 26, &planes, 2); std::memcpy(head + 28, &bpp, 2);
+    std::fwrite(head, 1, 54, f);
+    std::vector<uint8_t> line(row, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) { const size_t i = (static_cast<size_t>(y) * w + x) * 4; line[x * 3] = rgba[i + 2]; line[x * 3 + 1] = rgba[i + 1]; line[x * 3 + 2] = rgba[i]; }
+        std::fwrite(line.data(), 1, row, f);
+    }
+    std::fclose(f);
+}
+double Luma(const Mean& m) { return 0.2126 * m.r + 0.7152 * m.g + 0.0722 * m.b; }
+uint16_t Half(float f) { // float -> IEEE half (normal numbers only; enough for the test values)
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    const uint32_t sign = (u >> 16) & 0x8000u;
+    if ((u & 0x7FFFFFFFu) == 0) return static_cast<uint16_t>(sign);
+    const int exp = static_cast<int>((u >> 23) & 0xFF) - 127 + 15;
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | ((u >> 13) & 0x3FFu));
+}
+} // namespace
+
+void TestEnvironment(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) {
+        std::printf("SKIPPED environment tests: %s\n", error.c_str());
+        return;
+    }
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    const envgeo::VegetationMeshes veg = envgeo::CreateVegetationMeshes(meshes);
+    CHECK(veg.Valid());
+    const MeshHandle cube = meshes.Find("cube"), plane = meshes.Find("plane");
+    Camera cam;
+    cam.position = {0.0f, 3.0f, -9.0f};
+    cam.target = {0.0f, 1.0f, 0.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings light;
+    light.sunDirection = glm::normalize(glm::vec3(0.4f, 0.8f, -0.3f));
+    std::vector<DrawCommand> scene;
+    DrawCommand ground = MakeCommand(plane, {0, 0, 0}, {80, 1, 80}, {0.5f, 0.5f, 0.5f});
+    ground.material.checkerScale = 2.0f;
+    scene.push_back(ground);
+    scene.push_back(MakeCommand(cube, {0, 1, 0}, {2, 2, 2}, {0.9f, 0.05f, 0.05f}));
+    constexpr int W = 320, H = 180;
+    std::vector<uint8_t> base, img;
+
+    EnvRenderSettings env;
+    env.enabled = true;
+    env.sunDirection = light.sunDirection;
+    env.realDt = 1.0f / 60.0f;
+    raster.SetEnvironment(&env, &veg);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, base));
+    Dump("env_base", base, W, H);
+    CHECK(raster.Stats().environment);
+    const Rgba sky = Pixel(base, W, W / 2, 4);
+    CHECK(sky.b > sky.r && sky.r + sky.g + sky.b > 90);                       // procedural atmosphere, tonemapped by the composite
+    const Rgba red = Pixel(base, W, W / 2, static_cast<int>(H * 0.55f));
+    CHECK(red.r > red.g * 2 && red.r > red.b * 2);                            // geometry is still drawn through the HDR path
+
+    // Same scene without the environment is a different (non-composite) image.
+    raster.SetEnvironment(nullptr, nullptr);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    CHECK(!raster.Stats().environment);
+    raster.SetEnvironment(&env, &veg);
+
+    // Vegetation: instanced grass and bushes with wind.
+    std::vector<VegetationInstance> plants;
+    uint32_t seed = 5;
+    for (int i = 0; i < 6000; ++i) {
+        VegetationInstance v{};
+        v.position = {(envgeo::Rand01(seed) - 0.5f) * 24.0f, 0.0f, -8.0f + envgeo::Rand01(seed) * 16.0f};
+        v.scale = 1.5f + envgeo::Rand01(seed);
+        v.rotation = envgeo::Rand01(seed) * 6.28f;
+        v.layer = 0;
+        plants.push_back(v);
+    }
+    VegetationLayer grassLayer;
+    grassLayer.color = {0.1f, 0.7f, 0.1f};
+    env.vegetationLayers = {grassLayer};
+    env.vegetation = &plants;
+    env.vegetationVersion = 1;
+    env.wind = {6.0f, 0.0f, 0.0f};
+    env.realTime = 3.0f;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    Dump("env_grass", img, W, H);
+    CHECK(raster.Stats().grassInstances == 6000 && raster.Stats().vegetationDraws >= 1);
+    CHECK(DiffPixels(base, img) > 300);                                        // grass covers part of the ground
+    const Mean grassBlock = BlockMean(img, W, 20, 130, 100, 170), groundBlock = BlockMean(base, W, 20, 130, 100, 170);
+    CHECK(grassBlock.g > grassBlock.r * 1.5 && grassBlock.g > grassBlock.b * 1.5 && std::abs(groundBlock.g - groundBlock.r) < 25); // green over a grey ground
+    std::vector<uint8_t> windy;
+    env.realTime = 4.1f;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, windy));
+    CHECK(DiffPixels(img, windy, 12) > 50);                                    // the wind moves the blades
+
+    // Trees: trunk + canopy, with their shadows.
+    std::vector<VegetationInstance> trees = {{{-5.0f, 0.0f, 3.0f}, 1.2f, 0.0f, 0.0f, 1}};
+    VegetationLayer treeLayer;
+    treeLayer.kind = VegetationKind::Tree;
+    treeLayer.color = {0.05f, 0.4f, 0.05f};
+    env.vegetationLayers = {grassLayer, treeLayer};
+    env.vegetation = &trees;
+    env.vegetationVersion = 2;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    CHECK(raster.Stats().treeInstances == 1 && raster.Stats().vegetationDraws == 2); // trunk + canopy
+    CHECK(DiffPixels(base, img) > 200);
+    env.vegetation = nullptr;
+
+    // Weather: a wet surface field darkens porous materials.
+    std::vector<uint16_t> field(8 * 8 * 4);
+    for (size_t i = 0; i < 64; ++i) { field[i * 4] = Half(1.0f); field[i * 4 + 1] = 0; field[i * 4 + 2] = 0; field[i * 4 + 3] = Half(-100.0f); }
+    env.field = field.data();
+    env.fieldSize = 8;
+    env.fieldOrigin = {-20.0f, -20.0f};
+    env.fieldCell = 5.0f;
+    env.fieldVersion = 1;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    const double dry = Luma(BlockMean(base, W, 20, 140, 100, 175)), wet = Luma(BlockMean(img, W, 20, 140, 100, 175));
+    CHECK(wet < dry * 0.85);
+    env.field = nullptr;
+    env.fieldSize = 0;
+
+    // Fog: ray-marched, pulls distant pixels towards the fog colour.
+    env.fogDensity = 0.05f;
+    env.fogColor = {0.8f, 0.8f, 0.85f};
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    const Mean farFog = BlockMean(img, W, 20, 70, 300, 85), farClear = BlockMean(base, W, 20, 70, 300, 85);
+    CHECK(DiffPixels(base, img) > 2000);
+    CHECK(Luma(farFog) > Luma(farClear) + 8);
+    env.fogDensity = 0.0f;
+
+    // Water: Gerstner surface over the ground, refraction + reflections; and the underwater tint.
+    EnvWaterBody pond;
+    pond.min = {-8.0f, -4.0f};
+    pond.max = {8.0f, 8.0f};
+    pond.level = 0.35f;
+    pond.waves = {{glm::normalize(glm::vec2(1, 0.3f)), 0.05f, 4.0f, 0.4f, 1.0f}};
+    env.water = {pond};
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    Dump("env_water", img, W, H);
+    CHECK(raster.Stats().waterBodies == 1);
+    CHECK(DiffPixels(base, img) > 1500);
+    const Mean pondBlock = BlockMean(img, W, 40, 95, 130, 120), dryBlock = BlockMean(base, W, 40, 95, 130, 120);
+    CHECK((pondBlock.b - pondBlock.r) > (dryBlock.b - dryBlock.r) + 5);       // water: cooler than the grey ground
+    std::vector<uint8_t> water = img;
+    env.underwater = true;
+    env.underwaterBody = 0;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    const Mean under = BlockMean(img, W, 0, 0, W, H), above = BlockMean(water, W, 0, 0, W, H);
+    CHECK(under.r / std::max(under.b, 1.0) < above.r / std::max(above.b, 1.0) * 0.9); // red is absorbed first
+    env.underwater = false;
+    env.water.clear();
+
+    // Rain: GPU particle simulation (streaks around the camera) and snow.
+    env.rain = 1.0f;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    CHECK(raster.Stats().precipitation > 10000 && raster.Stats().particles >= 4096);
+    CHECK(DiffPixels(base, img, 8) > 300);                                     // streaks over the scene
+    std::vector<uint8_t> rain2;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, rain2));
+    CHECK(DiffPixels(img, rain2, 8) > 300);                                    // they move between frames
+    env.rain = 0.0f;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img));
+    CHECK(raster.Stats().precipitation == 0);
+
+    // Emitter particles (smoke): an emitter near the camera adds particles.
+    ParticleEmitterDesc smoke;
+    smoke.position = {0.0f, 0.5f, -3.0f};
+    smoke.rate = 400.0f;
+    smoke.size = 0.8f;
+    smoke.color = {0.9f, 0.9f, 0.9f, 0.8f};
+    env.emitters = {smoke};
+    for (int i = 0; i < 30; ++i) CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, img) || i != 29);
+    CHECK(raster.Stats().emitterSpawns > 0);
+    CHECK(DiffPixels(base, img, 8) > 300);
+    env.emitters.clear();
+    raster.SetEnvironment(nullptr, nullptr);
+}
+
 void TestSwapchain(const std::filesystem::path& shaders) {
     const auto r = VulkanRaster::RunSwapchainSelfTest(shaders, 30);
     if (r.skipped) { std::printf("SKIPPED swapchain test: %s\n", r.reason.c_str()); return; }
@@ -341,6 +557,7 @@ int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
     TestGpu(shaders);
+    TestEnvironment(shaders);
     TestSwapchain(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

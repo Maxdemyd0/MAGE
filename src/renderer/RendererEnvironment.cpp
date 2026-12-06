@@ -10,6 +10,7 @@
 //   overlay adds grass and particles on top, depth-tested against a depth pre-pass.
 #include "renderer/Renderer.h"
 #include "core/Log.h"
+#include "renderer/EnvironmentGeometry.h"
 #include "renderer/EnvironmentRender.h"
 #include "renderer/EnvironmentShaders.h"
 #include "renderer/GL.h"
@@ -25,58 +26,14 @@
 namespace mage {
 
 using namespace gl;
+using namespace envgeo;
 
 namespace {
 
 constexpr GLenum GL_DEPTH_STENCIL_ = 0x84F9;
 constexpr GLenum GL_UNSIGNED_INT_24_8_ = 0x84FA;
-constexpr int kInstanceFloats = 8;
-constexpr int kParticleFloats = 20;
-constexpr int kWaterGrid = 128;
 constexpr int kPtWaterMinGrid = 40, kPtWaterMaxGrid = 192; // quads per side of a path traced water grid
 constexpr float kPtWaterCell = 1.5f;                       // target cell size (m): large bodies get finer grids
-
-uint32_t HashU(uint32_t x) { x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x; }
-float Rand01(uint32_t& s) { s = HashU(s + 0x9E3779B9u); return static_cast<float>(s & 0xFFFFFF) / 16777216.0f; }
-
-MeshData GrassClump() {
-    MeshData m;
-    uint32_t seed = 7;
-    for (int b = 0; b < 9; ++b) {
-        const float angle = Rand01(seed) * 6.2832f, r = Rand01(seed) * 0.14f;
-        const float h = 0.28f + Rand01(seed) * 0.3f, w = 0.025f + Rand01(seed) * 0.02f;
-        const glm::vec3 base(std::cos(angle) * r, 0.0f, std::sin(angle) * r);
-        const float face = Rand01(seed) * 6.2832f;
-        const glm::vec3 side(std::cos(face) * w, 0.0f, std::sin(face) * w);
-        const glm::vec3 lean(std::cos(angle) * h * 0.25f * Rand01(seed), 0.0f, std::sin(angle) * h * 0.25f * Rand01(seed));
-        const glm::vec3 n = glm::normalize(glm::vec3(-side.z, 0.0f, side.x) + glm::vec3(0, 1.5f, 0));
-        const uint32_t i0 = static_cast<uint32_t>(m.vertices.size());
-        m.vertices.push_back({base - side, n, {0.0f, 0.0f}});
-        m.vertices.push_back({base + side, n, {1.0f, 0.0f}});
-        m.vertices.push_back({base + side * 0.5f + lean * 0.6f + glm::vec3(0, h * 0.6f, 0), n, {1.0f, 0.6f}});
-        m.vertices.push_back({base - side * 0.5f + lean * 0.6f + glm::vec3(0, h * 0.6f, 0), n, {0.0f, 0.6f}});
-        m.vertices.push_back({base + lean + glm::vec3(0, h, 0), n, {0.5f, 1.0f}});
-        for (uint32_t t : {0u, 1u, 2u, 0u, 2u, 3u, 3u, 2u, 4u}) m.indices.push_back(i0 + t);
-    }
-    return m;
-}
-
-MeshData Blob(int stacks, int slices, const glm::vec3& center, const glm::vec3& radius, uint32_t seed) {
-    MeshData s = Primitives::Sphere(stacks, slices);
-    for (Vertex& v : s.vertices) {
-        const glm::vec3 d = glm::normalize(v.position + glm::vec3(1e-5f));
-        const float n = 0.85f + 0.3f * static_cast<float>(HashU(seed ^ HashU(static_cast<uint32_t>((d.x * 7 + 11) * 13) ^ HashU(static_cast<uint32_t>((d.y * 7 + 11) * 17)) ^ static_cast<uint32_t>((d.z * 7 + 11) * 19))) & 255) / 255.0f;
-        v.position = center + d * radius * n;
-        v.normal = glm::normalize(d / radius);
-    }
-    return s;
-}
-
-void Append(MeshData& to, const MeshData& from) {
-    const uint32_t base = static_cast<uint32_t>(to.vertices.size());
-    to.vertices.insert(to.vertices.end(), from.vertices.begin(), from.vertices.end());
-    for (uint32_t i : from.indices) to.indices.push_back(base + i);
-}
 
 GLuint MakeTexture(GLenum internal, int w, int h, GLenum format, GLenum type, GLenum filter) {
     GLuint t = 0;
@@ -106,7 +63,7 @@ struct Renderer::EnvGpu {
     GLuint instVbo = 0;
     size_t instCapacity = 0;
     std::map<MeshHandle, GLuint> vaos;
-    struct Cluster { uint32_t first, count; int kind; glm::vec3 min, max; };
+    using Cluster = envgeo::VegetationCluster;
     std::vector<Cluster> clusters;
     std::vector<float> instData;
     uint64_t version = ~0ull;
@@ -128,6 +85,10 @@ struct Renderer::EnvGpu {
 
 Renderer::Renderer() = default;
 Renderer::~Renderer() { Shutdown(); }
+
+void Renderer::EnsureVegetationMeshes() {
+    if (!m_vegMeshes.Valid()) m_vegMeshes = CreateVegetationMeshes(m_meshes);
+}
 
 bool Renderer::EnsureEnvironmentGpu() {
     if (m_env) return m_env->ok;
@@ -165,18 +126,8 @@ void main() {
     g.field = MakeTexture(GL_RGBA16F, 1, 1, GL_RGBA, GL_HALF_FLOAT, GL_LINEAR);
 
     // Vegetation meshes (also used by the path tracer for trees).
-    g.grass = m_meshes.Add("veg_grass", GrassClump());
-    MeshData bush = Blob(7, 10, {0.0f, 0.55f, 0.0f}, {0.75f, 0.6f, 0.75f}, 11);
-    g.bush = m_meshes.Add("veg_bush", bush);
-    MeshData trunk = Primitives::Cylinder(8);
-    for (Vertex& v : trunk.vertices) { v.position = glm::vec3(v.position.x * 0.32f * (1.0f - 0.35f * (v.position.y + 0.5f)), (v.position.y + 0.5f) * 3.6f, v.position.z * 0.32f * (1.0f - 0.35f * (v.position.y + 0.5f))); }
-    g.trunk = m_meshes.Add("veg_trunk", trunk);
-    MeshData canopy = Blob(8, 12, {0.0f, 4.3f, 0.0f}, {1.7f, 1.4f, 1.7f}, 21);
-    Append(canopy, Blob(6, 9, {0.8f, 3.6f, 0.4f}, {1.1f, 0.95f, 1.1f}, 22));
-    Append(canopy, Blob(6, 9, {-0.7f, 3.8f, -0.5f}, {1.1f, 1.0f, 1.1f}, 23));
-    Append(canopy, Blob(6, 9, {0.1f, 5.3f, 0.2f}, {1.0f, 0.8f, 1.0f}, 24));
-    g.canopy = m_meshes.Add("veg_canopy", canopy);
-    g.canopyLow = m_meshes.Add("veg_canopy_low", Blob(5, 7, {0.0f, 4.2f, 0.0f}, {1.9f, 1.6f, 1.9f}, 25));
+    EnsureVegetationMeshes();
+    g.grass = m_vegMeshes.grass; g.bush = m_vegMeshes.bush; g.trunk = m_vegMeshes.trunk; g.canopy = m_vegMeshes.canopy; g.canopyLow = m_vegMeshes.canopyLow;
     glGenBuffers(1, &g.instVbo);
 
     // Water grid (unit square, subdivided).
@@ -268,31 +219,7 @@ void Renderer::UpdateVegetationBuffers() {
     const EnvRenderSettings& e = *environment;
     if (!e.vegetation || e.vegetationVersion == g.version) return;
     g.version = e.vegetationVersion;
-    // Group instances into 32 m clusters per kind (culled and drawn as instanced ranges).
-    struct Item { uint64_t key; const VegetationInstance* v; int kind; };
-    std::vector<Item> items;
-    items.reserve(e.vegetation->size());
-    for (const VegetationInstance& v : *e.vegetation) {
-        const int kind = v.layer < e.vegetationLayers.size() ? static_cast<int>(e.vegetationLayers[v.layer].kind) : 0;
-        const int64_t cx = static_cast<int64_t>(std::floor(v.position.x / 32.0f)), cz = static_cast<int64_t>(std::floor(v.position.z / 32.0f));
-        items.push_back({(static_cast<uint64_t>(kind) << 60) ^ (static_cast<uint64_t>(cx & 0x3FFFFFFF) << 30) ^ static_cast<uint64_t>(cz & 0x3FFFFFFF), &v, kind});
-    }
-    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.key < b.key; });
-    g.instData.resize(items.size() * kInstanceFloats);
-    g.clusters.clear();
-    for (size_t i = 0; i < items.size(); ++i) {
-        const VegetationInstance& v = *items[i].v;
-        float* d = &g.instData[i * kInstanceFloats];
-        d[0] = v.position.x; d[1] = v.position.y; d[2] = v.position.z; d[3] = v.scale;
-        d[4] = v.rotation; d[5] = v.tint; d[6] = static_cast<float>(v.layer);
-        d[7] = static_cast<float>(HashU(static_cast<uint32_t>(i) * 2654435761u + static_cast<uint32_t>(v.position.x * 97.0f)) & 0xFFFF) / 65535.0f;
-        const float reach = items[i].kind == 2 ? 7.0f * v.scale : items[i].kind == 1 ? 1.5f * v.scale : 0.8f;
-        if (g.clusters.empty() || items[i].key != items[i - 1].key) g.clusters.push_back({static_cast<uint32_t>(i), 0, items[i].kind, v.position, v.position});
-        EnvGpu::Cluster& c = g.clusters.back();
-        ++c.count;
-        c.min = glm::min(c.min, v.position - glm::vec3(reach, 0.0f, reach));
-        c.max = glm::max(c.max, v.position + glm::vec3(reach, reach * (items[i].kind == 2 ? 1.0f : 1.2f), reach));
-    }
+    BuildVegetationClusters(e, g.instData, g.clusters); // 32 m clusters per kind (culled and drawn as instanced ranges)
     glBindBuffer(GL_ARRAY_BUFFER, g.instVbo);
     const size_t bytes = std::max<size_t>(g.instData.size() * sizeof(float), 64);
     if (bytes > g.instCapacity) {
