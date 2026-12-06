@@ -112,6 +112,10 @@ public:
     uint32_t Render(const std::vector<DrawCommand>& commands, const Camera& camera, const LightingSettings& lighting,
                     int outputWidth, int outputHeight);
     void ResetAccumulation();
+    // Vulkan display: keep the newest finished frame in CPU memory instead of an OpenGL texture (Render then returns 1
+    // once a frame exists). LatestFrame gives RGBA8 pixels (rows bottom-up), their size and a sequence number.
+    void SetCpuOutput(bool enabled);
+    bool LatestFrame(const uint8_t*& rgba, uint32_t& width, uint32_t& height, uint64_t& sequence) const;
     // Weather for the next frames (wet / snowy materials, overcast sky, lightning); null = none.
     void SetEnvironment(const EnvRenderSettings* environment);
 

@@ -46,6 +46,7 @@ layout(std140, set = 2, binding = 0) uniform EnvData {
 layout(set = 2, binding = 1) uniform sampler2D fieldTex;   // wetness, puddle mm, snow mm, top height
 layout(set = 2, binding = 2) uniform sampler2D sceneColor; // opaque scene copy (water, refraction)
 layout(set = 2, binding = 3) uniform sampler2D sceneDepth; // scene depth copy (water, particles, composite)
+layout(set = 2, binding = 7) uniform sampler2D ptImage;    // path traced frame (Vulkan display, rows bottom-up)
 
 layout(push_constant) uniform PushConstants {
     uvec4 u; // x kind / body index / mode

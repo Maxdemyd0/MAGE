@@ -251,6 +251,7 @@ struct VulkanRaster::Impl {
         bool inFlight = false, timed = false;
         vk::Buffer instances, commands, ubo, visible, dynamicVertices, shadowVisible, shadowCommands, lines;
         // environment path (per slot: rewritten every frame / on a version change while the slot is idle)
+        vk::Buffer ptStaging;
         vk::Buffer envUbo, fieldStaging, vegBuffer, spawnData, spawnIdx;
         vk::Image fieldImage;
         uint32_t fieldSize = 0;
@@ -301,6 +302,12 @@ struct VulkanRaster::Impl {
     VkDescriptorSet vpTexture = VK_NULL_HANDLE;
     VkImageView vpView = VK_NULL_HANDLE;
     vk::Buffer captureBuffer;  // swapchain readback
+    // path traced frame (Vulkan display): a CPU copy of the newest finished frame, uploaded when its sequence changes
+    const uint8_t* ptPixels = nullptr;
+    uint32_t ptSrcW = 0, ptSrcH = 0, ptW = 0, ptH = 0;
+    uint64_t ptSeq = 0, ptUploaded = 0;
+    vk::Image ptImage;
+    bool ptInShaderRead = false;
     bool ldrInShaderRead = false; // the viewport image already holds a frame in SHADER_READ_ONLY layout
     bool imguiReady = false;   // ImGui's Vulkan backend is initialised for the swapchain format
     bool drawImGui = false;    // record the ImGui draw data into the next swapchain frame
@@ -416,7 +423,7 @@ bool VulkanRaster::Impl::CreateLayoutsAndSampler() {
     }
     {   // set 2: environment
         const VkShaderStageFlags frag = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-        VkDescriptorSetLayoutBinding eb[7]{};
+        VkDescriptorSetLayoutBinding eb[8]{};
         eb[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, all, nullptr};
         eb[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr};
         eb[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr};
@@ -424,8 +431,9 @@ bool VulkanRaster::Impl::CreateLayoutsAndSampler() {
         eb[4] = {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, nullptr};
         eb[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, nullptr};
         eb[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, nullptr};
+        eb[7] = {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr}; // path traced frame
         VkDescriptorSetLayoutCreateInfo eci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        eci.bindingCount = 7;
+        eci.bindingCount = 8;
         eci.pBindings = eb;
         if (vkCreateDescriptorSetLayout(ctx->device, &eci, nullptr, &envLayout) != VK_SUCCESS) return false;
     }
@@ -482,6 +490,7 @@ bool Describe(const std::string& key, GraphicsDesc& d) {
     else if (key == "envsky") d = {"raster_fullscreen.vert", "raster_envsky.frag", VertexInput::None, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS_OR_EQUAL};
     else if (key == "tonemap") d = {"raster_fullscreen.vert", "raster_tonemap.frag"};
     else if (key == "composite") d = {"raster_fullscreen.vert", "raster_composite.frag"};
+    else if (key == "ptcomposite") d = {"raster_fullscreen.vert", "raster_ptcomposite.frag"};
     else if (key == "line") { d = {"raster_line.vert", "raster_line.frag", VertexInput::Line, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS_OR_EQUAL}; d.lines = true; }
     else if (key == "veg") d = {"raster_veg.vert", "raster_veg.frag", VertexInput::MeshInstanced, VK_CULL_MODE_NONE, false, false, true, true, true, VK_COMPARE_OP_LESS};
     else if (key == "vegshadow") d = {"raster_vegshadow.vert", "raster_empty.frag", VertexInput::MeshInstanced, VK_CULL_MODE_NONE, true, true, false, true, true, VK_COMPARE_OP_LESS};
@@ -707,6 +716,7 @@ void VulkanRaster::Impl::Shutdown() {
     if (vpTexture && imguiReady && ImGui::GetCurrentContext()) ImGui_ImplVulkan_RemoveTexture(vpTexture);
     vpTexture = VK_NULL_HANDLE; vpView = VK_NULL_HANDLE; vpW = vpH = 0;
     ctx->DestroyBuffer(captureBuffer);
+    ctx->DestroyImage(ptImage);
     if (imguiReady && ImGui::GetCurrentContext()) ImGui_ImplVulkan_Shutdown();
     imguiReady = false;
     PollUploads(true);
@@ -812,7 +822,7 @@ void VulkanRaster::Impl::EnsureTargets(uint32_t w, uint32_t h, bool offscreen) {
         ctx->DestroyImage(depth);
         ctx->DestroyImage(ldr);
         ctx->DestroyBuffer(readback);
-        hdr = CreateTarget(w, h, kHdrFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        hdr = CreateTarget(w, h, kHdrFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         depth = CreateTarget(w, h, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
         targetExtent = {w, h};
         ldrInShaderRead = false;
@@ -1361,6 +1371,25 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     if (!hdr.image || !depth.image || (toLdr && (!ldr.image || !readback.buffer)) || (capture && !captureBuffer.buffer)) return false;
     if (viewportMode && ldr.view != vpView) return false; // SetEditorViewport must run after the last resize
     const bool overlay = output == Output::Swapchain && drawImGui && imguiReady;
+    // path traced frame -> texture (re-uploaded when a newer frame arrived)
+    const bool ptOn = output == Output::Swapchain && ptPixels && ptSrcW > 0 && ptSrcH > 0;
+    bool ptUpload = false;
+    if (ptOn) {
+        if (!ptImage.image || ptW != ptSrcW || ptH != ptSrcH) {
+            vkDeviceWaitIdle(ctx->device);
+            ctx->DestroyImage(ptImage);
+            ptImage = CreateTarget(ptSrcW, ptSrcH, kOffscreenFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+            ptW = ptSrcW; ptH = ptSrcH; ptInShaderRead = false; ptUploaded = 0;
+        }
+        if (!ptImage.image) return false;
+        if (ptSeq != ptUploaded || !ptInShaderRead) {
+            EnsureBuffer(slot.ptStaging, static_cast<VkDeviceSize>(ptW) * ptH * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, vk::MemoryKind::Upload);
+            if (!slot.ptStaging.buffer) return false;
+            std::memcpy(slot.ptStaging.mapped, ptPixels, static_cast<size_t>(ptW) * ptH * 4);
+            ptUpload = true;
+            ptUploaded = ptSeq;
+        }
+    }
 
     // ---- environment inputs -------------------------------------------------------------------------------
     const EnvRenderSettings* env = environment;
@@ -1494,6 +1523,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     }
     std::memcpy(slot.envUbo.mapped, &eu, sizeof(eu));
 
+    if (ptOn) { waterDraws.clear(); stats.waterBodies = 0; } // water is traced
     // ---- descriptors --------------------------------------------------------------------------------------
     VkDescriptorSet set = slot.descriptors.Allocate(setLayout);
     if (!set) return false;
@@ -1528,7 +1558,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         const VkDescriptorImageInfo depthInfo{nearestSampler, envOn ? depthCopy.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorBufferInfo particleInfo{envOn && particleBuffer.buffer ? particleBuffer.buffer : dummyBuffer.buffer, 0, VK_WHOLE_SIZE};
         const VkDescriptorBufferInfo spawnInfo{slot.spawnData.buffer, 0, VK_WHOLE_SIZE}, spawnIdxInfo{slot.spawnIdx.buffer, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet ew[7]{};
+        VkWriteDescriptorSet ew[8]{};
+        const VkDescriptorImageInfo ptInfo{sampler, ptOn ? ptImage.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         ew[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo, nullptr};
         ew[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &fieldInfo, nullptr, nullptr};
         ew[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &colorInfo, nullptr, nullptr};
@@ -1536,7 +1567,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         ew[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &particleInfo, nullptr};
         ew[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &spawnInfo, nullptr};
         ew[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 6, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &spawnIdxInfo, nullptr};
-        vkUpdateDescriptorSets(ctx->device, 7, ew, 0, nullptr);
+        ew[7] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 7, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ptInfo, nullptr, nullptr};
+        vkUpdateDescriptorSets(ctx->device, 8, ew, 0, nullptr);
     }
 
     // ---- pipelines for this output format -----------------------------------------------------------------
@@ -1555,6 +1587,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     }
     VkPipeline skyPipeline = GetPipeline("sky", kHdrFormat), tonemapPipeline = GetPipeline("tonemap", outFormat);
     if (!tonemapPipeline || !cullPipeline || !meshBack || !meshNone || !skyPipeline) return false;
+    VkPipeline ptPipe = ptOn ? GetPipeline("ptcomposite", outFormat) : VK_NULL_HANDLE;
+    if (ptOn && !ptPipe) return false;
     VkPipeline vegPipe = VK_NULL_HANDLE, vegShadowPipe = VK_NULL_HANDLE, waterPipe = VK_NULL_HANDLE, particlePipe = VK_NULL_HANDLE, simPipe = VK_NULL_HANDLE,
                envSkyPipe = VK_NULL_HANDLE, compositePipe = VK_NULL_HANDLE;
     if (envOn) {
@@ -1607,8 +1641,10 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     const auto rDepthCopy = graph.AddResource("depthCopy", rg::Kind::Image);
     const auto rField = graph.AddResource("weatherField", rg::Kind::Image);
     const auto rParticles = graph.AddResource("particles", rg::Kind::Buffer, true);
+    const auto rPt = graph.AddResource("pathTraced", rg::Kind::Image, true, ptInShaderRead ? State::ShaderReadFragment : State::Undefined, State::Undefined);
     ec.images[rShadow] = {shadowMap.image, VK_IMAGE_ASPECT_DEPTH_BIT};
     ec.images[rHdr] = {hdr.image, VK_IMAGE_ASPECT_COLOR_BIT};
+    ec.images[rPt] = {ptImage.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rDepth] = {depth.image, VK_IMAGE_ASPECT_DEPTH_BIT};
     ec.images[rLdr] = {ldr.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rSwap] = {swapImage, VK_IMAGE_ASPECT_COLOR_BIT};
@@ -1635,6 +1671,14 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         }
     };
 
+    if (ptUpload) {
+        graph.AddPass("ptUpload", {}, {{rPt, State::TransferDst}}, [&](void*) {
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {ptW, ptH, 1};
+            vkCmdCopyBufferToImage(slot.cmd, slot.ptStaging.buffer, ptImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        });
+    }
     graph.AddPass("cull", {{rInst, State::ShaderReadCompute}}, {{rCmds, State::StorageReadWriteCompute}, {rVis, State::StorageWriteCompute}}, [&](void*) {
         if (instanceCount == 0) return;
         vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline);
@@ -1795,6 +1839,13 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
                 copyImage(depth.image, depthCopy.image, VK_IMAGE_ASPECT_DEPTH_BIT);
             });
         }
+        if (ptOn) { // the traced frame replaces the shaded scene: only the particle layer (premultiplied, alpha = coverage) is kept in the HDR target
+            graph.AddPass("clearHdr", {}, {{rHdr, State::TransferDst}}, [&](void*) {
+                const VkClearColorValue zero{};
+                const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdClearColorImage(slot.cmd, hdr.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+            });
+        }
         if (particlesOn && particleBuffer.buffer) {
             graph.AddPass("particles", {{rDepthCopy, State::ShaderReadFragment}, {rParticles, State::ShaderReadVertex}}, {{rHdr, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
                 beginScene(false);
@@ -1805,9 +1856,11 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         }
     }
 
-    std::vector<rg::Access> finalReads = {{rHdr, State::ShaderReadFragment}};
+    std::vector<rg::Access> finalReads;
+    if (!ptOn || envOn) finalReads.push_back({rHdr, State::ShaderReadFragment});
+    if (ptOn) finalReads.push_back({rPt, State::ShaderReadFragment});
     if (envOn) { finalReads.push_back({rDepthCopy, State::ShaderReadFragment}); finalReads.push_back({rShadow, State::ShaderReadFragment}); }
-    graph.AddPass(envOn ? "composite" : "tonemap", finalReads, {{rTarget, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
+    graph.AddPass(ptOn ? "ptcomposite" : envOn ? "composite" : "tonemap", finalReads, {{rTarget, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
         VkRenderingAttachmentInfoKHR color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
         color.imageView = targetView;
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1829,9 +1882,10 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         const VkRect2D sc{{0, 0}, {width, height}};
         vkCmdSetViewport(slot.cmd, 0, 1, &vp);
         vkCmdSetScissor(slot.cmd, 0, 1, &sc);
-        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, envOn ? compositePipe : tonemapPipeline);
+        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ptOn ? ptPipe : envOn ? compositePipe : tonemapPipeline);
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 2, 1, &envSet, 0, nullptr);
+        if (ptOn) pushConstants(envOn ? 1u : 0u, 0.0f); // 1: a particle layer sits in the HDR target
         vkCmdDraw(slot.cmd, 3, 1, 0, 0);
         if (lineCount > 0) {
             const VkViewport flipped{0.0f, static_cast<float>(height), static_cast<float>(width), -static_cast<float>(height), 0.0f, 1.0f};
@@ -1895,6 +1949,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         si.pSignalSemaphores = &renderDone[imageIndex];
     }
     ldrInShaderRead = viewportMode;
+    if (ptOn) ptInShaderRead = true;
     vkQueueSubmit(ctx->queue, 1, &si, slot.fence);
     slot.inFlight = true;
     ++frameIndex;
@@ -2010,6 +2065,10 @@ bool VulkanRaster::RenderToWindow(const std::vector<DrawCommand>& commands, cons
     const bool ok = m->RenderFrame(commands, meshes, camera, lighting, 1, 1, frustumCulling, Impl::Output::Swapchain, capture);
     m->drawImGui = false;
     return ok;
+}
+
+void VulkanRaster::SetPathTracedFrame(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t sequence) {
+    m->ptPixels = rgba; m->ptSrcW = rgba ? width : 0; m->ptSrcH = rgba ? height : 0; m->ptSeq = sequence;
 }
 
 bool VulkanRaster::InitImGui() {
@@ -2197,6 +2256,7 @@ vk::Context* VulkanRaster::Context() { return nullptr; }
 bool VulkanRaster::CreateSharedContext(vk::Context&, std::string& error, bool, bool) { error = "built with MAGE_ENABLE_VULKAN_RT=OFF"; return false; }
 VulkanRaster::SwapchainTestResult VulkanRaster::RunSwapchainSelfTest(const std::filesystem::path&, int) { SwapchainTestResult r; r.skipped = true; r.reason = "no Vulkan build"; return r; }
 bool VulkanRaster::InitImGui() { return false; }
+void VulkanRaster::SetPathTracedFrame(const uint8_t*, uint32_t, uint32_t, uint64_t) {}
 bool VulkanRaster::SetEditorViewport(uint32_t, uint32_t) { return false; }
 uint64_t VulkanRaster::EditorViewportTexture() const { return 0; }
 void VulkanRaster::ShutdownImGui() {}

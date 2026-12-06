@@ -106,6 +106,11 @@ public:
     // successful call and changes when the size does.
     bool SetEditorViewport(uint32_t width, uint32_t height);
     uint64_t EditorViewportTexture() const;
+    // Path traced display: the newest finished frame (RGBA8, display-ready, rows bottom-up like the GL texture it used to
+    // become) replaces the shaded scene in RenderToWindow; raster particles / precipitation are composited on top and
+    // debug lines are depth-tested against the raster depth. The pixels must stay valid until RenderToWindow returns;
+    // 'sequence' changes when the frame does (uploads are skipped otherwise). Pass null to switch back to raster.
+    void SetPathTracedFrame(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t sequence);
     bool InitImGui();
     void ShutdownImGui();
     bool ImGuiReady() const;

@@ -34,6 +34,8 @@ bool PathTracer::Init(const std::filesystem::path&, const MeshLibrary&, const Te
 void PathTracer::Shutdown() {}
 bool PathTracer::Available() const { return false; }
 uint32_t PathTracer::Render(const std::vector<DrawCommand>&, const Camera&, const LightingSettings&, int, int) { return 0; }
+void PathTracer::SetCpuOutput(bool) {}
+bool PathTracer::LatestFrame(const uint8_t*&, uint32_t&, uint32_t&, uint64_t&) const { return false; }
 void PathTracer::ResetAccumulation() {}
 void PathTracer::SetEnvironment(const EnvRenderSettings*) {}
 const PathTracerStats& PathTracer::Stats() const { return m->stats; }
@@ -220,6 +222,10 @@ struct PathTracer::Impl {
     uint32_t glTexture = 0;
     uint32_t glWidth = 0, glHeight = 0;
     bool hasResult = false;
+    bool cpuOutput = false;
+    std::vector<uint8_t> cpuFrame;
+    uint32_t cpuWidth = 0, cpuHeight = 0;
+    uint32_t Result() const { return !hasResult ? 0 : cpuOutput ? 1u : glTexture; }
     Clock::time_point fpsWindowStart = Clock::now();
     Clock::time_point lastRender = Clock::now();
     uint64_t fpsWindowFrames = 0;
@@ -771,6 +777,20 @@ void PathTracer::Impl::Display(FrameSlot& slot) {
     const auto start = Clock::now();
     using namespace gl;
     vmaInvalidateAllocation(ctx->allocator, slot.readback.allocation, 0, VK_WHOLE_SIZE);
+    if (cpuOutput) {
+        cpuWidth = slot.width;
+        cpuHeight = slot.height;
+        cpuFrame.resize(static_cast<size_t>(slot.width) * slot.height * 4);
+        std::memcpy(cpuFrame.data(), slot.readback.mapped, cpuFrame.size());
+        hasResult = true;
+        lastDisplayed = slot.sequence;
+        ++stats.framesCompleted;
+        ++fpsWindowFrames;
+        const double w = std::chrono::duration<double>(Clock::now() - fpsWindowStart).count();
+        if (w >= 0.5) { stats.tracedFps = static_cast<double>(fpsWindowFrames) / w; fpsWindowFrames = 0; fpsWindowStart = Clock::now(); }
+        stats.uploadMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        return;
+    }
     if (!glTexture) glGenTextures(1, &glTexture);
     glBindTexture(GL_TEXTURE_2D, glTexture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -871,6 +891,15 @@ void PathTracer::Shutdown() {
 bool PathTracer::Available() const { return m->ready; }
 const PathTracerStats& PathTracer::Stats() const { return m->stats; }
 void PathTracer::ResetAccumulation() { m->resetRequested = true; }
+void PathTracer::SetCpuOutput(bool enabled) { m->cpuOutput = enabled; }
+bool PathTracer::LatestFrame(const uint8_t*& rgba, uint32_t& width, uint32_t& height, uint64_t& sequence) const {
+    if (!m->cpuOutput || !m->hasResult || m->cpuFrame.empty()) return false;
+    rgba = m->cpuFrame.data();
+    width = m->cpuWidth;
+    height = m->cpuHeight;
+    sequence = m->lastDisplayed;
+    return true;
+}
 void PathTracer::SetEnvironment(const EnvRenderSettings* environment) { m->environment = environment; }
 
 uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Camera& camera, const LightingSettings& lighting,
@@ -890,7 +919,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     FrameSlot* slot = nullptr;
     for (FrameSlot& candidate : s.slots)
         if (!candidate.inFlight) { slot = &candidate; break; }
-    if (!slot) return s.hasResult ? s.glTexture : 0;
+    if (!slot) return s.Result();
 
     const auto now = Clock::now();
     const float dt = std::chrono::duration<float>(now - s.lastRender).count();
@@ -1020,7 +1049,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
         ++count;
     }
     s.stats.instances = count;
-    if (count == 0) return s.hasResult ? s.glTexture : 0;
+    if (count == 0) return s.Result();
 
     float running = 0.0f;
     for (GpuLight& l : s.lightScratch) {
@@ -1302,7 +1331,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     ++s.frameIndex;
     s.stats.width = w;
     s.stats.height = h;
-    return s.hasResult ? s.glTexture : 0;
+    return s.Result();
 }
 
 #endif // MAGE_HAS_VULKAN_RT

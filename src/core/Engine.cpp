@@ -120,7 +120,7 @@ bool Engine::Init(const EngineConfig& config) {
             return false;
         }
         m_renderer = std::make_unique<Renderer>();
-        if (!m_renderer->Init(exeDir / "shaders", config.enablePathTracing && !vulkan, vulkan)) {
+        if (!m_renderer->Init(exeDir / "shaders", config.enablePathTracing, vulkan)) {
             if (vulkan) { Log::Warn("Vulkan display unavailable (renderer) - using OpenGL"); continue; }
             Log::Error("Renderer initialization failed");
             return false;

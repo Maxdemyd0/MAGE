@@ -383,6 +383,24 @@ bool Renderer::AttachVulkanDisplay(GLFWwindow* window, bool vsync) {
 
 bool Renderer::PresentVulkan(std::vector<uint8_t>* capture) {
     if (!m_vulkanDisplay) return false;
+    // Hardware path tracing: the traced frame replaces the shaded scene, raster particles / precipitation go on top.
+    const size_t ownCommands = m_commands.size();
+    bool traced = false;
+    if (pathTracing && PathTracingAvailable()) {
+        const bool env = environment && environment->enabled;
+        if (env) SubmitEnvironmentPathTraced(); // trees, grass and water surfaces become traced instances
+        m_pathTracer->SetEnvironment(env ? environment : nullptr);
+        const uint32_t image = m_pathTracer->Render(m_commands, m_camera, lighting, m_width, m_height);
+        const uint8_t* pixels = nullptr;
+        uint32_t pw = 0, ph = 0;
+        uint64_t sequence = 0;
+        if (image && m_pathTracer->LatestFrame(pixels, pw, ph, sequence)) {
+            m_vkRaster->SetPathTracedFrame(pixels, pw, ph, sequence);
+            traced = true;
+        } else {
+            m_commands.resize(ownCommands);
+        }
+    }
     PrepareVulkanFrame();
     m_stats.submitted = static_cast<uint32_t>(m_commands.size());
     const bool ok = m_vkRaster->RenderToWindow(m_commands, m_meshes, m_camera, lighting, frustumCulling, m_vkRaster->ImGuiReady() && ImGui::GetDrawData() != nullptr, capture);
@@ -390,6 +408,12 @@ bool Renderer::PresentVulkan(std::vector<uint8_t>* capture) {
     m_stats.drawn = s.drawn;
     m_stats.culled = s.culled;
     m_stats.shadowCasters = s.shadowCasters;
+    if (traced) {
+        m_stats.pathTraced = true;
+        m_stats.drawn = m_pathTracer->Stats().instances;
+        m_stats.culled = 0;
+    }
+    m_vkRaster->SetPathTracedFrame(nullptr, 0, 0, 0);
     m_vkRaster->SetEnvironment(nullptr, nullptr); // the settings belong to the frame
     return ok;
 }
@@ -473,6 +497,7 @@ bool Renderer::Init(const std::filesystem::path& shaderDirectory, bool enablePat
 #ifdef MAGE_HAS_VULKAN_RT
     if (m_vkContext && m_vkContext->Valid() && m_vkContext->rayTracing) sharedVk = m_vkContext.get();
 #endif
+    if (vulkanDisplay) m_pathTracer->SetCpuOutput(true); // frames go to the Vulkan swapchain path, not to an OpenGL texture
     if (enablePathTracer && !shaderDirectory.empty() && m_pathTracer->Init(shaderDirectory, m_meshes, m_textures, sharedVk)) {
         Log::Info("Rendering mode: hardware path tracing (F3 toggles raster)");
     } else {
@@ -597,6 +622,7 @@ void Renderer::BeginFrame(const Camera& camera, int width, int height) {
         m_stats.drawn = previous.drawn;
         m_stats.culled = previous.culled;
         m_stats.shadowCasters = previous.shadowCasters;
+        m_stats.pathTraced = previous.pathTraced;
     }
     ++m_frameIndex;
     for (auto it = m_skinnedBuffers.begin(); it != m_skinnedBuffers.end();) {
