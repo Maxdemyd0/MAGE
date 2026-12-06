@@ -32,6 +32,11 @@ public:
     bool IsMouseDown(int button) const;
     bool IsMousePressed(int button) const;
 
+    glm::vec2 GamepadStick(bool right = false) const;
+    float GamepadTrigger(bool right = false) const;
+    bool IsGamepadDown(int button) const;
+    bool IsGamepadPressed(int button) const;
+
     glm::vec2 MousePosition() const { return m_mousePos; }
     glm::vec2 MouseDelta() const { return m_mouseDelta; }
     float ScrollDelta() const { return m_scrollDelta; }
@@ -62,6 +67,9 @@ private:
     glm::vec2 m_mouseDelta{0.0f};
     float m_scrollAccum = 0.0f;
     float m_scrollDelta = 0.0f;
+    std::array<float, 6> m_padAxes{};
+    std::array<uint8_t, 15> m_padButtons{}, m_prevPadButtons{};
+    int m_pad = -1;
     bool m_gameInput = true;
     bool m_firstMouse = true;
 };

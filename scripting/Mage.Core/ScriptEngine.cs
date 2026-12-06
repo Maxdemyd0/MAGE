@@ -43,6 +43,8 @@ namespace Mage.Interop
                 callbacks->OnUpdate = &OnUpdate;
                 callbacks->OnFixedUpdate = &OnFixedUpdate;
                 callbacks->Shutdown = &Shutdown;
+                callbacks->OnCollisionEnter = &OnCollisionEnter;
+                callbacks->OnAnimationMarker = &OnAnimationMarker;
 
                 Log.Info($"Mage.Core {typeof(ScriptEngine).Assembly.GetName().Version} running on .NET {Environment.Version} ({RuntimeInformation.FrameworkDescription})");
                 return 0;
@@ -121,6 +123,20 @@ namespace Mage.Interop
         {
             Time.FixedDeltaTime = fixedDt;
             foreach (Entity e in UpdateList()) SafeInvoke(e, x => x.OnFixedUpdate(fixedDt));
+        }
+
+        [UnmanagedCallersOnly]
+        private static void OnCollisionEnter(uint entity, uint other, float speed)
+        {
+            if (s_instances.TryGetValue(entity, out Entity? instance))
+                SafeInvoke(instance, value => value.OnCollisionEnter(other, speed));
+        }
+
+        [UnmanagedCallersOnly]
+        private static void OnAnimationMarker(uint entity, byte* marker)
+        {
+            if (s_instances.TryGetValue(entity, out Entity? instance))
+                SafeInvoke(instance, value => value.OnAnimationMarker(Marshal.PtrToStringUTF8((IntPtr)marker) ?? ""));
         }
 
         [UnmanagedCallersOnly]

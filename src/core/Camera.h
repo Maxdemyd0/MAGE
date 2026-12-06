@@ -63,6 +63,12 @@ public:
     float distance = 4.2f;
     float pivotHeight = 1.5f;        // above the feet
     float shoulder = 0.35f;
+    float baseFov = 60.0f;
+    float speedFov = 0.0f;
+    float speedForFullFov = 6.0f;
+    bool firstPerson = false;
+    bool recenterOnHeading = false;
+    bool controlFov = false;
     float sensitivity = 0.0035f;
 
     // clearance(origin, direction, maxDistance) returns how far the camera may move.

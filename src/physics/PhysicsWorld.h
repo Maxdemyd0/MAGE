@@ -47,6 +47,7 @@ struct BodyDesc {
     float mass = 0.0f;             // 0 = derive from shape volume (density 1000 kg/m^3)
     float friction = 0.6f;
     float restitution = 0.1f;
+    bool continuousCollision = false;
     uint64_t userData = 0;         // MAGE stores the owning Entity here
 };
 
@@ -81,7 +82,21 @@ struct VehicleDesc {
     float wheelRadius = 0.38f;
     float wheelWidth = 0.28f;
     bool fourWheelDrive = true;
+    bool tractionControl = false;
+    bool ackermannSteering = false;
+    std::vector<glm::vec2> torqueCurve; // normalized RPM and torque, ascending RPM
+    std::vector<float> forwardGearRatios;
+    float finalDrive = 3.42f;
     VehicleTuning tuning;
+};
+
+enum class VehicleProfile { Sedan, Sport, Heavy };
+MAGE_API VehicleDesc MakeVehicleProfile(VehicleProfile profile);
+
+struct ContactEvent {
+    BodyHandle a, b;
+    uint64_t ownerA, ownerB;
+    float approachSpeed;
 };
 
 struct VehicleTelemetry {
@@ -143,7 +158,7 @@ struct WheelState {
     bool contact = false;
     glm::vec3 point{0.0f};
     uint64_t contactUserData = 0;    // owner of the ground body
-    float longitudinalSlip = 0.0f;   // velocity difference relative to the ground velocity
+    float longitudinalSlip = 0.0f;   // normalized slip ratio
     float lateralSlip = 0.0f;        // radians
     float angularVelocity = 0.0f;    // rad/s
     float suspensionImpulse = 0.0f;  // N*s in the last step (load)
@@ -175,6 +190,8 @@ public:
     void Shutdown();
     void Step(float dt);
     void OptimizeBroadPhase();
+    // Valid until the next Step. Contacts are reported once per newly touching pair per step.
+    const std::vector<ContactEvent>& Contacts() const;
 
     // Bodies
     BodyHandle CreateBody(const BodyDesc& desc);
@@ -192,6 +209,10 @@ public:
     // Queries: dir must be normalized. Returns the closest hit within maxDistance.
     bool Raycast(const glm::vec3& origin, const glm::vec3& dir, float maxDistance, RaycastHit& outHit,
                  BodyHandle ignoreBody = InvalidBody) const;
+
+    float SphereClearance(const glm::vec3& origin, const glm::vec3& direction, float distance, float radius,
+                          BodyHandle ignore = InvalidBody, BodyHandle ignoreAlso = InvalidBody) const;
+    bool MoveKinematic(BodyHandle body, const glm::vec3& position, const glm::quat& rotation, float dt);
 
     // Vehicles (Jolt VehicleConstraint + WheeledVehicleController + ray collision tester)
     VehicleHandle CreateRaycastVehicle(const VehicleDesc& desc, uint64_t userData, BodyHandle& outBody);
@@ -212,6 +233,7 @@ public:
     CharacterHandle CreateCharacter(const CharacterDesc& desc, uint64_t userData);
     void DestroyCharacter(CharacterHandle character);
     CharacterState UpdateCharacter(CharacterHandle character, const CharacterMove& move, float dt);
+    bool SetCharacterHeight(CharacterHandle character, float height);
     void SetCharacterPosition(CharacterHandle character, const glm::vec3& feet); // teleport
     void SetCharacterVelocity(CharacterHandle character, const glm::vec3& velocity);
     BodyHandle GetCharacterBody(CharacterHandle character) const; // for Raycast's ignoreBody

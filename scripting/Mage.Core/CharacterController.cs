@@ -33,6 +33,8 @@ namespace Mage
         public bool KnockedDown => (_flags & 8) != 0;
     }
 
+    public enum DriverPhase { OnFoot, Approaching, Entering, Driving, Exiting }
+
     /// <summary>Moves a character entity (spawned with <see cref="ModelPhysics.Character"/>).</summary>
     public sealed class CharacterController
     {
@@ -40,6 +42,12 @@ namespace Mage
 
         public CharacterController(uint entity) { EntityId = entity; }
         public CharacterController(Entity owner) : this(owner.ID) { }
+
+        /// <summary>Driver transfer state when this character is controlled by the native gameplay driver.</summary>
+        public (DriverPhase Phase, uint Vehicle) DriverState => InternalCalls.DriverState(EntityId);
+
+        public bool IsCrouched => InternalCalls.Crouch(EntityId, -1);
+        public void RequestCrouch(bool crouch) => InternalCalls.Crouch(EntityId, crouch ? 1 : 0);
 
         public CharacterState State
         {
@@ -73,6 +81,11 @@ namespace Mage
     /// <summary>The game camera. It follows a character or a vehicle.</summary>
     public static class Camera
     {
+        public static float FieldOfView
+        {
+            get => InternalCalls.CameraFov(0f);
+            set => InternalCalls.CameraFov(value);
+        }
         public static Vector3 Position { get { InternalCalls.GetCamera(out Vector3 p, out _); return p; } }
         public static Vector3 Forward { get { InternalCalls.GetCamera(out _, out Vector3 f); return f; } }
         public static uint Target { get => InternalCalls.GetCamera(out _, out _); set => InternalCalls.SetCameraTarget(value); }

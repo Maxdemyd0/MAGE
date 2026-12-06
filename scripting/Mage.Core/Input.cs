@@ -23,9 +23,19 @@ namespace Mage
     /// Keyboard state. Returns false while the game does not have input focus
     /// (e.g. an ImGui text field or an unfocused editor viewport).
     /// </summary>
+    public enum GamepadButton
+    {
+        A, B, X, Y, LeftShoulder, RightShoulder, Back, Start, Guide,
+        LeftStick, RightStick, Up, Right, Down, Left
+    }
+
     public static class Input
     {
         /// <summary>True while the key is held.</summary>
+        public static (float X, float Y) GamepadStick(bool right = false) => InternalCalls.GetGamepadStick(right);
+        public static bool IsGamepadDown(GamepadButton button) => InternalCalls.IsGamepadButton((int)button, false);
+        public static bool IsGamepadPressed(GamepadButton button) => InternalCalls.IsGamepadButton((int)button, true);
+
         public static bool IsKeyDown(KeyCode key) => InternalCalls.IsKeyDown((int)key);
 
         /// <summary>True on the frame the key went down. Query it from OnUpdate (not OnFixedUpdate).</summary>

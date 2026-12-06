@@ -133,6 +133,12 @@ namespace Mage.Interop
         public delegate* unmanaged<uint, byte*, int> SetSurface;
         public delegate* unmanaged<uint, byte*, float, float, int, int> AttachSound;
         public delegate* unmanaged<uint, void> SetListener;
+        public delegate* unmanaged<uint, int, int> Crouch;
+        public delegate* unmanaged<int, float*, float*, void> GetGamepadStick;
+        public delegate* unmanaged<int, int, int> IsGamepadButton;
+        public delegate* unmanaged<uint, Vector3*, int> ApplyImpulse;
+        public delegate* unmanaged<float, float> CameraFov;
+        public delegate* unmanaged<uint, uint*, int> DriverState;
     }
 
     /// <summary>Managed lifecycle entry points that C# hands back to the engine.</summary>
@@ -144,6 +150,8 @@ namespace Mage.Interop
         public delegate* unmanaged<float, void> OnUpdate;
         public delegate* unmanaged<float, void> OnFixedUpdate;
         public delegate* unmanaged<void> Shutdown;
+        public delegate* unmanaged<uint, uint, float, void> OnCollisionEnter;
+        public delegate* unmanaged<uint, byte*, void> OnAnimationMarker;
     }
 
     /// <summary>
@@ -152,7 +160,7 @@ namespace Mage.Interop
     /// </summary>
     internal static unsafe class InternalCalls
     {
-        public const uint InteropVersion = 6;
+        public const uint InteropVersion = 7;
         public const uint InvalidEntity = 0xFFFFFFFF;
 
         private static NativeBindings s_native;
@@ -395,6 +403,26 @@ namespace Mage.Interop
             using var f = new Utf8(file);
             return s_native.AttachSound(entity, f.Ptr, volume, range, loop ? 1 : 0) != 0;
         }
+        public static bool Crouch(uint entity, int request) => s_native.Crouch(entity, request) != 0;
+
+        public static (float X, float Y) GetGamepadStick(bool right)
+        {
+            float x, y;
+            s_native.GetGamepadStick(right ? 1 : 0, &x, &y);
+            return (x, y);
+        }
+
+        public static bool IsGamepadButton(int button, bool pressed) => s_native.IsGamepadButton(button, pressed ? 1 : 0) != 0;
+        public static bool ApplyImpulse(uint entity, Vector3 impulse) => s_native.ApplyImpulse(entity, &impulse) != 0;
+        public static float CameraFov(float degrees) => s_native.CameraFov(degrees);
+
+        public static (DriverPhase Phase, uint Vehicle) DriverState(uint character)
+        {
+            uint vehicle;
+            int phase = s_native.DriverState(character, &vehicle);
+            return ((DriverPhase)phase, vehicle);
+        }
+
         public static void SetListener(uint entity) => s_native.SetListener(entity);
 
         public static int LoadFont(string path, float size)

@@ -40,6 +40,8 @@ public:
     void DestroyInstance(Entity entity);
     void Update(float dt);
     void FixedUpdate(float fixedDt);
+    void CollisionEnter(Entity entity, Entity other, float approachSpeed);
+    void AnimationMarker(Entity entity, const char* marker);
 
     const std::string& LastError() const { return m_lastError; }
     const std::filesystem::path& ScriptDirectory() const { return m_scriptDirectory; }

@@ -101,6 +101,7 @@ struct SpawnDesc {
     float mass = 0.0f;              // 0 = from volume
     float friction = 0.6f;
     float restitution = 0.1f;
+    bool continuousCollision = false;
     std::string surface;            // environment surface material ("asphalt", "grass", "metal", ...)
     std::string sound;              // looping positional sound attached to the entity
     float soundVolume = 1.0f;

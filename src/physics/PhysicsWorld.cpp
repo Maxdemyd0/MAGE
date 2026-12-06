@@ -2,10 +2,14 @@
 // Copyright (C) 2026 Maxdemyd0 and MAGE contributors
 #include "physics/PhysicsWorld.h"
 #include <mutex>
+#include <cmath>
+#include <tuple>
 #include "core/Log.h"
 #include "renderer/Renderer.h"
 
 #include <Jolt/Jolt.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
@@ -154,6 +158,9 @@ struct Vehicle {
     JPH::BodyID body;
     std::vector<JPH::Ref<JPH::WheelSettingsWV>> wheels;
     VehicleTuning tuning;
+    bool tractionControl = false, ackermannSteering = false, fourWheelDrive = true;
+    float tractionScale = 1.0f;
+    float trackWidth = 1.8f, wheelbase = 3.2f;
     float wheelRadius = 0.4f;
     float wheelWidth = 0.3f;
     float frictionScale[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // written in the step, read on the main thread
@@ -163,12 +170,29 @@ struct Vehicle {
 struct CharacterSlot {
     JPH::Ref<JPH::CharacterVirtual> character;
     CharacterDesc desc;
+    float height = 0.0f;
     bool wasGrounded = true;
     bool launched = false;   // velocity was set from outside with an upward part
     bool teleported = true;
 };
 
+struct ContactQueue final : JPH::ContactListener {
+    std::mutex mutex;
+    std::vector<ContactEvent> events;
+
+    void OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold,
+                        JPH::ContactSettings&) override {
+        if (a.IsSensor() || b.IsSensor()) return;
+        const auto point = manifold.GetWorldSpaceContactPointOn1(0);
+        const float speed = (a.GetPointVelocity(point) - b.GetPointVelocity(point)).Dot(manifold.mWorldSpaceNormal);
+        std::lock_guard guard(mutex);
+        events.push_back({a.GetID().GetIndexAndSequenceNumber(), b.GetID().GetIndexAndSequenceNumber(),
+                          a.GetUserData(), b.GetUserData(), std::max(speed, 0.0f)});
+    }
+};
+
 struct PhysicsWorld::Impl {
+    ContactQueue contacts;
     std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
     std::unique_ptr<JPH::JobSystemThreadPool> jobSystem;
     BroadPhaseLayerMap broadPhaseLayers;
@@ -223,6 +247,7 @@ bool PhysicsWorld::Init(uint32_t maxBodies, int workerThreads) {
 
     m->system = std::make_unique<JPH::PhysicsSystem>();
     m->system->Init(maxBodies, 0, 65536, 20480, m->broadPhaseLayers, m->objectVsBroadPhase, m->objectPairs);
+    m->system->SetContactListener(&m->contacts);
     m->system->SetGravity(JPH::Vec3(0.0f, -9.81f, 0.0f));
 
 #ifdef JPH_DEBUG_RENDERER
@@ -257,6 +282,7 @@ void PhysicsWorld::Shutdown() {
     m->debugRenderer.reset();
 #endif
     m->system.reset();
+    m->contacts.events.clear();
     m->jobSystem.reset();
     m->tempAllocator.reset();
     m->initialized = false;
@@ -264,11 +290,43 @@ void PhysicsWorld::Shutdown() {
 }
 
 void PhysicsWorld::Step(float dt) {
+    m->contacts.events.clear();
     const auto start = std::chrono::steady_clock::now();
     const JPH::EPhysicsUpdateError err = m->system->Update(dt, 1, m->tempAllocator.get(), m->jobSystem.get());
     if (err != JPH::EPhysicsUpdateError::None) Log::Warn("Jolt update reported error flags {}", static_cast<int>(err));
     m->stats.lastStepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     ++m->stats.steps;
+    auto& events = m->contacts.events;
+    std::sort(events.begin(), events.end(), [](const ContactEvent& a, const ContactEvent& b) {
+        return std::tuple(a.a, a.b, -a.approachSpeed) < std::tuple(b.a, b.b, -b.approachSpeed);
+    });
+    events.erase(std::unique(events.begin(), events.end(), [](const ContactEvent& a, const ContactEvent& b) {
+        return a.a == b.a && a.b == b.b;
+    }), events.end());
+}
+
+const std::vector<ContactEvent>& PhysicsWorld::Contacts() const { return m->contacts.events; }
+
+float PhysicsWorld::SphereClearance(const glm::vec3& origin, const glm::vec3& direction, float distance,
+                                    float radius, BodyHandle ignore, BodyHandle ignoreAlso) const {
+    if (distance <= 0.0f || radius <= 0.0f) return 0.0f;
+    const JPH::SphereShape sphere(radius);
+    const JPH::RShapeCast cast(&sphere, JPH::Vec3::sReplicate(1.0f),
+                                JPH::RMat44::sTranslation(ToJoltR(origin)), ToJolt(direction * distance));
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> result;
+    JPH::IgnoreMultipleBodiesFilter ignored;
+    if (ignore != InvalidBody) ignored.IgnoreBody(ToBodyID(ignore));
+    if (ignoreAlso != InvalidBody) ignored.IgnoreBody(ToBodyID(ignoreAlso));
+    m->system->GetNarrowPhaseQuery().CastShape(cast, JPH::ShapeCastSettings(), ToJoltR(origin), result, {}, {},
+                                               ignored);
+    return result.HadHit() ? distance * std::clamp(result.mHit.mFraction, 0.0f, 1.0f) : distance;
+}
+
+bool PhysicsWorld::MoveKinematic(BodyHandle body, const glm::vec3& position, const glm::quat& rotation, float dt) {
+    if (dt <= 0.0f || !IsValid(body) || m->Bodies().GetMotionType(ToBodyID(body)) != JPH::EMotionType::Kinematic)
+        return false;
+    m->Bodies().MoveKinematic(ToBodyID(body), ToJoltR(position), ToJolt(rotation), dt);
+    return true;
 }
 
 void PhysicsWorld::OptimizeBroadPhase() { m->system->OptimizeBroadPhase(); }
@@ -339,6 +397,7 @@ BodyHandle PhysicsWorld::CreateBody(const BodyDesc& desc) {
 
     JPH::BodyCreationSettings settings(shape, ToJoltR(desc.position), ToJolt(desc.rotation), motion, ToLayer(layer));
     settings.mFriction = desc.friction;
+    if (desc.motion == MotionType::Dynamic && desc.continuousCollision) settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
     settings.mRestitution = desc.restitution;
     settings.mUserData = desc.userData;
     if (motion == JPH::EMotionType::Dynamic && desc.mass > 0.0f) {
@@ -535,6 +594,37 @@ void PhysicsWorld::CollectStatic(const glm::vec3& min, const glm::vec3& max, Sta
 }
 
 // ============================================================================ Vehicles
+VehicleDesc MakeVehicleProfile(VehicleProfile profile) {
+    VehicleDesc desc;
+    desc.tractionControl = desc.ackermannSteering = true;
+    desc.torqueCurve = {{0.0f,0.45f},{0.35f,0.85f},{0.64f,1.0f},{1.0f,0.72f}};
+    if (profile == VehicleProfile::Sport) {
+        desc.halfExtents = {0.94f, 0.25f, 2.1f};
+        desc.fourWheelDrive = false;
+        desc.tuning.mass = 1280.0f;
+        desc.tuning.engineMaxTorque = 680.0f;
+        desc.tuning.suspensionStiffness = 43000.0f;
+        desc.tuning.suspensionMinLength = 0.13f;
+        desc.tuning.suspensionMaxLength = 0.36f;
+        desc.tuning.tireFriction = 1.15f;
+        desc.forwardGearRatios = {3.10f, 2.18f, 1.58f, 1.21f, 1.0f, 0.82f};
+        desc.finalDrive = 3.85f;
+    } else if (profile == VehicleProfile::Heavy) {
+        desc.halfExtents = {1.06f, 0.48f, 2.55f};
+        desc.wheelRadius = 0.48f;
+        desc.tuning.mass = 2600.0f;
+        desc.tuning.engineMaxTorque = 830.0f;
+        desc.tuning.suspensionStiffness = 48000.0f;
+        desc.tuning.suspensionDamping = 5400.0f;
+        desc.tuning.suspensionMaxLength = 0.65f;
+        desc.tuning.maxBrakeTorque = 3900.0f;
+        desc.forwardGearRatios = {3.85f, 2.22f, 1.48f, 1.0f, 0.78f};
+        desc.finalDrive = 4.12f;
+        desc.torqueCurve = {{0.0f,0.55f},{0.32f,1.0f},{0.62f,0.91f},{1.0f,0.58f}};
+    }
+    return desc;
+}
+
 VehicleHandle PhysicsWorld::CreateRaycastVehicle(const VehicleDesc& desc, uint64_t userData, BodyHandle& outBody) {
     outBody = InvalidBody;
     const VehicleTuning& t = desc.tuning;
@@ -553,6 +643,7 @@ VehicleHandle PhysicsWorld::CreateRaycastVehicle(const VehicleDesc& desc, uint64
     bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
     bodySettings.mMassPropertiesOverride.mMass = t.mass;
     bodySettings.mUserData = userData;
+    bodySettings.mMotionQuality = JPH::EMotionQuality::LinearCast;
     JPH::Body* body = bi.CreateBody(bodySettings);
     if (!body) {
         Log::Error("PhysicsWorld: could not create vehicle body");
@@ -565,11 +656,16 @@ VehicleHandle PhysicsWorld::CreateRaycastVehicle(const VehicleDesc& desc, uint64
     vehicle->tuning = t;
     vehicle->wheelRadius = desc.wheelRadius;
     vehicle->wheelWidth = desc.wheelWidth;
+    vehicle->tractionControl = desc.tractionControl;
+    vehicle->ackermannSteering = desc.ackermannSteering;
+    vehicle->fourWheelDrive = desc.fourWheelDrive;
 
     // Wheels: 0 = front-left, 1 = front-right, 2 = rear-left, 3 = rear-right.
     // Vehicle space: +Z forward, +Y up, +X left.
     const float wheelY = -0.35f * he.y;
     const float axleZ = he.z - 1.6f * desc.wheelRadius;
+    vehicle->wheelbase = std::max(0.1f, axleZ * 2.0f);
+    vehicle->trackWidth = he.x * 2.0f;
     const glm::vec3 wheelPositions[4] = {{he.x, wheelY, axleZ}, {-he.x, wheelY, axleZ}, {he.x, wheelY, -axleZ}, {-he.x, wheelY, -axleZ}};
 
     JPH::VehicleConstraintSettings settings;
@@ -607,6 +703,20 @@ VehicleHandle PhysicsWorld::CreateRaycastVehicle(const VehicleDesc& desc, uint64
     controller->mEngine.mMaxTorque = t.engineMaxTorque;
     controller->mEngine.mMaxRPM = t.engineMaxRPM;
     controller->mEngine.mMinRPM = t.engineMinRPM;
+    const bool validCurve = desc.torqueCurve.size() >= 2 &&
+        std::all_of(desc.torqueCurve.begin(), desc.torqueCurve.end(), [](glm::vec2 p) {
+            return p.x >= 0.0f && p.x <= 1.0f && p.y >= 0.0f && std::isfinite(p.y);
+        }) && std::adjacent_find(desc.torqueCurve.begin(), desc.torqueCurve.end(), [](glm::vec2 a, glm::vec2 b) {
+            return a.x >= b.x;
+        }) == desc.torqueCurve.end();
+    if (validCurve) {
+        controller->mEngine.mNormalizedTorque.Clear();
+        for (glm::vec2 point : desc.torqueCurve) controller->mEngine.mNormalizedTorque.AddPoint(point.x, point.y);
+    }
+    if (!desc.forwardGearRatios.empty() && std::all_of(desc.forwardGearRatios.begin(), desc.forwardGearRatios.end(),
+            [](float ratio) { return ratio > 0.0f && std::isfinite(ratio); })) {
+        controller->mTransmission.mGearRatios.assign(desc.forwardGearRatios.begin(), desc.forwardGearRatios.end());
+    }
     if (desc.fourWheelDrive) {
         controller->mDifferentials.resize(2);
         controller->mDifferentials[0].mLeftWheel = 0;
@@ -620,6 +730,8 @@ VehicleHandle PhysicsWorld::CreateRaycastVehicle(const VehicleDesc& desc, uint64
         controller->mDifferentials[0].mLeftWheel = 2;
         controller->mDifferentials[0].mRightWheel = 3;
     }
+    if (desc.finalDrive > 0.0f && std::isfinite(desc.finalDrive))
+        for (auto& diff : controller->mDifferentials) diff.mDifferentialRatio = desc.finalDrive;
     settings.mController = controller;
 
     vehicle->constraint = new JPH::VehicleConstraint(*body, settings);
@@ -683,8 +795,36 @@ void PhysicsWorld::SetVehicleInput(VehicleHandle handle, float forward, float ri
     Vehicle* v = m->GetVehicle(handle);
     if (!v) return;
     auto* controller = static_cast<JPH::WheeledVehicleController*>(v->constraint->GetController());
-    controller->SetDriverInput(std::clamp(forward, -1.0f, 1.0f), std::clamp(right, -1.0f, 1.0f),
-                               std::clamp(brake, 0.0f, 1.0f), std::clamp(handBrake, 0.0f, 1.0f));
+    const auto safe = [](float value, float minimum) { return std::isfinite(value) ? std::clamp(value, minimum, 1.0f) : 0.0f; };
+    forward = safe(forward, -1.0f);
+    right = safe(right, -1.0f);
+    brake = safe(brake, 0.0f);
+    handBrake = safe(handBrake, 0.0f);
+    if (v->tractionControl) {
+        float slip = 0.0f;
+        for (int wheel = v->fourWheelDrive ? 0 : 2; wheel < 4; ++wheel) {
+            const auto state = GetWheelState(handle, wheel);
+            if (state.contact) slip = std::max(slip, std::abs(state.longitudinalSlip));
+        }
+        const float scale = std::abs(forward) > 0.15f ? std::clamp(1.16f - slip, 0.42f, 1.0f) : 1.0f;
+        v->tractionScale += (scale - v->tractionScale) * (scale < v->tractionScale ? 0.45f : 0.12f);
+        forward *= v->tractionScale;
+    }
+    if (v->ackermannSteering)
+        for (int i = 0; i < 2; ++i) v->wheels[i]->mMaxSteerAngle = glm::radians(v->tuning.maxSteerAngleDeg);
+    if (v->ackermannSteering && std::abs(right) > 0.02f) {
+        const float angle = glm::radians(std::clamp(v->tuning.maxSteerAngleDeg, 0.0f, 55.0f)) * std::abs(right);
+        if (angle > 0.001f) {
+            const float radius = v->wheelbase / std::tan(angle);
+            for (int i = 0; i < 2; ++i) {
+                const bool inner = (right < 0.0f) == (i == 0);
+                const float offset = (inner ? -0.5f : 0.5f) * v->trackWidth;
+                const float wheelAngle = std::atan2(v->wheelbase, std::max(radius + offset, 0.25f));
+                v->wheels[i]->mMaxSteerAngle = wheelAngle / std::abs(right);
+            }
+        }
+    }
+    controller->SetDriverInput(forward, right, brake, handBrake);
     if (forward != 0.0f || right != 0.0f || brake != 0.0f || handBrake != 0.0f) m->Bodies().ActivateBody(v->body);
 }
 
