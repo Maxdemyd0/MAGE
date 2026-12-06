@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 Maxdemyd0 and MAGE contributors
+#pragma once
+#include "core/Export.h"
+// MAGE v1 - native Vulkan raster renderer (Milestone 3, workstream 2).
+//
+// Runs next to the OpenGL renderer until parity is verified. Shares the Vulkan device with the path tracer.
+//   * GPU memory through VMA, async staging uploads (no CPU wait), descriptor allocator, persisted pipeline cache
+//   * a render graph (rg::RenderGraph) derives barriers and drops dead passes
+//   * every frame: instances are sorted per draw, a compute pass frustum-culls them into per-draw ranges and
+//     writes the indirect draw commands, the scene is drawn with vkCmdDrawIndexedIndirect into an RGBA16F
+//     target (sun + hemispheric PBR, fog, procedural sky), then a tonemap pass writes the 8-bit output
+//   * targets: an off-screen RGBA8 image with readback (tests, screenshots, editor viewport) or a swapchain
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct GLFWwindow;
+
+namespace mage::vk { class Context; }
+
+namespace mage {
+
+class Camera;
+class MeshLibrary;
+struct DrawCommand;
+struct LightingSettings;
+
+struct VulkanRasterStats {
+    bool available = false;
+    std::string device;
+    bool sharedDevice = false;       // the device is shared with the path tracer
+    bool rayTracingDevice = false;
+    uint32_t submitted = 0;          // draw commands received
+    uint32_t drawn = 0;              // instances that survived GPU culling (read back from the indirect args)
+    uint32_t culled = 0;
+    uint32_t skipped = 0;            // commands this backend cannot draw yet (skinned meshes)
+    uint32_t drawCalls = 0;          // indirect draws recorded (one per mesh x cull mode)
+    uint32_t residentMeshes = 0;
+    uint64_t uploadedBytes = 0;
+    uint32_t pendingUploads = 0;     // staging transfers still in flight
+    uint32_t livePasses = 0, culledPasses = 0, barriers = 0;
+    uint32_t pipelines = 0;
+    uint32_t descriptorPools = 0;
+    uint64_t pipelineCacheLoadedBytes = 0;
+    double gpuMs = 0.0;              // GPU time of the last frame (timestamps)
+    double cpuMs = 0.0;              // CPU time to record + submit the last frame
+    uint64_t frames = 0;
+};
+
+class MAGE_API VulkanRaster {
+public:
+    VulkanRaster();
+    ~VulkanRaster();
+    VulkanRaster(const VulkanRaster&) = delete;
+    VulkanRaster& operator=(const VulkanRaster&) = delete;
+
+    // Creates its own device when 'shared' is null (graphics + compute, ray queries optional). A shared
+    // device must have been created with InitOptions::graphics.
+    // 'presentToWindows': an own device also gets VK_KHR_swapchain + presentation support (for AttachWindow).
+    bool Init(const std::filesystem::path& shaderDirectory, vk::Context* shared = nullptr, std::string* error = nullptr, bool presentToWindows = false);
+    void Shutdown();
+    bool Available() const;
+
+    // Renders the draw list into an RGBA8 image (top row first) and reads it back (synchronous).
+    bool RenderToImage(const std::vector<DrawCommand>& commands, const MeshLibrary& meshes, const Camera& camera,
+                       const LightingSettings& lighting, int width, int height, std::vector<uint8_t>& rgba, bool frustumCulling = true);
+
+    // Swapchain output. The window must have been created without a client API (GLFW_NO_API).
+    bool AttachWindow(GLFWwindow* window, bool vsync);
+    void DetachWindow();
+    bool RenderToWindow(const std::vector<DrawCommand>& commands, const MeshLibrary& meshes, const Camera& camera,
+                        const LightingSettings& lighting, bool frustumCulling = true);
+
+    const VulkanRasterStats& Stats() const;
+    vk::Context* Context();
+
+    // Self test: opens a hidden window without a client API, renders 'frames' frames through a swapchain, resizes the
+    // window and keeps rendering. skipped = no usable Vulkan presentation (headless machine).
+    struct SwapchainTestResult { bool skipped = false; std::string reason; int presented = 0; uint32_t drawn = 0; int presentedAfterResize = 0; uint32_t swapExtentW = 0; };
+    static SwapchainTestResult RunSwapchainSelfTest(const std::filesystem::path& shaderDirectory, int frames);
+
+    // Instance extensions / presentation check a context needs to present to GLFW windows.
+    static bool CreateSharedContext(vk::Context& context, std::string& error, bool swapchain, bool rayTracing);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m;
+};
+
+} // namespace mage

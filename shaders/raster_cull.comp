@@ -1,0 +1,24 @@
+// GPU frustum culling + indirect draw compaction: one thread per instance. Instances are sorted by draw
+// on the CPU, so each draw owns a contiguous range [firstInstance, firstInstance + n) of 'visible'.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "raster_common.glsl"
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= frame.counts.x) return;
+    Instance inst = instances[i];
+    vec3 c = inst.boundsCenter.xyz, e = inst.boundsExtent.xyz;
+    bool inside = true;
+    for (int p = 0; p < 6; ++p) {
+        vec4 pl = frame.planes[p];
+        float r = dot(abs(pl.xyz), e);
+        if (dot(pl.xyz, c) + pl.w + r < 0.0) { inside = false; break; }
+    }
+    if (!inside) return;
+    uint d = inst.info.x;
+    uint slot = atomicAdd(cmds[d * 5 + 1], 1u);
+    visible[cmds[d * 5 + 4] + slot] = i;
+}

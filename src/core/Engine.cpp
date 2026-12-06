@@ -112,7 +112,7 @@ bool Engine::Init(const EngineConfig& config) {
     }
 
     m_renderer = std::make_unique<Renderer>();
-    if (!m_renderer->Init(config.enablePathTracing ? exeDir / "shaders" : std::filesystem::path{})) {
+    if (!m_renderer->Init(exeDir / "shaders", config.enablePathTracing)) {
         Log::Error("Renderer initialization failed");
         return false;
     }

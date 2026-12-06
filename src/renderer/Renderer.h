@@ -24,6 +24,9 @@
 #include "renderer/Texture.h"
 #include "renderer/Shader.h"
 #include "raytracing/PathTracer.h"
+#include "renderer/vk/VulkanRaster.h"
+
+namespace mage::vk { class Context; }
 
 namespace mage {
 
@@ -92,8 +95,8 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    // shaderDirectory: compiled SPIR-V for the Vulkan path tracer (optional; raster works without it).
-    bool Init(const std::filesystem::path& shaderDirectory = {});
+    // shaderDirectory: compiled SPIR-V for the Vulkan backends (optional; the GL raster works without it).
+    bool Init(const std::filesystem::path& shaderDirectory = {}, bool enablePathTracer = true);
     void Shutdown();
 
     MeshLibrary& Meshes() { return m_meshes; }
@@ -111,6 +114,13 @@ public:
     const RenderStats& Stats() const { return m_stats; }
     const EnvironmentRenderStats& EnvironmentStats() const { return m_envStats; }
     const glm::mat4& ViewProjection() const { return m_viewProj; }
+
+    // Native Vulkan raster backend (M3 workstream 2). Runs beside the OpenGL path until parity is verified.
+    VulkanRaster* GetVulkanRaster() { return m_vkRaster.get(); }
+    bool VulkanRasterAvailable() const;
+    // Renders the draw list of the current frame (valid from BeginFrame until the next BeginFrame) with the
+    // Vulkan backend into an RGBA8 image, top row first; used for GL/Vulkan parity screenshots.
+    bool CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba);
 
     // Hardware path tracer (unavailable when the GPU or the build lacks Vulkan ray queries).
     PathTracer* GetPathTracer() { return m_pathTracer.get(); }
@@ -156,6 +166,8 @@ private:
     std::unordered_map<uint64_t, SkinnedBuffer> m_skinnedBuffers;
     uint64_t m_frameIndex = 0;
     void DrawLines();
+    void EndFrameGl(uint32_t targetFramebuffer);
+    bool m_parityDone = false;
 
     MeshLibrary m_meshes;
     TextureLibrary m_textures;
@@ -164,6 +176,8 @@ private:
     Shader m_skyShader;
     Shader m_lineShader;
     Shader m_blitShader;
+    std::shared_ptr<vk::Context> m_vkContext;   // shared Vulkan device (raster backend + path tracer)
+    std::unique_ptr<VulkanRaster> m_vkRaster;
     std::unique_ptr<PathTracer> m_pathTracer;
 
     uint32_t m_emptyVao = 0;

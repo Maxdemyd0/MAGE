@@ -20,6 +20,12 @@ const char* kDeviceExtensions[] = {
 
 // Lists the required extensions a device lacks (empty = all present); 'portability' is set for
 // VK_KHR_portability_subset devices (MoltenVK: Vulkan on top of Metal, which has no ray query).
+bool HasExtension(const std::vector<VkExtensionProperties>& props, const char* name) {
+    for (const auto& p : props)
+        if (std::strcmp(p.extensionName, name) == 0) return true;
+    return false;
+}
+
 std::string MissingExtensions(VkPhysicalDevice pd, bool& portability) {
     uint32_t count = 0;
     vkEnumerateDeviceExtensionProperties(pd, nullptr, &count, nullptr);
@@ -39,7 +45,7 @@ std::string MissingExtensions(VkPhysicalDevice pd, bool& portability) {
 }
 } // namespace
 
-bool Context::Init(std::string& error) {
+bool Context::Init(std::string& error, const InitOptions& options) {
     if (volkInitialize() != VK_SUCCESS) {
         error = "Vulkan loader (vulkan-1) not found";
         return false;
@@ -68,10 +74,10 @@ bool Context::Init(std::string& error) {
     app.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
+    std::vector<const char*> instanceExtensions;
 #if defined(__APPLE__)
     // MoltenVK only shows its devices to instances that opt in to portability enumeration. They still
     // lack ray queries, so this makes the failure an explained capability message instead of "no device".
-    std::vector<const char*> instanceExtensions;
     {
         uint32_t n = 0;
         vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
@@ -83,9 +89,10 @@ bool Context::Init(std::string& error) {
                 ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
             }
     }
+#endif
+    for (const std::string& e : options.instanceExtensions) instanceExtensions.push_back(e.c_str());
     ici.enabledExtensionCount = static_cast<uint32_t>(instanceExtensions.size());
     ici.ppEnabledExtensionNames = instanceExtensions.data();
-#endif
     ici.enabledLayerCount = static_cast<uint32_t>(layers.size());
     ici.ppEnabledLayerNames = layers.data();
     if (vkCreateInstance(&ici, nullptr, &instance) != VK_SUCCESS) {
@@ -94,38 +101,55 @@ bool Context::Init(std::string& error) {
     }
     volkLoadInstance(instance);
 
-    // Pick a GPU with hardware ray queries (prefer discrete).
+    // Pick a GPU (prefer discrete; ray-query capable ones win when ray tracing is wanted).
+    const bool wantRt = options.rayTracing != RayTracing::Off;
     uint32_t deviceCount = 0;
     vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
     std::vector<VkPhysicalDevice> devices(deviceCount);
     vkEnumeratePhysicalDevices(instance, &deviceCount, devices.data());
     int64_t bestScore = -1;
+    bool bestRt = false;
     for (VkPhysicalDevice pd : devices) {
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(pd, &props);
         bool portability = false;
         if (props.apiVersion < VK_API_VERSION_1_2) {
-            Log::Info("Vulkan device '{}' skipped for ray tracing: API {}.{} (1.2 required)", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
+            Log::Info("Vulkan device '{}' skipped: API {}.{} (1.2 required)", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
             continue;
         }
-        if (const std::string missing = MissingExtensions(pd, portability); !missing.empty()) {
-            Log::Info("Vulkan device '{}' skipped for ray tracing: missing {}{}", props.deviceName, missing,
-                      portability ? " (portability layer such as MoltenVK: Metal has no hardware ray query; the OpenGL raster renderer is used)" : "");
-            continue;
+        std::vector<VkExtensionProperties> exts;
+        {
+            uint32_t n = 0;
+            vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr);
+            exts.resize(n);
+            vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, exts.data());
         }
+        const std::string missing = MissingExtensions(pd, portability);
 
         VkPhysicalDeviceRayQueryFeaturesKHR rq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
         VkPhysicalDeviceAccelerationStructureFeaturesKHR as{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &rq};
-        VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &as};
+        VkPhysicalDeviceDynamicRenderingFeaturesKHR dr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR, &as};
+        VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &dr};
         VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12};
         vkGetPhysicalDeviceFeatures2(pd, &f2);
-        if (!rq.rayQuery || !as.accelerationStructure || !v12.bufferDeviceAddress || !v12.shaderSampledImageArrayNonUniformIndexing ||
-            props.limits.maxPerStageDescriptorSamplers < 1100 || props.limits.maxPerStageDescriptorSampledImages < 1100 ||
-            !f2.features.shaderStorageImageArrayDynamicIndexing || !f2.features.shaderSampledImageArrayDynamicIndexing) {
-            Log::Info("Vulkan device '{}' skipped for ray tracing: a required feature or limit is missing (rayQuery {}, accelerationStructure {}, bufferDeviceAddress {}, "
-                      "descriptor indexing {}, sampled-image limit {})", props.deviceName, rq.rayQuery, as.accelerationStructure, v12.bufferDeviceAddress,
-                      v12.shaderSampledImageArrayNonUniformIndexing, props.limits.maxPerStageDescriptorSampledImages);
+        const bool descriptorLimits = props.limits.maxPerStageDescriptorSamplers >= 1100 && props.limits.maxPerStageDescriptorSampledImages >= 1100;
+        const bool rtOk = wantRt && missing.empty() && rq.rayQuery && as.accelerationStructure && v12.bufferDeviceAddress &&
+                          v12.shaderSampledImageArrayNonUniformIndexing && descriptorLimits &&
+                          f2.features.shaderStorageImageArrayDynamicIndexing && f2.features.shaderSampledImageArrayDynamicIndexing;
+        if (options.rayTracing == RayTracing::Required && !rtOk) {
+            Log::Info("Vulkan device '{}' skipped for ray tracing: {}{}", props.deviceName,
+                      missing.empty() ? std::string("a required feature or limit is missing") : "missing " + missing,
+                      portability ? " (portability layer such as MoltenVK: Metal has no hardware ray query; the raster renderer runs without it)" : "");
             continue;
+        }
+        if (options.graphics) {
+            const bool ok = HasExtension(exts, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) && dr.dynamicRendering && v12.bufferDeviceAddress &&
+                            f2.features.multiDrawIndirect && f2.features.drawIndirectFirstInstance &&
+                            (!options.swapchain || HasExtension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME));
+            if (!ok) {
+                Log::Info("Vulkan device '{}' skipped for raster: dynamic rendering / multi-draw indirect / swapchain missing", props.deviceName);
+                continue;
+            }
         }
 
         uint32_t qfCount = 0;
@@ -133,8 +157,13 @@ bool Context::Init(std::string& error) {
         std::vector<VkQueueFamilyProperties> qfs(qfCount);
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &qfCount, qfs.data());
         int family = -1;
-        for (uint32_t i = 0; i < qfCount; ++i)
-            if ((qfs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && qfs[i].timestampValidBits > 0) { family = static_cast<int>(i); break; }
+        for (uint32_t i = 0; i < qfCount; ++i) {
+            const VkQueueFlags need = VK_QUEUE_COMPUTE_BIT | (options.graphics ? VK_QUEUE_GRAPHICS_BIT : 0);
+            if ((qfs[i].queueFlags & need) != need || qfs[i].timestampValidBits == 0) continue;
+            if (options.swapchain && options.presentationSupport && !options.presentationSupport(instance, pd, i)) continue;
+            family = static_cast<int>(i);
+            break;
+        }
         if (family < 0) continue;
 
         // Discrete GPUs first, then the one with the most memory (the enumeration order is arbitrary).
@@ -143,38 +172,76 @@ bool Context::Init(std::string& error) {
         VkDeviceSize vram = 0;
         for (uint32_t i = 0; i < memory.memoryHeapCount; ++i)
             if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram = std::max(vram, memory.memoryHeaps[i].size);
-        const int64_t score = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? int64_t{1} << 48 : 0) + static_cast<int64_t>(vram >> 20) + 1;
+        const int64_t score = (rtOk ? int64_t{1} << 50 : 0) + (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? int64_t{1} << 48 : 0) +
+                              static_cast<int64_t>(vram >> 20) + 1;
         if (score > bestScore) {
             bestScore = score;
+            bestRt = rtOk;
             physicalDevice = pd;
             queueFamily = static_cast<uint32_t>(family);
             deviceName = props.deviceName;
             timestampPeriodNs = props.limits.timestampPeriod;
+            apiVersion = props.apiVersion;
+            minUniformAlignment = props.limits.minUniformBufferOffsetAlignment;
+            minStorageAlignment = props.limits.minStorageBufferOffsetAlignment;
+            maxAnisotropy = props.limits.maxSamplerAnisotropy;
         }
     }
     if (!physicalDevice) {
-        error = "no GPU with VK_KHR_ray_query + VK_KHR_acceleration_structure found";
+        error = options.graphics ? "no GPU with dynamic rendering, multi-draw indirect and a graphics queue found"
+                                 : "no GPU with VK_KHR_ray_query + VK_KHR_acceleration_structure found";
         Shutdown();
         return false;
     }
+    rayTracing = bestRt;
+    graphics = options.graphics;
+    swapchain = options.swapchain;
+    validation = !layers.empty();
 
-    VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
-    VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &asProps};
-    vkGetPhysicalDeviceProperties2(physicalDevice, &props2);
-    scratchAlignment = asProps.minAccelerationStructureScratchOffsetAlignment;
+    if (rayTracing) {
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+        VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &asProps};
+        vkGetPhysicalDeviceProperties2(physicalDevice, &props2);
+        scratchAlignment = asProps.minAccelerationStructureScratchOffsetAlignment;
+    }
 
-    // Device with ray query + acceleration structures + buffer device addresses.
+    // Device: optional ray query + acceleration structures, optional dynamic rendering, buffer device addresses.
     VkPhysicalDeviceRayQueryFeaturesKHR rq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     rq.rayQuery = VK_TRUE;
     VkPhysicalDeviceAccelerationStructureFeaturesKHR as{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &rq};
     as.accelerationStructure = VK_TRUE;
-    VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &as};
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR dr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+    dr.dynamicRendering = VK_TRUE;
+    VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     v12.bufferDeviceAddress = VK_TRUE;
     v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    v12.descriptorIndexing = VK_TRUE;
+    v12.runtimeDescriptorArray = VK_TRUE;
+    v12.descriptorBindingPartiallyBound = VK_TRUE;
+    v12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+    v12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+    // Chain: f2 -> v12 -> [dr] -> [as -> rq]
+    void* tail = nullptr;
+    if (rayTracing) tail = &as;
+    if (graphics) { dr.pNext = tail; tail = &dr; }
+    v12.pNext = tail;
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12};
-    f2.features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
-    f2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    if (rayTracing) {
+        f2.features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
+        f2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    }
+    if (graphics) {
+        f2.features.multiDrawIndirect = VK_TRUE;
+        f2.features.drawIndirectFirstInstance = VK_TRUE;
+        f2.features.samplerAnisotropy = VK_TRUE;
+        f2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    }
     f2.features.shaderInt64 = VK_FALSE;
+
+    std::vector<const char*> deviceExtensions;
+    if (rayTracing) deviceExtensions.assign(std::begin(kDeviceExtensions), std::end(kDeviceExtensions));
+    if (graphics) deviceExtensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+    if (swapchain) deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -184,8 +251,8 @@ bool Context::Init(std::string& error) {
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = static_cast<uint32_t>(std::size(kDeviceExtensions));
-    dci.ppEnabledExtensionNames = kDeviceExtensions;
+    dci.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
+    dci.ppEnabledExtensionNames = deviceExtensions.data();
     if (vkCreateDevice(physicalDevice, &dci, nullptr, &device) != VK_SUCCESS) {
         error = "vkCreateDevice failed";
         Shutdown();
@@ -215,8 +282,8 @@ bool Context::Init(std::string& error) {
     pci.queueFamilyIndex = queueFamily;
     vkCreateCommandPool(device, &pci, nullptr, &commandPool);
 
-    Log::Info("Vulkan ray tracing device: {} (scratch alignment {}){}", deviceName, scratchAlignment,
-              layers.empty() ? "" : " [validation]");
+    Log::Info("Vulkan device: {} (ray tracing {}, graphics {}, swapchain {}){}", deviceName, rayTracing ? "on" : "off", graphics ? "on" : "off",
+              swapchain ? "on" : "off", layers.empty() ? "" : " [validation]");
     return true;
 }
 
@@ -233,6 +300,7 @@ void Context::Shutdown() {
     device = VK_NULL_HANDLE;
     instance = VK_NULL_HANDLE;
     physicalDevice = VK_NULL_HANDLE;
+    rayTracing = graphics = swapchain = false;
 }
 
 Buffer Context::CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, MemoryKind kind, VkDeviceSize alignment) {

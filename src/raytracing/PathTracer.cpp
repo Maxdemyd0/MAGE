@@ -30,7 +30,7 @@ struct PathTracer::Impl {
 };
 PathTracer::PathTracer() : m(std::make_unique<Impl>()) { m->stats.error = "engine built with MAGE_ENABLE_VULKAN_RT=OFF"; }
 PathTracer::~PathTracer() = default;
-bool PathTracer::Init(const std::filesystem::path&, const MeshLibrary&, const TextureLibrary&) { return false; }
+bool PathTracer::Init(const std::filesystem::path&, const MeshLibrary&, const TextureLibrary&, vk::Context*) { return false; }
 void PathTracer::Shutdown() {}
 bool PathTracer::Available() const { return false; }
 uint32_t PathTracer::Render(const std::vector<DrawCommand>&, const Camera&, const LightingSettings&, int, int) { return 0; }
@@ -179,7 +179,9 @@ struct FrameSlot {
 };
 
 struct PathTracer::Impl {
-    vk::Context ctx;
+    vk::Context ownCtx;
+    vk::Context* ctx = &ownCtx;   // the shared device when the raster renderer supplied one
+    bool ownsContext = true;
     PathTracerStats stats;
     bool ready = false;
     const EnvRenderSettings* environment = nullptr;
@@ -256,7 +258,7 @@ struct PathTracer::Impl {
 };
 
 bool PathTracer::Impl::CreatePipelines(const std::filesystem::path& shaderDir) {
-    VkDevice dev = ctx.device;
+    VkDevice dev = ctx->device;
 
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     auto add = [&](uint32_t binding, VkDescriptorType type, uint32_t count = 1) {
@@ -346,26 +348,26 @@ bool PathTracer::Impl::CreatePipelines(const std::filesystem::path& shaderDir) {
 }
 
 void PathTracer::Impl::DestroyGeometry() {
-    for (auto& as : blas) ctx.DestroyAccelerationStructure(as);
+    for (auto& as : blas) ctx->DestroyAccelerationStructure(as);
     blas.clear();
     meshTriangles.clear();
     meshRanges.clear();
     meshExtents.clear();
-    for (vk::Buffer* b : {&vertices, &indices, &meshTable}) ctx.DestroyBuffer(*b);
+    for (vk::Buffer* b : {&vertices, &indices, &meshTable}) ctx->DestroyBuffer(*b);
 }
 
 // Uploads textures added since the last call. The GPU must be idle.
 void PathTracer::Impl::UploadTextures() {
     for (size_t i = textures.size(); i < textureLibrary->Count(); ++i) {
         const Texture& t = *textureLibrary->Get(static_cast<TextureHandle>(i));
-        vk::Image img = ctx.CreateTexture(static_cast<uint32_t>(t.mips[0].width), static_cast<uint32_t>(t.mips[0].height),
+        vk::Image img = ctx->CreateTexture(static_cast<uint32_t>(t.mips[0].width), static_cast<uint32_t>(t.mips[0].height),
                                           static_cast<uint32_t>(t.mips.size()), t.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM);
         size_t total = 0;
         for (const TextureMip& m : t.mips) total += m.rgba.size();
-        vk::Buffer staging = ctx.CreateBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, vk::MemoryKind::Upload);
+        vk::Buffer staging = ctx->CreateBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, vk::MemoryKind::Upload);
         if (!img.image || !staging.mapped) { // out of memory: show white instead
-            ctx.DestroyImage(img);
-            ctx.DestroyBuffer(staging);
+            ctx->DestroyImage(img);
+            ctx->DestroyBuffer(staging);
             textures.push_back(vk::Image{});
             continue;
         }
@@ -381,7 +383,7 @@ void PathTracer::Impl::UploadTextures() {
             copies.push_back(c);
             offset += m.rgba.size();
         }
-        vmaFlushAllocation(ctx.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
+        vmaFlushAllocation(ctx->allocator, staging.allocation, 0, VK_WHOLE_SIZE);
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -389,7 +391,7 @@ void PathTracer::Impl::UploadTextures() {
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = img.image;
         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, static_cast<uint32_t>(t.mips.size()), 0, 1};
-        VkCommandBuffer c = ctx.BeginOneShot();
+        VkCommandBuffer c = ctx->BeginOneShot();
         vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
         vkCmdCopyBufferToImage(c, staging.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(copies.size()), copies.data());
         b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -397,8 +399,8 @@ void PathTracer::Impl::UploadTextures() {
         b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-        ctx.EndOneShot(c);
-        ctx.DestroyBuffer(staging);
+        ctx->EndOneShot(c);
+        ctx->DestroyBuffer(staging);
         textures.push_back(img);
     }
     // Unused array slots point at the white texture, so every descriptor stays valid.
@@ -409,7 +411,7 @@ void PathTracer::Impl::UploadTextures() {
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, slot.descriptorSet, 24, 0,
                                static_cast<uint32_t>(infos.size()), VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
         w.pImageInfo = infos.data();
-        vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+        vkUpdateDescriptorSets(ctx->device, 1, &w, 0, nullptr);
     }
 }
 
@@ -451,9 +453,9 @@ bool PathTracer::Impl::BuildGeometry(const MeshLibrary& meshes) {
     }
 
     const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    vertices = ctx.CreateBuffer(vertexData.size() * 4, geomUsage, vk::MemoryKind::Upload);
-    indices = ctx.CreateBuffer(indexData.size() * 4, geomUsage, vk::MemoryKind::Upload);
-    meshTable = ctx.CreateBuffer(table.size() * sizeof(glm::uvec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    vertices = ctx->CreateBuffer(vertexData.size() * 4, geomUsage, vk::MemoryKind::Upload);
+    indices = ctx->CreateBuffer(indexData.size() * 4, geomUsage, vk::MemoryKind::Upload);
+    meshTable = ctx->CreateBuffer(table.size() * sizeof(glm::uvec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     std::memcpy(vertices.mapped, vertexData.data(), vertexData.size() * 4);
     std::memcpy(indices.mapped, indexData.data(), indexData.size() * 4);
     std::memcpy(meshTable.mapped, table.data(), table.size() * sizeof(glm::uvec4));
@@ -485,29 +487,29 @@ bool PathTracer::Impl::BuildGeometry(const MeshLibrary& meshes) {
         build.pGeometries = &geometry;
         const uint32_t primitives = t.z / 3;
         VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-        vkGetAccelerationStructureBuildSizesKHR(ctx.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build, &primitives, &sizes);
+        vkGetAccelerationStructureBuildSizesKHR(ctx->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build, &primitives, &sizes);
 
         vk::AccelerationStructure& as = blas[h];
-        as.storage = ctx.CreateBuffer(sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, vk::MemoryKind::GpuOnly);
+        as.storage = ctx->CreateBuffer(sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, vk::MemoryKind::GpuOnly);
         VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
         ci.buffer = as.storage.buffer;
         ci.size = sizes.accelerationStructureSize;
         ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        vkCreateAccelerationStructureKHR(ctx.device, &ci, nullptr, &as.handle);
+        vkCreateAccelerationStructureKHR(ctx->device, &ci, nullptr, &as.handle);
 
-        vk::Buffer scratch = ctx.CreateBuffer(sizes.buildScratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly, ctx.scratchAlignment);
+        vk::Buffer scratch = ctx->CreateBuffer(sizes.buildScratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly, ctx->scratchAlignment);
         build.dstAccelerationStructure = as.handle;
         build.scratchData.deviceAddress = scratch.address;
         VkAccelerationStructureBuildRangeInfoKHR range{primitives, 0, 0, 0};
         const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
-        VkCommandBuffer c = ctx.BeginOneShot();
+        VkCommandBuffer c = ctx->BeginOneShot();
         vkCmdBuildAccelerationStructuresKHR(c, 1, &build, &ranges);
-        ctx.EndOneShot(c);
-        ctx.DestroyBuffer(scratch);
+        ctx->EndOneShot(c);
+        ctx->DestroyBuffer(scratch);
 
         VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
         ai.accelerationStructure = as.handle;
-        as.address = vkGetAccelerationStructureDeviceAddressKHR(ctx.device, &ai);
+        as.address = vkGetAccelerationStructureDeviceAddressKHR(ctx->device, &ai);
     }
     builtMeshes = meshCount;
     Log::Info("Path tracer: built {} BLAS ({} triangles)", meshCount, indexData.size() / 3);
@@ -516,11 +518,11 @@ bool PathTracer::Impl::BuildGeometry(const MeshLibrary& meshes) {
 
 // Atmosphere LUTs (fixed size) + the persistent auto-exposure buffer.
 void PathTracer::Impl::CreateLuts() {
-    for (int i = 0; i < 3; ++i) luts[i] = ctx.CreateImage(kLutSizes[i][0], kLutSizes[i][1], VK_FORMAT_R16G16B16A16_SFLOAT);
-    exposure = ctx.CreateBuffer(kExposureBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+    for (int i = 0; i < 3; ++i) luts[i] = ctx->CreateImage(kLutSizes[i][0], kLutSizes[i][1], VK_FORMAT_R16G16B16A16_SFLOAT);
+    exposure = ctx->CreateBuffer(kExposureBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                 vk::MemoryKind::GpuOnly);
-    VkCommandBuffer c = ctx.BeginOneShot();
+    VkCommandBuffer c = ctx->BeginOneShot();
     const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     for (const vk::Image& img : luts) {
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -535,57 +537,57 @@ void PathTracer::Impl::CreateLuts() {
         vkCmdClearColorImage(c, img.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
     }
     vkCmdFillBuffer(c, exposure.buffer, 0, VK_WHOLE_SIZE, 0);
-    ctx.EndOneShot(c);
+    ctx->EndOneShot(c);
 }
 
 void PathTracer::Impl::CreateSlot(FrameSlot& slot) {
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    ai.commandPool = ctx.commandPool;
+    ai.commandPool = ctx->commandPool;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
-    vkAllocateCommandBuffers(ctx.device, &ai, &slot.cmd);
+    vkAllocateCommandBuffers(ctx->device, &ai, &slot.cmd);
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    vkCreateFence(ctx.device, &fci, nullptr, &slot.fence);
+    vkCreateFence(ctx->device, &fci, nullptr, &slot.fence);
     VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
     qci.queryCount = 2;
-    vkCreateQueryPool(ctx.device, &qci, nullptr, &slot.queries);
+    vkCreateQueryPool(ctx->device, &qci, nullptr, &slot.queries);
     VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dsai.descriptorPool = descriptorPool;
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &setLayout;
-    vkAllocateDescriptorSets(ctx.device, &dsai, &slot.descriptorSet);
-    slot.ubo = ctx.CreateBuffer(sizeof(FrameUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
-    slot.statsReadback = ctx.CreateBuffer(16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
-    slot.skinnedVertices = ctx.CreateBuffer(1 << 16, kSkinnedVertexUsage, vk::MemoryKind::Upload);
-    slot.envField = ctx.CreateBuffer(128 * 128 * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    vkAllocateDescriptorSets(ctx->device, &dsai, &slot.descriptorSet);
+    slot.ubo = ctx->CreateBuffer(sizeof(FrameUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
+    slot.statsReadback = ctx->CreateBuffer(16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
+    slot.skinnedVertices = ctx->CreateBuffer(1 << 16, kSkinnedVertexUsage, vk::MemoryKind::Upload);
+    slot.envField = ctx->CreateBuffer(128 * 128 * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     std::memset(slot.envField.mapped, 0, 128 * 128 * sizeof(glm::vec4));
     EnsureInstanceCapacity(slot, 1024);
 }
 
 void PathTracer::Impl::DestroySlot(FrameSlot& slot) {
-    ctx.DestroyAccelerationStructure(slot.tlas);
-    for (auto& [id, b] : slot.skinned) ctx.DestroyAccelerationStructure(b.as);
+    ctx->DestroyAccelerationStructure(slot.tlas);
+    for (auto& [id, b] : slot.skinned) ctx->DestroyAccelerationStructure(b.as);
     for (vk::Buffer* b : {&slot.envField, &slot.skinnedVertices, &slot.skinnedScratch, &slot.tlasScratch, &slot.instanceBuffer, &slot.instanceData, &slot.lights, &slot.ubo, &slot.readback, &slot.statsReadback})
-        ctx.DestroyBuffer(*b);
-    if (slot.fence) vkDestroyFence(ctx.device, slot.fence, nullptr);
-    if (slot.queries) vkDestroyQueryPool(ctx.device, slot.queries, nullptr);
+        ctx->DestroyBuffer(*b);
+    if (slot.fence) vkDestroyFence(ctx->device, slot.fence, nullptr);
+    if (slot.queries) vkDestroyQueryPool(ctx->device, slot.queries, nullptr);
     slot = FrameSlot{};
 }
 
 void PathTracer::Impl::EnsureInstanceCapacity(FrameSlot& slot, uint32_t count) {
     if (count <= slot.instanceCapacity && slot.tlas.handle) return;
     const uint32_t capacity = std::max(count * 2, 1024u);
-    ctx.DestroyAccelerationStructure(slot.tlas);
-    ctx.DestroyBuffer(slot.tlasScratch);
-    ctx.DestroyBuffer(slot.instanceBuffer);
-    ctx.DestroyBuffer(slot.instanceData);
-    ctx.DestroyBuffer(slot.lights);
+    ctx->DestroyAccelerationStructure(slot.tlas);
+    ctx->DestroyBuffer(slot.tlasScratch);
+    ctx->DestroyBuffer(slot.instanceBuffer);
+    ctx->DestroyBuffer(slot.instanceData);
+    ctx->DestroyBuffer(slot.lights);
 
-    slot.instanceBuffer = ctx.CreateBuffer(capacity * sizeof(VkAccelerationStructureInstanceKHR),
+    slot.instanceBuffer = ctx->CreateBuffer(capacity * sizeof(VkAccelerationStructureInstanceKHR),
                                            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, vk::MemoryKind::Upload);
-    slot.instanceData = ctx.CreateBuffer(capacity * sizeof(GpuInstance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
-    slot.lights = ctx.CreateBuffer(capacity * sizeof(GpuLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    slot.instanceData = ctx->CreateBuffer(capacity * sizeof(GpuInstance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+    slot.lights = ctx->CreateBuffer(capacity * sizeof(GpuLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
 
     VkAccelerationStructureGeometryKHR geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
@@ -597,15 +599,15 @@ void PathTracer::Impl::EnsureInstanceCapacity(FrameSlot& slot, uint32_t count) {
     build.geometryCount = 1;
     build.pGeometries = &geometry;
     VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-    vkGetAccelerationStructureBuildSizesKHR(ctx.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build, &capacity, &sizes);
+    vkGetAccelerationStructureBuildSizesKHR(ctx->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &build, &capacity, &sizes);
 
-    slot.tlas.storage = ctx.CreateBuffer(sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, vk::MemoryKind::GpuOnly);
+    slot.tlas.storage = ctx->CreateBuffer(sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, vk::MemoryKind::GpuOnly);
     VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
     ci.buffer = slot.tlas.storage.buffer;
     ci.size = sizes.accelerationStructureSize;
     ci.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-    vkCreateAccelerationStructureKHR(ctx.device, &ci, nullptr, &slot.tlas.handle);
-    slot.tlasScratch = ctx.CreateBuffer(sizes.buildScratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly, ctx.scratchAlignment);
+    vkCreateAccelerationStructureKHR(ctx->device, &ci, nullptr, &slot.tlas.handle);
+    slot.tlasScratch = ctx->CreateBuffer(sizes.buildScratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly, ctx->scratchAlignment);
     slot.instanceCapacity = capacity;
     WriteSceneDescriptors(slot);
 }
@@ -631,17 +633,17 @@ void PathTracer::Impl::WriteSceneDescriptors(FrameSlot& slot) {
                          bufferBindings[i] == 5 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
         writes[i + 1].pBufferInfo = &bufferInfos[i];
     }
-    vkUpdateDescriptorSets(ctx.device, 10, writes, 0, nullptr);
+    vkUpdateDescriptorSets(ctx->device, 10, writes, 0, nullptr);
 }
 
 void PathTracer::Impl::DestroyTargets() {
     for (vk::Image* img : {&targets.noisy, &targets.albedo, &targets.emission, &targets.guide, &targets.output, &targets.hdr})
-        ctx.DestroyImage(*img);
+        ctx->DestroyImage(*img);
     for (int i = 0; i < 2; ++i)
         for (vk::Image* img : {&targets.normal[i], &targets.position[i], &targets.historyColor[i], &targets.historyMoments[i], &targets.filter[i]})
-            ctx.DestroyImage(*img);
-    for (vk::Image& img : targets.bloom) ctx.DestroyImage(img);
-    for (FrameSlot& slot : slots) ctx.DestroyBuffer(slot.readback);
+            ctx->DestroyImage(*img);
+    for (vk::Image& img : targets.bloom) ctx->DestroyImage(img);
+    for (FrameSlot& slot : slots) ctx->DestroyBuffer(slot.readback);
 }
 
 void PathTracer::Impl::RecreateTargets(uint32_t w, uint32_t h) {
@@ -649,26 +651,26 @@ void PathTracer::Impl::RecreateTargets(uint32_t w, uint32_t h) {
     DestroyTargets();
     width = w;
     height = h;
-    targets.noisy = ctx.CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
-    targets.albedo = ctx.CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
-    targets.emission = ctx.CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
-    targets.guide = ctx.CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
-    targets.output = ctx.CreateImage(w, h, VK_FORMAT_R8G8B8A8_UNORM);
-    targets.hdr = ctx.CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+    targets.noisy = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+    targets.albedo = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+    targets.emission = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+    targets.guide = ctx->CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
+    targets.output = ctx->CreateImage(w, h, VK_FORMAT_R8G8B8A8_UNORM);
+    targets.hdr = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
     for (int i = 0; i < 2; ++i) {
-        targets.normal[i] = ctx.CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
-        targets.position[i] = ctx.CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
-        targets.historyColor[i] = ctx.CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
-        targets.historyMoments[i] = ctx.CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
-        targets.filter[i] = ctx.CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+        targets.normal[i] = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+        targets.position[i] = ctx->CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
+        targets.historyColor[i] = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+        targets.historyMoments[i] = ctx->CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
+        targets.filter[i] = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
     for (int i = 0; i < kBloomLevels; ++i)
-        targets.bloom[i] = ctx.CreateImage(std::max(1u, w >> (i + 1)), std::max(1u, h >> (i + 1)), VK_FORMAT_R16G16B16A16_SFLOAT);
+        targets.bloom[i] = ctx->CreateImage(std::max(1u, w >> (i + 1)), std::max(1u, h >> (i + 1)), VK_FORMAT_R16G16B16A16_SFLOAT);
     for (FrameSlot& slot : slots)
-        slot.readback = ctx.CreateBuffer(static_cast<VkDeviceSize>(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
+        slot.readback = ctx->CreateBuffer(static_cast<VkDeviceSize>(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::MemoryKind::Readback);
 
     // UNDEFINED -> GENERAL and clear everything to zero.
-    VkCommandBuffer c = ctx.BeginOneShot();
+    VkCommandBuffer c = ctx->BeginOneShot();
     std::vector<VkImage> all = {targets.noisy.image, targets.albedo.image, targets.emission.image, targets.guide.image,
                                 targets.output.image, targets.hdr.image};
     for (int i = 0; i < 2; ++i)
@@ -691,7 +693,7 @@ void PathTracer::Impl::RecreateTargets(uint32_t w, uint32_t h) {
                          static_cast<uint32_t>(barriers.size()), barriers.data());
     const VkClearColorValue zero{};
     for (VkImage img : all) vkCmdClearColorImage(c, img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
-    ctx.EndOneShot(c);
+    ctx->EndOneShot(c);
 
     for (FrameSlot& slot : slots) WriteImageDescriptors(slot.descriptorSet);
     resetRequested = true;
@@ -733,11 +735,11 @@ void PathTracer::Impl::WriteImageDescriptors(VkDescriptorSet set) {
     write(21, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lutSampled);
     write(22, kBloomLevels, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, bloomStorage);
     write(23, kBloomLevels, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, bloomSampled);
-    vkUpdateDescriptorSets(ctx.device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    vkUpdateDescriptorSets(ctx->device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
 void PathTracer::Impl::WaitIdle() {
-    vkDeviceWaitIdle(ctx.device);
+    vkDeviceWaitIdle(ctx->device);
     CollectFinished();
 }
 
@@ -747,15 +749,15 @@ void PathTracer::Impl::CollectFinished() {
         FrameSlot* oldest = nullptr;
         for (FrameSlot& slot : slots)
             if (slot.inFlight && (!oldest || slot.sequence < oldest->sequence)) oldest = &slot;
-        if (!oldest || vkGetFenceStatus(ctx.device, oldest->fence) != VK_SUCCESS) return;
+        if (!oldest || vkGetFenceStatus(ctx->device, oldest->fence) != VK_SUCCESS) return;
         oldest->inFlight = false;
         stats.latencyMs = std::chrono::duration<double, std::milli>(Clock::now() - oldest->submitTime).count();
         uint64_t timestamps[2] = {};
-        if (vkGetQueryPoolResults(ctx.device, oldest->queries, 0, 2, sizeof(timestamps), timestamps, sizeof(uint64_t),
+        if (vkGetQueryPoolResults(ctx->device, oldest->queries, 0, 2, sizeof(timestamps), timestamps, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-            stats.gpuMs = static_cast<double>(timestamps[1] - timestamps[0]) * ctx.timestampPeriodNs * 1e-6;
+            stats.gpuMs = static_cast<double>(timestamps[1] - timestamps[0]) * ctx->timestampPeriodNs * 1e-6;
         if (oldest->statsReadback.mapped) {
-            vmaInvalidateAllocation(ctx.allocator, oldest->statsReadback.allocation, 0, VK_WHOLE_SIZE);
+            vmaInvalidateAllocation(ctx->allocator, oldest->statsReadback.allocation, 0, VK_WHOLE_SIZE);
             float values[4];
             std::memcpy(values, oldest->statsReadback.mapped, sizeof(values));
             stats.ev100 = values[1];
@@ -768,7 +770,7 @@ void PathTracer::Impl::CollectFinished() {
 void PathTracer::Impl::Display(FrameSlot& slot) {
     const auto start = Clock::now();
     using namespace gl;
-    vmaInvalidateAllocation(ctx.allocator, slot.readback.allocation, 0, VK_WHOLE_SIZE);
+    vmaInvalidateAllocation(ctx->allocator, slot.readback.allocation, 0, VK_WHOLE_SIZE);
     if (!glTexture) glGenTextures(1, &glTexture);
     glBindTexture(GL_TEXTURE_2D, glTexture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -802,15 +804,23 @@ void PathTracer::Impl::Display(FrameSlot& slot) {
 PathTracer::PathTracer() : m(std::make_unique<Impl>()) {}
 PathTracer::~PathTracer() { Shutdown(); }
 
-bool PathTracer::Init(const std::filesystem::path& shaderDirectory, const MeshLibrary& meshes, const TextureLibrary& textures) {
+bool PathTracer::Init(const std::filesystem::path& shaderDirectory, const MeshLibrary& meshes, const TextureLibrary& textures,
+                      vk::Context* shared) {
     m->meshLibrary = &meshes;
     m->textureLibrary = &textures;
     std::string error;
-    if (!m->ctx.Init(error)) {
+    if (shared) {
+        if (!shared->Valid() || !shared->rayTracing) {
+            m->stats.error = "the shared Vulkan device has no ray query support";
+            return false;
+        }
+        m->ctx = shared;
+        m->ownsContext = false;
+    } else if (!m->ctx->Init(error)) {
         m->stats.error = error;
         return false;
     }
-    m->stats.device = m->ctx.deviceName;
+    m->stats.device = m->ctx->deviceName;
     if (!m->CreatePipelines(shaderDirectory) || !m->BuildGeometry(meshes)) {
         Shutdown();
         return false;
@@ -820,21 +830,21 @@ bool PathTracer::Init(const std::filesystem::path& shaderDirectory, const MeshLi
     m->UploadTextures();
     m->ready = true;
     m->stats.available = true;
-    Log::Info("Path tracer ready on {} ({} frames in flight, physical sky + camera)", m->ctx.deviceName, kFramesInFlight);
+    Log::Info("Path tracer ready on {} ({} frames in flight, physical sky + camera)", m->ctx->deviceName, kFramesInFlight);
     return true;
 }
 
 void PathTracer::Shutdown() {
-    if (!m->ctx.Valid()) return;
-    vkDeviceWaitIdle(m->ctx.device);
-    VkDevice dev = m->ctx.device;
+    if (!m->ctx->Valid()) return;
+    vkDeviceWaitIdle(m->ctx->device);
+    VkDevice dev = m->ctx->device;
     m->DestroyTargets();
     for (FrameSlot& slot : m->slots) m->DestroySlot(slot);
     m->DestroyGeometry();
-    for (vk::Image& img : m->textures) m->ctx.DestroyImage(img);
+    for (vk::Image& img : m->textures) m->ctx->DestroyImage(img);
     m->textures.clear();
-    for (vk::Image& img : m->luts) m->ctx.DestroyImage(img);
-    m->ctx.DestroyBuffer(m->exposure);
+    for (vk::Image& img : m->luts) m->ctx->DestroyImage(img);
+    m->ctx->DestroyBuffer(m->exposure);
     for (VkPipeline& p : m->pipelines) {
         if (p) vkDestroyPipeline(dev, p, nullptr);
         p = VK_NULL_HANDLE;
@@ -849,7 +859,9 @@ void PathTracer::Shutdown() {
     m->pipelineLayout = VK_NULL_HANDLE;
     m->setLayout = VK_NULL_HANDLE;
     m->descriptorPool = VK_NULL_HANDLE;
-    m->ctx.Shutdown();
+    if (m->ownsContext) m->ctx->Shutdown();
+    m->ctx = &m->ownCtx;
+    m->ownsContext = true;
     if (m->glTexture && gl::glDeleteTextures) gl::glDeleteTextures(1, &m->glTexture);
     m->glTexture = 0;
     m->ready = false;
@@ -890,15 +902,15 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     size_t skinnedCount = 0;
     for (const DrawCommand& c : commands) if (c.skinned) skinnedCount += c.skinned->vertices->size();
     if (skinnedCount * sizeof(Vertex) > slot->skinnedVertices.size) {
-        s.ctx.DestroyBuffer(slot->skinnedVertices);
-        slot->skinnedVertices = s.ctx.CreateBuffer(skinnedCount * sizeof(Vertex) * 3 / 2, kSkinnedVertexUsage, vk::MemoryKind::Upload);
+        s.ctx->DestroyBuffer(slot->skinnedVertices);
+        slot->skinnedVertices = s.ctx->CreateBuffer(skinnedCount * sizeof(Vertex) * 3 / 2, kSkinnedVertexUsage, vk::MemoryKind::Upload);
         s.WriteSceneDescriptors(*slot);
     }
     struct SkinnedBuild { FrameSlot::SkinnedBlas* blas; VkAccelerationStructureGeometryKHR geometry; };
     std::vector<SkinnedBuild> skinnedBuilds;
     uint32_t skinnedOffset = 0;
     VkDeviceSize skinnedScratch = 0;
-    auto alignScratch = [&](VkDeviceSize v) { return (v + s.ctx.scratchAlignment - 1) / s.ctx.scratchAlignment * s.ctx.scratchAlignment; };
+    auto alignScratch = [&](VkDeviceSize v) { return (v + s.ctx->scratchAlignment - 1) / s.ctx->scratchAlignment * s.ctx->scratchAlignment; };
     auto* vkInstances = static_cast<VkAccelerationStructureInstanceKHR*>(slot->instanceBuffer.mapped);
     s.currentModels.clear();
     s.instanceScratch.clear();
@@ -930,23 +942,23 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
             tri.indexData.deviceAddress = s.indices.address + static_cast<VkDeviceAddress>(s.meshRanges[c.mesh].x) * 4;
             const uint32_t primitives = s.meshTriangles[c.mesh];
             if (!b.as.handle || b.vertexCount != verts.size() || b.primitives != primitives) {
-                s.ctx.DestroyAccelerationStructure(b.as);
+                s.ctx->DestroyAccelerationStructure(b.as);
                 VkAccelerationStructureBuildGeometryInfoKHR info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
                 info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
                 info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
                 info.geometryCount = 1;
                 info.pGeometries = &g;
                 VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-                vkGetAccelerationStructureBuildSizesKHR(s.ctx.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &primitives, &sizes);
-                b.as.storage = s.ctx.CreateBuffer(sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, vk::MemoryKind::GpuOnly);
+                vkGetAccelerationStructureBuildSizesKHR(s.ctx->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &primitives, &sizes);
+                b.as.storage = s.ctx->CreateBuffer(sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, vk::MemoryKind::GpuOnly);
                 VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
                 ci.buffer = b.as.storage.buffer;
                 ci.size = sizes.accelerationStructureSize;
                 ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-                vkCreateAccelerationStructureKHR(s.ctx.device, &ci, nullptr, &b.as.handle);
+                vkCreateAccelerationStructureKHR(s.ctx->device, &ci, nullptr, &b.as.handle);
                 VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
                 ai.accelerationStructure = b.as.handle;
-                b.as.address = vkGetAccelerationStructureDeviceAddressKHR(s.ctx.device, &ai);
+                b.as.address = vkGetAccelerationStructureDeviceAddressKHR(s.ctx->device, &ai);
                 b.scratchSize = sizes.buildScratchSize;
                 b.vertexCount = static_cast<uint32_t>(verts.size());
                 b.primitives = primitives;
@@ -1024,13 +1036,13 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
 
     for (auto it = slot->skinned.begin(); it != slot->skinned.end();) { // this slot is idle: safe to free
         if (it->second.lastUsed + 120 < s.submitted) {
-            s.ctx.DestroyAccelerationStructure(it->second.as);
+            s.ctx->DestroyAccelerationStructure(it->second.as);
             it = slot->skinned.erase(it);
         } else ++it;
     }
     if (skinnedScratch > slot->skinnedScratch.size) {
-        s.ctx.DestroyBuffer(slot->skinnedScratch);
-        slot->skinnedScratch = s.ctx.CreateBuffer(skinnedScratch * 3 / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly, s.ctx.scratchAlignment);
+        s.ctx->DestroyBuffer(slot->skinnedScratch);
+        slot->skinnedScratch = s.ctx->CreateBuffer(skinnedScratch * 3 / 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly, s.ctx->scratchAlignment);
     }
 
     Hasher materialHash;
@@ -1271,11 +1283,11 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, 1);
     vkEndCommandBuffer(cmd);
 
-    vkResetFences(s.ctx.device, 1, &slot->fence);
+    vkResetFences(s.ctx->device, 1, &slot->fence);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    if (vkQueueSubmit(s.ctx.queue, 1, &si, slot->fence) != VK_SUCCESS) {
+    if (vkQueueSubmit(s.ctx->queue, 1, &si, slot->fence) != VK_SUCCESS) {
         Log::Error("Path tracer: vkQueueSubmit failed - disabling");
         s.ready = false;
         return 0;

@@ -8,7 +8,9 @@
 #include <vk_mem_alloc.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace mage::vk {
 
@@ -35,9 +37,23 @@ struct AccelerationStructure {
 
 enum class MemoryKind { GpuOnly, Upload, Readback };
 
+// How the shared device is created. The default (RayTracing::Required, no graphics) is the headless
+// path tracer device; the raster renderer asks for graphics (+ optional swapchain) and treats ray queries
+// as optional so it also runs on GPUs / drivers without them (AMD pre-RDNA2, Intel, MoltenVK).
+enum class RayTracing { Required, Optional, Off };
+struct InitOptions {
+    RayTracing rayTracing = RayTracing::Required;
+    bool graphics = false;                       // graphics + compute queue, dynamic rendering, multi-draw indirect
+    bool swapchain = false;                      // VK_KHR_swapchain (needs instanceExtensions from the windowing system)
+    std::vector<std::string> instanceExtensions; // e.g. glfwGetRequiredInstanceExtensions
+    // Optional: can this queue family present to the window? (glfwGetPhysicalDevicePresentationSupport)
+    std::function<bool(VkInstance, VkPhysicalDevice, uint32_t)> presentationSupport;
+};
+
 class Context {
 public:
-    bool Init(std::string& error);
+    bool Init(std::string& error) { return Init(error, InitOptions{}); }
+    bool Init(std::string& error, const InitOptions& options);
     void Shutdown();
     bool Valid() const { return device != VK_NULL_HANDLE; }
 
@@ -61,6 +77,14 @@ public:
     std::string deviceName;
     float timestampPeriodNs = 1.0f;
     VkDeviceSize scratchAlignment = 256;
+    bool rayTracing = false;      // ray query + acceleration structures were enabled
+    bool graphics = false;        // graphics queue + dynamic rendering were enabled
+    bool swapchain = false;
+    bool validation = false;
+    uint32_t apiVersion = 0;
+    VkDeviceSize minUniformAlignment = 256;
+    VkDeviceSize minStorageAlignment = 16;
+    float maxAnisotropy = 1.0f;
 };
 
 } // namespace mage::vk

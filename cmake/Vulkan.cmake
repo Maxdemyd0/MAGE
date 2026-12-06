@@ -62,7 +62,7 @@ set(MAGE_VOLK_SOURCE "${volk_SOURCE_DIR}/volk.c")
 
 # ---- Shaders -----------------------------------------------------------------
 set(MAGE_SHADER_DIR "${CMAKE_SOURCE_DIR}/shaders")
-file(GLOB MAGE_SHADER_SOURCES CONFIGURE_DEPENDS "${MAGE_SHADER_DIR}/*.comp")
+file(GLOB MAGE_SHADER_SOURCES CONFIGURE_DEPENDS "${MAGE_SHADER_DIR}/*.comp" "${MAGE_SHADER_DIR}/*.vert" "${MAGE_SHADER_DIR}/*.frag")
 file(GLOB MAGE_SHADER_INCLUDES CONFIGURE_DEPENDS "${MAGE_SHADER_DIR}/*.glsl")
 set(MAGE_SPIRV_OUTPUTS "")
 foreach(src ${MAGE_SHADER_SOURCES})

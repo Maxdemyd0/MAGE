@@ -68,6 +68,8 @@ set(MAGE_ENGINE_SOURCES
     src/renderer/Renderer.h         src/renderer/Renderer.cpp
     src/renderer/PhysicsDebugRenderer.h src/renderer/PhysicsDebugRenderer.cpp
     src/raytracing/PathTracer.h     src/raytracing/PathTracer.cpp
+    src/renderer/vk/RenderGraph.h   src/renderer/vk/RenderGraph.cpp
+    src/renderer/vk/VulkanRaster.h  src/renderer/vk/VulkanRaster.cpp
     src/navigation/NavWorld.h       src/navigation/NavWorld.cpp
     src/physics/PhysicsWorld.h      src/physics/PhysicsWorld.cpp src/physics/CharacterPhysics.inl
     src/streaming/SectorStreamer.h  src/streaming/SectorStreamer.cpp
@@ -204,6 +206,8 @@ if(BUILD_TESTING)
     add_test(NAME audio_signal COMMAND MAGE_AudioSignalTests)
     mage_add_executable(MAGE_EnvironmentTests tests/EnvironmentTests.cpp)
     add_test(NAME environment COMMAND MAGE_EnvironmentTests)
+    mage_add_executable(MAGE_VulkanRasterTests tests/VulkanRasterTests.cpp)
+    add_test(NAME vulkan_raster COMMAND MAGE_VulkanRasterTests)
 endif()
 
 if(MSVC)

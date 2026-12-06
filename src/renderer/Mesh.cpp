@@ -167,17 +167,20 @@ MeshHandle MeshLibrary::Add(const std::string& name, const MeshData& data) {
     }
     mesh.bounds = AABB{mn, mx};
 
-    glGenVertexArrays(1, &mesh.vao);
-    glBindVertexArray(mesh.vao);
-    glGenBuffers(1, &mesh.vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.vertices.size() * sizeof(Vertex)), data.vertices.data(), GL_STATIC_DRAW);
-    glGenBuffers(1, &mesh.ibo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.indices.size() * sizeof(uint32_t)), data.indices.data(), GL_STATIC_DRAW);
+    // Without an OpenGL context (headless Vulkan raster, tests) the mesh only keeps its CPU copy.
+    if (glGenVertexArrays) {
+        glGenVertexArrays(1, &mesh.vao);
+        glBindVertexArray(mesh.vao);
+        glGenBuffers(1, &mesh.vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.vertices.size() * sizeof(Vertex)), data.vertices.data(), GL_STATIC_DRAW);
+        glGenBuffers(1, &mesh.ibo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.indices.size() * sizeof(uint32_t)), data.indices.data(), GL_STATIC_DRAW);
 
-    SetVertexLayout();
-    glBindVertexArray(0);
+        SetVertexLayout();
+        glBindVertexArray(0);
+    }
 
     const MeshHandle handle = static_cast<MeshHandle>(m_meshes.size());
     m_meshes.push_back(mesh);
@@ -201,6 +204,7 @@ const MeshData* MeshLibrary::GetData(MeshHandle handle) const {
 
 void MeshLibrary::Destroy() {
     for (Mesh& m : m_meshes) {
+        if (!glDeleteBuffers) break;
         if (m.ibo) glDeleteBuffers(1, &m.ibo);
         if (m.vbo) glDeleteBuffers(1, &m.vbo);
         if (m.vao) glDeleteVertexArrays(1, &m.vao);

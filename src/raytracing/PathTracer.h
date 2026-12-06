@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+namespace mage::vk { class Context; }
+
 namespace mage {
 
 class Camera;
@@ -98,7 +100,10 @@ public:
 
     // Builds acceleration structures for every mesh. Meshes and textures added later are picked up
     // automatically; both libraries must outlive the path tracer.
-    bool Init(const std::filesystem::path& shaderDirectory, const MeshLibrary& meshes, const TextureLibrary& textures);
+    // 'shared' (optional): the Vulkan device owned by the Renderer, shared with the raster backend. It must
+    // have been created with ray queries; null = the path tracer creates and owns its own device.
+    bool Init(const std::filesystem::path& shaderDirectory, const MeshLibrary& meshes, const TextureLibrary& textures,
+              vk::Context* shared = nullptr);
     void Shutdown();
     bool Available() const;
 

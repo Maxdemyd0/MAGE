@@ -6,12 +6,22 @@
 #include "core/Log.h"
 #include "renderer/EnvironmentRender.h"
 #include "renderer/EnvironmentShaders.h"
+#include "renderer/vk/VulkanRaster.h"
+#ifdef MAGE_HAS_VULKAN_RT
+#include "raytracing/VulkanContext.h"
+#endif
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
+
+#ifndef MAGE_HAS_VULKAN_RT
+namespace mage::vk { class Context {}; } // the Vulkan device type only exists in builds with Vulkan
+#endif
 
 namespace mage {
 
@@ -268,9 +278,92 @@ void main() { FragColor = vec4(texture(uImage, vUV).rgb, 1.0); }
 
 // ============================================================================ Lifetime
 
+namespace {
+void WriteBmpTopDown(const std::string& path, const std::vector<uint8_t>& rgba, int width, int height) {
+    std::vector<uint8_t> bgra(rgba.size());
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const size_t src = (static_cast<size_t>(height - 1 - y) * width + x) * 4; // BMP rows are bottom-up
+            const size_t dst = (static_cast<size_t>(y) * width + x) * 4;
+            bgra[dst] = rgba[src + 2]; bgra[dst + 1] = rgba[src + 1]; bgra[dst + 2] = rgba[src]; bgra[dst + 3] = 255;
+        }
+    uint8_t header[54] = {'B', 'M'};
+    auto put32 = [&](int offset, uint32_t v) { for (int i = 0; i < 4; ++i) header[offset + i] = static_cast<uint8_t>(v >> (8 * i)); };
+    put32(2, 54 + static_cast<uint32_t>(bgra.size()));
+    put32(10, 54);
+    put32(14, 40);
+    put32(18, static_cast<uint32_t>(width));
+    put32(22, static_cast<uint32_t>(height));
+    header[26] = 1;
+    header[28] = 32;
+    put32(34, static_cast<uint32_t>(bgra.size()));
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(bgra.data()), static_cast<std::streamsize>(bgra.size()));
+}
+} // namespace
+
+void Renderer::EndFrame(uint32_t targetFramebuffer) {
+    // GL / Vulkan parity capture (MAGE_VK_PARITY=<file prefix>): renders one frame with both backends, writes
+    // <prefix>_gl.bmp, <prefix>_vk.bmp and <prefix>_diff.bmp and logs the difference. Shadows are off for both
+    // (the Vulkan backend has none yet) so the comparison measures what is ported.
+    static const char* parityPrefix = std::getenv("MAGE_VK_PARITY");
+    const bool environmentPath = environment && environment->enabled;
+    if (!parityPrefix || m_parityDone || m_frameIndex < 20 || !VulkanRasterAvailable() || (pathTracing && PathTracingAvailable()) || environmentPath) {
+        EndFrameGl(targetFramebuffer);
+        return;
+    }
+    const bool shadows = lighting.shadows;
+    lighting.shadows = false;
+    EndFrameGl(targetFramebuffer);
+    lighting.shadows = shadows;
+    m_parityDone = true;
+
+    const int w = m_width, h = m_height;
+    std::vector<uint8_t> glPixels(static_cast<size_t>(w) * h * 4), vkPixels;
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, glPixels.data()); // bottom-up
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    std::vector<uint8_t> glTop(glPixels.size());
+    for (int y = 0; y < h; ++y) std::copy_n(&glPixels[static_cast<size_t>(h - 1 - y) * w * 4], static_cast<size_t>(w) * 4, &glTop[static_cast<size_t>(y) * w * 4]);
+    lighting.shadows = false;
+    const bool ok = CaptureVulkan(w, h, vkPixels);
+    lighting.shadows = shadows;
+    if (!ok) { Log::Warn("Vulkan parity capture failed"); return; }
+    double sum = 0.0;
+    size_t differing = 0;
+    std::vector<uint8_t> diff(glTop.size());
+    for (size_t i = 0; i < glTop.size(); i += 4) {
+        int maxd = 0;
+        for (int c = 0; c < 3; ++c) {
+            const int d = std::abs(int(glTop[i + c]) - int(vkPixels[i + c]));
+            sum += d;
+            maxd = std::max(maxd, d);
+            diff[i + c] = static_cast<uint8_t>(std::min(255, d * 8));
+        }
+        diff[i + 3] = 255;
+        if (maxd > 16) ++differing;
+    }
+    const double meanAbs = sum / (3.0 * static_cast<double>(w) * h);
+    const double fraction = static_cast<double>(differing) / (static_cast<double>(w) * h);
+    WriteBmpTopDown(std::string(parityPrefix) + "_gl.bmp", glTop, w, h);
+    WriteBmpTopDown(std::string(parityPrefix) + "_vk.bmp", vkPixels, w, h);
+    WriteBmpTopDown(std::string(parityPrefix) + "_diff.bmp", diff, w, h);
+    Log::Info("Vulkan/GL parity ({}x{}, {} draws, shadows off): mean abs diff {:.2f}/255, {:.2f}% of pixels differ by more than 16", w, h,
+              m_commands.size(), meanAbs, fraction * 100.0);
+}
+
+bool Renderer::VulkanRasterAvailable() const { return m_vkRaster && m_vkRaster->Available(); }
+
+bool Renderer::CaptureVulkan(int width, int height, std::vector<uint8_t>& rgba) {
+    if (!VulkanRasterAvailable()) return false;
+    return m_vkRaster->RenderToImage(m_commands, m_meshes, m_camera, lighting, width, height, rgba, frustumCulling);
+}
+
 bool Renderer::PathTracingAvailable() const { return m_pathTracer && m_pathTracer->Available(); }
 
-bool Renderer::Init(const std::filesystem::path& shaderDirectory) {
+bool Renderer::Init(const std::filesystem::path& shaderDirectory, bool enablePathTracer) {
     Log::Info("OpenGL renderer: {} | {} | {}",
               reinterpret_cast<const char*>(glGetString(GL_VENDOR)),
               reinterpret_cast<const char*>(glGetString(GL_RENDERER)),
@@ -312,9 +405,31 @@ bool Renderer::Init(const std::filesystem::path& shaderDirectory) {
 
     if (!CreateShadowMap(m_shadowSize)) return false;
 
+    // One Vulkan device shared by the raster backend and the path tracer (ray queries are optional for the raster
+    // backend; the path tracer needs them and falls back to its own device if the shared one lacks them).
+    m_vkRaster = std::make_unique<VulkanRaster>();
+#ifdef MAGE_HAS_VULKAN_RT
+    if (!shaderDirectory.empty()) {
+        m_vkContext = std::make_shared<vk::Context>();
+        std::string vkError;
+        if (VulkanRaster::CreateSharedContext(*m_vkContext, vkError, false, true) && m_vkRaster->Init(shaderDirectory, m_vkContext.get(), &vkError)) {
+            Log::Info("Vulkan raster backend ready (shadow/texture/skinned parity pending; OpenGL remains the display path)");
+        } else {
+            Log::Info("Vulkan raster backend unavailable: {}", vkError);
+            m_vkRaster.reset();
+            if (m_vkContext->Valid()) m_vkContext->Shutdown();
+            m_vkContext.reset();
+        }
+    }
+#endif
+
     // Optional hardware path tracer (Vulkan ray queries).
     m_pathTracer = std::make_unique<PathTracer>();
-    if (!shaderDirectory.empty() && m_pathTracer->Init(shaderDirectory, m_meshes, m_textures)) {
+    vk::Context* sharedVk = nullptr;
+#ifdef MAGE_HAS_VULKAN_RT
+    if (m_vkContext && m_vkContext->Valid() && m_vkContext->rayTracing) sharedVk = m_vkContext.get();
+#endif
+    if (enablePathTracer && !shaderDirectory.empty() && m_pathTracer->Init(shaderDirectory, m_meshes, m_textures, sharedVk)) {
         Log::Info("Rendering mode: hardware path tracing (F3 toggles raster)");
     } else {
         Log::Warn("Path tracer unavailable ({}) - using the raster renderer",
@@ -331,6 +446,12 @@ void Renderer::Shutdown() {
     ShutdownEnvironmentGpu();
     if (m_pathTracer) m_pathTracer->Shutdown();
     m_pathTracer.reset();
+    if (m_vkRaster) m_vkRaster->Shutdown();
+    m_vkRaster.reset();
+#ifdef MAGE_HAS_VULKAN_RT
+    if (m_vkContext && m_vkContext->Valid()) m_vkContext->Shutdown();
+#endif
+    m_vkContext.reset();
     m_meshes.Destroy();
     for (auto& [id, b] : m_skinnedBuffers) {
         glDeleteBuffers(1, &b.vbo);
@@ -524,7 +645,7 @@ void Renderer::DrawLines() {
     glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(m_lines.size()));
 }
 
-void Renderer::EndFrame(uint32_t targetFramebuffer) {
+void Renderer::EndFrameGl(uint32_t targetFramebuffer) {
     m_stats.submitted = static_cast<uint32_t>(m_commands.size());
 
     // ---- Frustum culling ------------------------------------------------------------
