@@ -32,6 +32,18 @@ struct DrawCommand;
 struct LightingSettings;
 struct EnvRenderSettings;
 
+// A local light (point or spot) for the Vulkan renderer: clustered shading, optional shadow map for spots.
+struct LocalLight {
+    float position[3] = {0, 0, 0};
+    float radius = 10.0f;            // influence range in metres (the intensity falls to zero there)
+    float color[3] = {1, 1, 1};
+    float intensity = 10.0f;         // multiplies the colour; falls off with the inverse square of the distance
+    bool spot = false;
+    float direction[3] = {0, -1, 0}; // spot: where it points
+    float innerAngle = 0.35f, outerAngle = 0.6f; // spot cone half angles in radians
+    bool castShadow = false;         // spots only; the strongest MaxShadowLights spots in view get a shadow map
+};
+
 struct VulkanRasterStats {
     bool available = false;
     std::string device;
@@ -46,6 +58,7 @@ struct VulkanRasterStats {
     uint64_t uploadedBytes = 0;
     uint32_t pendingUploads = 0;     // staging transfers still in flight
     uint32_t shadowCasters = 0, lineVertices = 0;
+    uint32_t localLights = 0, shadowedLights = 0;   // submitted this frame / with a shadow map
     // Environment path (weather, sky, vegetation, water, particles, fog composite).
     bool environment = false;
     uint32_t vegetationDraws = 0, grassInstances = 0, bushInstances = 0, treeInstances = 0;
@@ -80,6 +93,8 @@ public:
     // Immediate-mode debug lines for the next frame (pairs of {x,y,z,r,g,b} vertices, 6 floats each), drawn depth-tested
     // over the tonemapped image like the GL line renderer.
     void SetDebugLines(const float* vertices, uint32_t vertexCount);
+    // Local lights for the next frames (replaces the previous list; at most 256 are used). Valid until the next call.
+    void SetLocalLights(const LocalLight* lights, uint32_t count);
     void SetShadows(bool enabled, const float* lightViewProj, int mapSize = 2048);
     // Environment for the next frames (null = off): procedural sky, weather on materials, instanced vegetation with wind,
     // Gerstner water (refraction, screen-space reflections), GPU rain / snow / emitters, ray-marched fog with light shafts

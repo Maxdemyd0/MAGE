@@ -5,6 +5,7 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #include "raster_common.glsl"
 #include "raster_env.glsl"
+#include "raster_lights.glsl"
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vNormal;
@@ -96,6 +97,29 @@ void main() {
     vec3 specular = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
     vec3 direct = (kD * albedo / PI + specular) * frame.sunColorExp.rgb * frame.sunDirInt.w * NdotL * ShadowFactor(N, L);
+
+    if (lightHead.x > 0u) { // clustered local lights
+        float viewDepth = (frame.viewProj * vec4(vWorldPos, 1.0)).w;
+        uint cluster = LightClusterOf(gl_FragCoord.xy, viewDepth);
+        uint n = clusterData[cluster * CLUSTER_STRIDE];
+        for (uint i = 0u; i < n; ++i) {
+            LocalLight l = lights[clusterData[cluster * CLUSTER_STRIDE + 1u + i]];
+            vec3 toLight = l.posRadius.xyz - vWorldPos;
+            float att = LightAttenuation(l, toLight);
+            if (att <= 0.0) continue;
+            vec3 Ll = normalize(toLight);
+            vec3 Hl = normalize(V + Ll);
+            float nl = max(dot(N, Ll), 0.0);
+            float nh = max(dot(N, Hl), 0.0);
+            vec3 Fl = FresnelSchlick(max(dot(Hl, V), 0.0), F0);
+            float Gl = GeometrySchlickGGX(NdotV, roughness) * GeometrySchlickGGX(nl, roughness);
+            vec3 specL = (DistributionGGX(nh, roughness) * Gl * Fl) / max(4.0 * NdotV * nl, 1e-4);
+            vec3 kDl = (vec3(1.0) - Fl) * (1.0 - metallic);
+            int layer = int(l.params.y);
+            float lightShadow = layer >= 0 ? SpotShadow(layer, vWorldPos + geoN * 0.04, nl) : 1.0;
+            direct += (kDl * albedo / PI + specL) * l.colorInt.rgb * att * nl * lightShadow;
+        }
+    }
 
     float ambientK = frame.groundAmb.w;
     vec3 hemi = mix(frame.groundAmb.rgb, mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, 0.5), N.y * 0.5 + 0.5) * ambientK;

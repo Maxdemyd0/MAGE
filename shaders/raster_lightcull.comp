@@ -1,0 +1,42 @@
+// Clustered light culling: one thread per cluster tests every light sphere against the cluster's six world-space planes
+// (built from the rows of the view-projection) and writes {count, indices...} into the cluster buffer.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "raster_common.glsl"
+#include "raster_lights.glsl"
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uint c = gl_GlobalInvocationID.x;
+    if (c >= CLUSTER_X * CLUSTER_Y * CLUSTER_Z) return;
+    uint cx = c % CLUSTER_X, cy = (c / CLUSTER_X) % CLUSTER_Y, cz = c / (CLUSTER_X * CLUSTER_Y);
+    float x0 = float(cx) / float(CLUSTER_X) * 2.0 - 1.0, x1 = float(cx + 1u) / float(CLUSTER_X) * 2.0 - 1.0;
+    float y1 = 1.0 - float(cy) / float(CLUSTER_Y) * 2.0, y0 = 1.0 - float(cy + 1u) / float(CLUSTER_Y) * 2.0;
+    float ratio = lightScreen.w / lightScreen.z;
+    float zn = cz == 0u ? 0.0 : lightScreen.z * pow(ratio, float(cz) / float(CLUSTER_Z));
+    float zf = cz == CLUSTER_Z - 1u ? 1e9 : lightScreen.z * pow(ratio, float(cz + 1u) / float(CLUSTER_Z));
+    mat4 M = frame.viewProj;
+    vec4 r0 = vec4(M[0][0], M[1][0], M[2][0], M[3][0]);
+    vec4 r1 = vec4(M[0][1], M[1][1], M[2][1], M[3][1]);
+    vec4 r3 = vec4(M[0][3], M[1][3], M[2][3], M[3][3]);
+    vec4 planes[6];
+    planes[0] = r0 - x0 * r3;
+    planes[1] = x1 * r3 - r0;
+    planes[2] = r1 - y0 * r3;
+    planes[3] = y1 * r3 - r1;
+    planes[4] = vec4(r3.xyz, r3.w - zn);
+    planes[5] = vec4(-r3.xyz, zf - r3.w);
+    for (int i = 0; i < 6; ++i) planes[i] /= max(length(planes[i].xyz), 1e-6);
+
+    uint base = c * CLUSTER_STRIDE;
+    uint n = 0u;
+    for (uint i = 0u; i < lightHead.x && n < CLUSTER_MAX; ++i) {
+        vec4 pr = lights[i].posRadius;
+        bool inside = true;
+        for (int p = 0; p < 6; ++p)
+            if (dot(planes[p].xyz, pr.xyz) + planes[p].w < -pr.w) { inside = false; break; }
+        if (inside) clusterData[base + 1u + n++] = i;
+    }
+    clusterData[base] = n;
+}

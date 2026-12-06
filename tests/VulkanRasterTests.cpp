@@ -134,7 +134,7 @@ void TestGpu(const std::filesystem::path& shaders) {
     CHECK(red.r > red.g * 2 && red.r > red.b * 2);          // the red cube is where the camera looks
     const Rgba floor = Pixel(img, W, 20, H - 6);
     CHECK(floor.r > 10 && std::abs(floor.r - floor.b) < 40); // grey checkered floor, lit by the sun
-    CHECK(raster.Stats().drawn == 3 && raster.Stats().drawCalls == 3 && raster.Stats().livePasses == 5);
+    CHECK(raster.Stats().drawn == 3 && raster.Stats().drawCalls == 3 && raster.Stats().livePasses == 6);
     CHECK(raster.Stats().gpuMs > 0.0);
 
     // Deterministic: the same frame renders identical pixels.
@@ -565,6 +565,123 @@ void TestImGuiDisplay(const std::filesystem::path& shaders) {
     std::printf("  ImGui display: %ux%u, UI covers %.1f%% of the presented frame\n", r.width, r.height, r.uiPixelFraction * 100.0);
 }
 
+// ------------------------------------------------------------------------------------------------ local lights
+static int Luma(const Rgba& c) { return (c.r * 30 + c.g * 59 + c.b * 11) / 100; }
+
+// Pixel of a world point (top row first) for a camera, via the same projection the renderer uses.
+static void Project(const Camera& cam, int w, int h, const glm::vec3& p, int& px, int& py) {
+    const glm::vec4 c = cam.Projection(static_cast<float>(w) / h) * cam.View() * glm::vec4(p, 1.0f);
+    px = static_cast<int>((c.x / c.w * 0.5f + 0.5f) * w);
+    py = static_cast<int>((1.0f - (c.y / c.w * 0.5f + 0.5f)) * h);
+}
+
+void TestLocalLights(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) { std::printf("SKIPPED local light tests: %s\n", error.c_str()); return; }
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    const MeshHandle plane = meshes.Find("plane");
+    Camera cam;
+    cam.position = {0.0f, 12.0f, -14.0f};
+    cam.target = {0.0f, 0.0f, 4.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings night;
+    night.sunIntensity = 0.0f;
+    night.ambientIntensity = 0.01f;
+    night.fogDensity = 0.0f;
+    night.shadows = false;
+    std::vector<DrawCommand> scene = {MakeCommand(plane, {0, 0, 0}, {120, 1, 120}, {0.6f, 0.6f, 0.6f})};
+    constexpr int W = 480, H = 270;
+    std::vector<uint8_t> img;
+    const auto probe = [&](const glm::vec3& p) { int x, y; Project(cam, W, H, p, x, y); return Luma(Pixel(img, W, x, y)); };
+
+    raster.SetLocalLights(nullptr, 0);
+    CHECK(raster.RenderToImage(scene, meshes, cam, night, W, H, img));
+    const int dark = probe({0, 0, 0});
+    CHECK(raster.Stats().localLights == 0);
+    CHECK(dark < 20);
+
+    LocalLight point;
+    point.position[0] = 0; point.position[1] = 2; point.position[2] = 0;
+    point.radius = 10.0f; point.intensity = 60.0f; point.color[2] = 0.7f;
+    raster.SetLocalLights(&point, 1);
+    CHECK(raster.RenderToImage(scene, meshes, cam, night, W, H, img));
+    CHECK(raster.Stats().localLights == 1);
+    const int under = probe({0, 0, 0}), near4 = probe({4, 0, 0}), outside = probe({14, 0, 0}), behind = probe({0, 0, 30});
+    std::printf("  point light: dark %d, under %d, 4 m away %d, outside radius %d\n", dark, under, near4, outside);
+    CHECK(under > dark + 60);                 // the light shows
+    CHECK(near4 > dark + 8 && near4 < under); // falls off with distance
+    CHECK(std::abs(outside - dark) <= 2);     // nothing beyond its radius
+    CHECK(std::abs(behind - dark) <= 2);
+    Dump("lights_point", img, W, H);
+
+    LocalLight spot;
+    spot.position[0] = 0; spot.position[1] = 3; spot.position[2] = 0;
+    spot.spot = true; spot.radius = 10.0f; spot.intensity = 90.0f;
+    spot.innerAngle = 0.15f; spot.outerAngle = 0.3f;
+    raster.SetLocalLights(&spot, 1);
+    CHECK(raster.RenderToImage(scene, meshes, cam, night, W, H, img));
+    const int spotUnder = probe({0, 0, 0}), spotSide = probe({3.5f, 0, 0});
+    std::printf("  spot light: under %d, outside the cone %d\n", spotUnder, spotSide);
+    CHECK(spotUnder > dark + 50);
+    CHECK(std::abs(spotSide - dark) <= 2);    // 49 degrees off axis: outside the 17 degree cone
+    Dump("lights_spot", img, W, H);
+
+    // Spot shadow: a 2 m cube under the spot throws a shadow; the same light without a shadow map lights that ground.
+    {
+        const MeshHandle cube = meshes.Find("cube");
+        std::vector<DrawCommand> withCube = scene;
+        withCube.push_back(MakeCommand(cube, {0, 1, 0}, {2, 2, 2}, {0.6f, 0.6f, 0.6f}));
+        const glm::mat4 sunVP = glm::ortho(-20.0f, 20.0f, -20.0f, 20.0f, -50.0f, 50.0f) * glm::lookAt(glm::vec3(0, 20, 0), glm::vec3(0), glm::vec3(0, 0, 1));
+        raster.SetShadows(true, &sunVP[0][0], 1024);
+        LocalLight shadowed;
+        shadowed.position[0] = 0; shadowed.position[1] = 6; shadowed.position[2] = 0;
+        shadowed.spot = true; shadowed.radius = 14.0f; shadowed.intensity = 400.0f;
+        shadowed.innerAngle = 0.5f; shadowed.outerAngle = 0.8f;
+        shadowed.castShadow = true;
+        raster.SetLocalLights(&shadowed, 1);
+        CHECK(raster.RenderToImage(withCube, meshes, cam, night, W, H, img));
+        CHECK(raster.Stats().shadowedLights == 1);
+        const int inShadow = probe({1.4f, 0, 0}), lit = probe({3.2f, 0, 0});
+        Dump("lights_spot_shadow", img, W, H);
+        shadowed.castShadow = false;
+        raster.SetLocalLights(&shadowed, 1);
+        CHECK(raster.RenderToImage(withCube, meshes, cam, night, W, H, img));
+        CHECK(raster.Stats().shadowedLights == 0);
+        const int unshadowed = probe({1.4f, 0, 0});
+        std::printf("  spot shadow: in shadow %d, without the shadow map %d, outside the shadow %d\n", inShadow, unshadowed, lit);
+        CHECK(unshadowed > dark + 40);
+        CHECK(inShadow < unshadowed / 3);
+        CHECK(lit > unshadowed / 2);
+        raster.SetShadows(false, &sunVP[0][0], 1024);
+    }
+
+    // 150 lights over a grid reaching far past the camera's near slices: each lights the ground below it.
+    std::vector<LocalLight> many;
+    for (int x = -5; x <= 4; ++x)
+        for (int z = 0; z < 15; ++z) {
+            LocalLight l;
+            l.position[0] = x * 4.0f + 2.0f; l.position[1] = 1.2f; l.position[2] = z * 4.0f - 6.0f;
+            l.radius = 2.4f; l.intensity = 12.0f;
+            many.push_back(l);
+        }
+    raster.SetLocalLights(many.data(), static_cast<uint32_t>(many.size()));
+    CHECK(raster.RenderToImage(scene, meshes, cam, night, W, H, img));
+    CHECK(raster.Stats().localLights == many.size());
+    int lit = 0, tested = 0;
+    for (const LocalLight& l : many) {
+        int x, y; Project(cam, W, H, {l.position[0], 0, l.position[2]}, x, y);
+        if (x < 4 || y < 4 || x >= W - 4 || y >= H - 4) continue;
+        ++tested;
+        if (Luma(Pixel(img, W, x, y)) > dark + 20) ++lit;
+    }
+    std::printf("  %zu lights: %d of %d visible ones light their patch\n", many.size(), lit, tested);
+    CHECK(tested > 40 && lit == tested);
+    Dump("lights_many", img, W, H);
+    raster.SetLocalLights(nullptr, 0);
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
@@ -572,6 +689,7 @@ int main(int, char** argv) {
     TestEnvironment(shaders);
     TestSwapchain(shaders);
     TestImGuiDisplay(shaders);
+    TestLocalLights(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
