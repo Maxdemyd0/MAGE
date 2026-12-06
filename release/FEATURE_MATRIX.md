@@ -14,15 +14,15 @@ Status words: **Done** = implemented and exercised by running it; **Partial** = 
 | Vehicle models (greenhouse, windows, wheel arches, lights, 16 looks) | Done (procedural, low-poly) | `--city-lineup` screenshot |
 | Real local lights (streetlamps, headlights, brake lights, signals, lit windows) | Done on the **Vulkan display path only** (GL path ignores them) | night screenshots |
 | Day/night and rain, wet roads | Done | screenshots (`engine_wet_roads_night.png`) |
-| Player on foot + drivable car, traffic reacts to player | Done / Partial | headless tests for the reaction; autowalk enter-car run is timing dependent |
-| Camera: third person, showcase paths, camera collision on foot | Done | screenshots. Car chase camera has no collision |
+| Player on foot, physical city vehicle takeover, passenger ride and handback | Partial | `gameplay_city_gl`, `gameplay_city_vk`; off-lane handback requires repositioning |
+| Third person, collision-aware chase, first person, authored showcase | Done | camera tests, gameplay checks, showcase run |
 | Menu, Cinematic Showcase, Benchmark | Done | run |
 | City Editor (validated model + in-engine window, live rebuild) | Partial | model: 131 checks; rebuild: `--city-edit-test`; mouse interaction **unverified** |
 | Vulkan display path | Done (renderer session) | GL vs Vulkan captures within 1/255 mean difference |
 | Path tracer with the city | See BENCHMARK_REPORT.md (soak toggles it) | - |
 | One-click launchers | Windows done; Linux script **untested** | Windows run exit 0 |
-| Audio from city events | Not done (components/events only) | - |
-| Pedestrian rigged animation, ragdoll, vehicle damage | Not done | - |
+| Audio from city events | Partial | Footstep and impact dispatch runs in the engine; audible output pending |
+| Skeletal pedestrians, player ragdoll and cosmetic vehicle damage | Partial | Engine and physics tests; content and platform validation remain |
 | Geometry chunk streaming (all static entities stay loaded) | Not done | fine for one district |
 | Textures / baked lighting / authored art | Not done (procedural, flat colour) | - |
 | Linux / macOS | Not verified | - |
