@@ -12,7 +12,9 @@
 //    --max-fps <n>        frame cap, default 240 (0 = unlimited)
 //    --no-scripts         skip .NET (native C++ controller drives the car)
 //    --no-streaming       disable the sector streamer
-//    --raster             skip the Vulkan path tracer (OpenGL raster only; F3 toggles at runtime)
+//    --raster             skip the Vulkan path tracer (raster only; F3 toggles at runtime)
+//    --vulkan             display through a Vulkan swapchain (raster path, no path tracing); falls back to OpenGL
+//    --gl                 display through OpenGL (default)
 //    --pedestrians <n>    wandering people;  --show-nav draws the navigation mesh (F4)
 //    --on-foot            start beside the car;  --autowalk plays a short on-foot demo
 //    --load-model <file>  spawn an imported model next to the car
@@ -97,7 +99,8 @@ int main(int argc, char** argv) {
     bool fixedCamera = false;                // --camera x y z tx ty tz
     glm::vec3 fixedCameraPos{0.0f}, fixedCameraTarget{0.0f};
     bool cityMode = false;                   // --city
-    bool cityEditTest = false;
+    bool cityEditTest = false, cityOpenEditor = false, cityInCar = false;
+    float cityStart = 0.0f;
     std::string cityModeArg = "menu", cityFile;
     int cityVehicles = -1, cityPeds = -1;
     double cityHour = -1.0;
@@ -123,6 +126,8 @@ int main(int argc, char** argv) {
         else if (arg == "--model-count" && i + 1 < argc) modelCount = std::clamp(std::atoi(argv[++i]), 1, 10000);
         else if (arg == "--font" && i + 1 < argc) fontPath = argv[++i];
         else if (arg == "--raster") config.enablePathTracing = false;
+        else if (arg == "--vulkan") config.vulkanDisplay = true;
+        else if (arg == "--gl") config.vulkanDisplay = false;
         else if (arg == "--background") config.background = true;
         else if (arg == "--sun-elevation" && i + 1 < argc) sunElevation = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--resolution" && i + 1 < argc) { const std::string r = argv[++i]; const auto x = r.find('x'); if (x != std::string::npos) { config.width = std::atoi(r.substr(0, x).c_str()); config.height = std::atoi(r.substr(x + 1).c_str()); } }
@@ -152,6 +157,9 @@ int main(int argc, char** argv) {
         else if (arg == "--city-mode" && i + 1 < argc) { cityMode = true; cityModeArg = argv[++i]; }
         else if (arg == "--city-file" && i + 1 < argc) cityFile = argv[++i];
         else if (arg == "--city-edit-test") cityEditTest = true;
+        else if (arg == "--city-editor") cityOpenEditor = true;
+        else if (arg == "--city-in-car") cityInCar = true;
+        else if (arg == "--city-start" && i + 1 < argc) cityStart = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--city-vehicles" && i + 1 < argc) cityVehicles = std::clamp(std::atoi(argv[++i]), 0, 600);
         else if (arg == "--city-peds" && i + 1 < argc) cityPeds = std::clamp(std::atoi(argv[++i]), 0, 1200);
         else if (arg == "--city-hour" && i + 1 < argc) cityHour = std::atof(argv[++i]);
@@ -225,6 +233,9 @@ int main(int argc, char** argv) {
         else if (timeOfDay >= 0.0) co.startHour = timeOfDay;
         if (cityRain >= 0.0f) co.rain = cityRain;
         co.editSelfTest = cityEditTest;
+        co.openEditor = cityOpenEditor;
+        co.startInCar = cityInCar;
+        co.showcaseStart = cityStart;
         if (citySeed >= 0) co.seed = static_cast<uint64_t>(citySeed);
         if (!city.Prepare(engine, testbed, co)) return 1;
         if (co.mode == mage::CityDemo::Mode::Benchmark && benchSeconds <= 0.0) { benchSeconds = 30.0; quitAfterSeconds = benchSeconds + 3.0; }

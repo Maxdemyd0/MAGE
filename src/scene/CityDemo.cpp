@@ -90,7 +90,7 @@ bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options)
         Log::Warn("City: showcase sequence unavailable: {}", err);
     // Player and car on Main Street (z = 190), mid-block, in the park-side lane; heading east.
     testbed.environmentDemo = true;
-    testbed.startOnFoot = true;
+    testbed.startOnFoot = !options.startInCar;
     testbed.customSpawn = true;
     testbed.spawnPosition = glm::vec3(130.0f, 0.75f, 193.0f);
     testbed.spawnYawDegrees = 90.0f;
@@ -115,6 +115,8 @@ bool CityDemo::Start(Engine& engine, Testbed& testbed) {
         env.ConfigChanged();
     }
     SetMode(engine, testbed, m_options.mode);
+    m_modeTime = m_options.showcaseStart;
+    if (m_options.openEditor) { m_showEditor = true; m_editorCamera = true; }
     return true;
 }
 
@@ -454,7 +456,7 @@ void CityDemo::SetMode(Engine& engine, Testbed& testbed, Mode mode) {
     m_fade = 0.0f;
     m_shotName.clear();
     if (mode == Mode::Explore) {
-        engine.SetCameraTarget(testbed.Player() != NullEntity ? testbed.Player() : testbed.Vehicle());
+        engine.SetCameraTarget(testbed.startOnFoot && testbed.Player() != NullEntity ? testbed.Player() : testbed.Vehicle());
     }
 }
 
