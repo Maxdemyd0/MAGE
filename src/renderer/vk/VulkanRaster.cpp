@@ -512,6 +512,7 @@ bool Describe(const std::string& key, GraphicsDesc& d) {
     else if (key == "sky") d = {"raster_fullscreen.vert", "raster_sky.frag", VertexInput::None, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS_OR_EQUAL};
     else if (key == "envsky") d = {"raster_fullscreen.vert", "raster_envsky.frag", VertexInput::None, VK_CULL_MODE_NONE, false, false, true, true, false, VK_COMPARE_OP_LESS_OR_EQUAL};
     else if (key == "bloom" || key == "bloomadd") { d = {"raster_fullscreen.vert", "raster_bloom.frag"}; d.noDepth = true; d.premultipliedBlend = key == "bloomadd"; }
+    else if (key == "ssao") { d = {"raster_fullscreen.vert", "raster_ssao.frag"}; d.noDepth = true; }
     else if (key == "taa") d = {"raster_fullscreen.vert", "raster_taa.frag"};
     else if (key == "tonemap") d = {"raster_fullscreen.vert", "raster_tonemap.frag"};
     else if (key == "composite") d = {"raster_fullscreen.vert", "raster_composite.frag"};
@@ -1332,6 +1333,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     frustum.Extract(glViewProj);
     const bool taaOn = taaEnabled && !(output == Output::Swapchain && ptPixels && ptSrcW > 0 && ptSrcH > 0);
     stats.taa = taaOn;
+    const bool aoOn = post.ssao && !(output == Output::Swapchain && ptPixels && ptSrcW > 0 && ptSrcH > 0);
+    const bool depthCopyOn = taaOn || aoOn;
     const bool postOn = (post.bloom || post.autoExposure) && !(output == Output::Swapchain && ptPixels && ptSrcW > 0 && ptSrcH > 0);
     stats.bloomLevels = postOn ? 5 : 0;
     FrameUbo ubo{};
@@ -1430,7 +1433,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         }
         bloomW = width; bloomH = height;
     }
-    if (taaOn && (!taaHistory.image || taaW != width || taaH != height)) {
+    if (depthCopyOn && (!taaHistory.image || taaW != width || taaH != height)) {
         vkDeviceWaitIdle(ctx->device);
         ctx->DestroyImage(taaHistory);
         ctx->DestroyImage(taaOut);
@@ -1766,8 +1769,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         VkWriteDescriptorSet ew[15]{};
         const VkDescriptorImageInfo bloomInfo{sampler, postOn ? bloomImg[0].view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorBufferInfo exposureInfo{exposureBuf.buffer, 0, VK_WHOLE_SIZE};
-        const VkDescriptorImageInfo taaHistInfo{sampler, taaOn ? taaHistory.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        const VkDescriptorImageInfo taaDepthInfo{nearestSampler, taaOn ? taaDepth.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo taaHistInfo{sampler, depthCopyOn ? taaHistory.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo taaDepthInfo{nearestSampler, depthCopyOn ? taaDepth.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorImageInfo spotInfo{shadowSampler, spotShadow.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorBufferInfo lightInfo{slot.lightData.buffer, 0, VK_WHOLE_SIZE}, clusterInfo{slot.clusterData.buffer, 0, VK_WHOLE_SIZE};
         const VkDescriptorImageInfo ptInfo{sampler, ptOn ? ptImage.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -1805,6 +1808,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     }
     VkPipeline skyPipeline = GetPipeline("sky", kHdrFormat), tonemapPipeline = GetPipeline("tonemap", outFormat);
     if (!tonemapPipeline || !cullPipeline || !meshBack || !meshNone || !skyPipeline) return false;
+    VkPipeline ssaoPipe = aoOn ? GetPipeline("ssao", kHdrFormat) : VK_NULL_HANDLE;
+    if (aoOn && !ssaoPipe) return false;
     VkPipeline taaPipe = taaOn ? GetPipeline("taa", kHdrFormat) : VK_NULL_HANDLE;
     if (taaOn && !taaPipe) return false;
     VkPipeline ptPipe = ptOn ? GetPipeline("ptcomposite", outFormat) : VK_NULL_HANDLE;
@@ -2139,7 +2144,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     if (!ptOn || envOn) finalReads.push_back({rHdr, State::ShaderReadFragment});
     if (ptOn) finalReads.push_back({rPt, State::ShaderReadFragment});
     if (envOn) { finalReads.push_back({rDepthCopy, State::ShaderReadFragment}); finalReads.push_back({rShadow, State::ShaderReadFragment}); }
-    if (taaOn) {
+    if (depthCopyOn) {
         graph.AddPass("taaDepth", {{rDepth, State::TransferSrc}}, {{rTaaDepth, State::TransferDst}}, [&](void*) {
             VkImageCopy rc{};
             rc.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
@@ -2147,6 +2152,43 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
             rc.extent = {width, height, 1};
             vkCmdCopyImage(slot.cmd, depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, taaDepth.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rc);
         });
+    }
+    if (aoOn) {
+        graph.AddPass("ssao", {{rHdr, State::ShaderReadFragment}, {rTaaDepth, State::ShaderReadFragment}}, {{rTaaOut, State::ColorAttachment}}, [&](void*) {
+            VkRenderingAttachmentInfoKHR color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+            color.imageView = taaOut.view;
+            color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+            ri.renderArea = {{0, 0}, {width, height}};
+            ri.layerCount = 1;
+            ri.colorAttachmentCount = 1;
+            ri.pColorAttachments = &color;
+            vkCmdBeginRenderingKHR(slot.cmd, &ri);
+            const VkViewport vp{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+            const VkRect2D sc{{0, 0}, {width, height}};
+            vkCmdSetViewport(slot.cmd, 0, 1, &vp);
+            vkCmdSetScissor(slot.cmd, 0, 1, &sc);
+            vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoPipe);
+            vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+            vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 2, 1, &envSet, 0, nullptr);
+            PushConstants pc{};
+            pc.f[0] = std::max(post.aoRadius, 0.05f);
+            pc.f[1] = std::max(post.aoIntensity, 0.0f);
+            vkCmdPushConstants(slot.cmd, pipelineLayout, kPushStages, 0, sizeof(pc), &pc);
+            vkCmdDraw(slot.cmd, 3, 1, 0, 0);
+            vkCmdEndRenderingKHR(slot.cmd);
+        });
+        graph.AddPass("ssaoResolve", {{rTaaOut, State::TransferSrc}}, {{rHdr, State::TransferDst}}, [&](void*) {
+            VkImageCopy rc{};
+            rc.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            rc.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            rc.extent = {width, height, 1};
+            vkCmdCopyImage(slot.cmd, taaOut.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hdr.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rc);
+        });
+    }
+    if (taaOn) {
         graph.AddPass("taa", {{rHdr, State::ShaderReadFragment}, {rTaaHist, State::ShaderReadFragment}, {rTaaDepth, State::ShaderReadFragment}},
                       {{rTaaOut, State::ColorAttachment}, {rDepth, State::DepthAttachment}}, [&](void*) {
             VkRenderingAttachmentInfoKHR color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};

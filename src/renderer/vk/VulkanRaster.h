@@ -51,6 +51,9 @@ struct PostSettings {
     bool autoExposure = false;       // average scene luminance drives the exposure (eye adaptation)
     float exposureKey = 0.25f;       // target average luminance after exposure
     float adaptation = 0.05f;        // 0..1 per frame
+    bool ssao = false;               // screen-space ambient occlusion (multiplies the HDR colour)
+    float aoRadius = 0.7f;           // metres
+    float aoIntensity = 1.0f;
 };
 
 struct VulkanRasterStats {
