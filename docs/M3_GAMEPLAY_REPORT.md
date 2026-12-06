@@ -177,7 +177,7 @@ From the gameplay worktree run `./build/bin/Release/MAGE_Runtime.exe --city --ci
 The gameplay implementation is not merged into `main`. Trial integration branch `m3/gameplay-integration-preview` at `b3b69e3` is available for review. Merge readiness requires recorded physical gamepad and audible-output checks plus explicit director or CEO approval.
 
 
-The tested tree was also merged into `m3/gameplay` from `main` without merging the gameplay branch into `main`. Resolving that feature-branch merge retained both gameplay capture/check options and main's rebuild cadence/clean-city options in `src/main.cpp`; the release feature and limitation tables now describe the combined branch and approval state. Gameplay and main source files match the full-suite trial tree.
+The tested tree was also merged into `m3/gameplay` from `main` without merging the gameplay branch into `main`. Feature-branch merge commit `e2800d1` retained both gameplay capture/check options and main's rebuild cadence/clean-city options in `src/main.cpp`; the release feature and limitation tables now describe the combined branch and approval state. Gameplay and main source files match the full-suite trial tree.
 
 ### Latest trial build evidence
 
