@@ -410,8 +410,8 @@ float LightImportance(Light l, vec3 p, vec3 n, float twoSided) {
     vec3 d = l.posRadius.xyz - p;
     float r = l.posRadius.w;
     float dist2 = max(dot(d, d), 1e-6);
-    float dist = sqrt(dist2);
-    float lit = twoSided > 0.5 ? 1.0 : max(dot(n, d) / dist + min(r / dist, 1.0), 0.0);
+    float invDist = inversesqrt(dist2);
+    float lit = twoSided > 0.5 ? 1.0 : max(dot(n, d) * invDist + min(r * invDist, 1.0), 0.0);
     return l.power * lit / (dist2 + r * r);
 }
 
@@ -507,17 +507,20 @@ vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
     for (uint k = 0u; k < K; ++k) {
         if (selGroup[k] == 0xffffffffu) continue;
         uint first = selGroup[k] * LIGHT_GROUP, last = min(first + LIGHT_GROUP, count);
+        float wl[16];
         float sumL = 0.0;
-        for (uint i = first; i < last; ++i) sumL += LightImportance(lights[i], origin, h.normal, two);
+        for (uint j = 0u; j < 16u; ++j) {
+            wl[j] = first + j < last ? LightImportance(lights[first + j], origin, h.normal, two) : 0.0;
+            sumL += wl[j];
+        }
         if (sumL <= 0.0) continue;
         float target = Rand(rng) * sumL, run = 0.0;
         uint pick = last - 1u;
         float wPick = 0.0;
-        for (uint i = first; i < last; ++i) {
-            float w = LightImportance(lights[i], origin, h.normal, two);
-            run += w;
-            wPick = w;
-            if (w > 0.0 && run >= target) { pick = i; break; }
+        for (uint j = 0u; j < 16u; ++j) {
+            run += wl[j];
+            wPick = wl[j];
+            if (wl[j] > 0.0 && run >= target) { pick = first + j; break; }
         }
         if (wPick <= 0.0) continue;
         total += EmitterContribution(lights[pick], selGroupW[k] / totalG * wPick / sumL, h, V, origin, rng);
