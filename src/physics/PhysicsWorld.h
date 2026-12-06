@@ -51,6 +51,19 @@ struct BodyDesc {
     uint64_t userData = 0;         // MAGE stores the owning Entity here
 };
 
+using RagdollHandle = uint32_t;
+inline constexpr RagdollHandle InvalidRagdoll = 0xFFFFFFFFu;
+struct RagdollPart {
+    glm::vec3 position{0.0f};
+    glm::quat rotation{1,0,0,0};
+    glm::vec3 halfExtents{0.1f};
+    glm::vec3 joint{0.0f}; // world-space attachment to parent
+    int parent = -1;      // parent must precede this part
+    float mass = 4.0f;
+    float swingDegrees = 45.0f;
+    float twistDegrees = 25.0f;
+};
+
 struct RaycastHit {
     glm::vec3 point{0.0f};
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
@@ -192,6 +205,10 @@ public:
     void OptimizeBroadPhase();
     // Valid until the next Step. Contacts are reported once per newly touching pair per step.
     const std::vector<ContactEvent>& Contacts() const;
+
+    RagdollHandle CreateRagdoll(const std::vector<RagdollPart>& parts, glm::vec3 velocity);
+    void DestroyRagdoll(RagdollHandle ragdoll);
+    BodyHandle RagdollBody(RagdollHandle ragdoll, size_t part) const;
 
     // Bodies
     BodyHandle CreateBody(const BodyDesc& desc);

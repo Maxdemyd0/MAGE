@@ -79,6 +79,7 @@ struct PlayerBody {
     float radius = 0.35f;      // on foot ~0.35, in a vehicle ~half width
     float length = 0.7f;       // along the road (vehicle ~4.5)
     bool inVehicle = false;
+    bool vehicleAlreadyInTraffic = false;
     Entity entity = NullEntity;  // optional: the player's own entity (excluded from nothing; informational)
 };
 

@@ -528,7 +528,37 @@ static void TestDistrictAndGeometry() {
     CHECK(td.width == 400 && td.height > 100);
 }
 
+static void TestTrafficOwnership() {
+    Rig r({4,4}, "ci_gameplay_ownership", 92, 0, 0);
+    auto& network = r.sim.Network();
+    auto& traffic = r.sim.Traffic();
+    const Lane& lane = network.Lanes().front();
+    const float at = lane.length * .35f;
+    const auto id = traffic.SpawnAt(lane.id, at, lane.toNode);
+    CHECK(id != kNone);
+    if (id == kNone) return;
+    r.world->StreamNow();
+    const Entity entity = r.world->EntityOf(MakePersistentId(AgentKind::Vehicle, id));
+    CHECK(entity != NullEntity);
+    CHECK(traffic.TakeControl(id) && !traffic.TakeControl(id));
+    const glm::vec3 held(920,0,920);
+    r.reg.Get<TransformComponent>(entity).position = held;
+    CHECK(traffic.PlaceControlled(id, {held.x,held.z}, {1,0}, 2.0f));
+    r.world->SetFocus({{-1000,-1000}});
+    r.Run(.5f);
+    CHECK(r.reg.Valid(entity) && Pos(r.reg,entity) == held && !traffic.ReturnControl(id));
+    CHECK(r.world->Stats().steps > 0 && traffic.Stats().updated == 0);
+    CHECK(traffic.PlaceControlled(id, lane.PosAt(at+5), lane.DirAt(at+5), .0f));
+    CHECK(traffic.ReturnControl(id));
+    CHECK(traffic.Vehicles()[id].state == Vehicle::State::Driving);
+    r.world->SetFocus({});
+    r.Run(.5f);
+    CHECK(r.world->EntityOf(MakePersistentId(AgentKind::Vehicle, id)) == entity);
+    CHECK(Pos(r.reg,entity) != held);
+}
+
 int main() {
+    TestTrafficOwnership();
     TestSyncAndLifecycle();
     TestInterpolation();
     TestVisualState();

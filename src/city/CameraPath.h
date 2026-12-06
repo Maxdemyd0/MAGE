@@ -6,6 +6,7 @@
 // weather, fade-through-black transitions, JSON loadable. Used by the Showcase and Benchmark modes.
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <string>
 #include <vector>
@@ -17,11 +18,17 @@ struct CameraKey {
     glm::vec3 position{0.0f};
     glm::vec3 target{0.0f, 0.0f, 1.0f};
     float fovDegrees = 60.0f;
+    glm::quat rotation{1,0,0,0};
+    bool useRotation = false;
+    float focusDistance = -1.0f; // negative leaves renderer defaults alone
+    float fStop = -1.0f;
 };
 
 struct CameraPose {
     glm::vec3 position{0.0f}, target{0.0f, 0.0f, 1.0f};
     float fovDegrees = 60.0f;
+    glm::vec3 up{0,1,0};
+    float focusDistance = -1.0f, fStop = -1.0f;
 };
 
 class CameraPath {
@@ -39,6 +46,7 @@ struct ShowcaseShot {
     CameraPath path;
     float hour = 12.0f, hourEnd = -1.0f;   // time of day; hourEnd >= 0 animates over the shot
     float rain = 0.0f;                      // 0..1
+    bool trackPlayer = false;
     float duration = 10.0f;
     float fade = 1.0f;                      // seconds fading from / to black at both ends
 };
@@ -50,6 +58,7 @@ struct ShowcaseState {
     float blackAlpha = 0.0f;   // 0 clear .. 1 black (transition overlay)
     float hour = 12.0f, rain = 0.0f;
     bool finished = false;
+    bool trackPlayer = false;
 };
 
 class ShowcaseSequence {

@@ -180,7 +180,7 @@ void GameplayGround::Check(Engine& engine, float dt) {
 void GameplayGround::Update(Engine& engine, float dt, bool mouseAllowed) {
     const auto& input = engine.GetInput();
     driver.UpdateInput(engine);
-    const bool driving = driver.phase == DriverPhase::Driving || driver.phase == DriverPhase::Exiting;
+    const bool driving = driver.InVehicle();
     if (input.IsKeyPressed(GLFW_KEY_C) || input.IsGamepadPressed(GLFW_GAMEPAD_BUTTON_RIGHT_THUMB)) firstPerson = !firstPerson;
     if (input.IsKeyPressed(GLFW_KEY_V)) engine.GetWindow().SetCursorCaptured(!engine.GetWindow().CursorCaptured());
     if (input.IsKeyPressed(GLFW_KEY_F1)) engine.drawPhysicsDebug = !engine.drawPhysicsDebug;
@@ -256,7 +256,7 @@ void GameplayGround::Update(Engine& engine, float dt, bool mouseAllowed) {
         }
     }
     const bool visible = !driving && !camera.firstPerson && glm::distance(engine.GetCamera().position, feet + glm::vec3(0, camera.pivotHeight, 0)) > 0.32f;
-    if (auto* model = registry.TryGet<ModelComponent>(driver.player)) model->visible = visible;
+    if (auto* model = registry.TryGet<ModelComponent>(driver.player)) model->visible = visible || driver.phase == DriverPhase::Exiting;
 }
 
 void GameplayGround::Draw(Engine& engine) {

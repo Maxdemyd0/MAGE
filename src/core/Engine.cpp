@@ -356,8 +356,8 @@ void Engine::Run() {
         FlushDestroyQueue();
         {
             MAGE_PROFILE_SCOPE(m_profiler, "Animation");
-            AnimateCharacters();
             const float animDt = simulationPaused ? static_cast<float>(steps * fixedDt) : static_cast<float>(frameDt) * timeScale;
+            AnimateCharacters(animDt);
             m_animation->Update(m_registry, *m_assets, m_renderer->Meshes(), animDt);
             for (const auto& event : m_animation->Events()) m_scripts->AnimationMarker(event.entity, event.marker.c_str());
         }
@@ -398,6 +398,7 @@ void Engine::FixedStep(float dt) {
     });
 
     UpdateNavigation(dt);
+    UpdateCharacterRagdolls(dt);
     UpdateCharacters(dt);
     EnvironmentFixedStep(dt);
 
@@ -591,11 +592,118 @@ void Engine::UpdateCharacters(float dt) {
 void Engine::KnockDown(Entity e, const glm::vec3& velocity, float seconds) {
     auto* c = m_registry.TryGet<CharacterComponent>(e);
     if (!c || c->character == InvalidCharacter) return;
+    if (c->physicalKnockdown && StartCharacterRagdoll(e, velocity, seconds)) return;
     m_physics->SetCharacterVelocity(c->character, velocity);
     c->knockedDown = seconds > 0.0f ? seconds : c->knockdownSeconds;
     c->startKnockdownClip = true;
     // Falls backwards, away from what hit it.
     if (glm::length(glm::vec2(velocity.x, velocity.z)) > 0.1f) c->heading = c->prevHeading = std::atan2(-velocity.x, -velocity.z);
+}
+
+bool Engine::StartCharacterRagdoll(Entity e, const glm::vec3& velocity, float seconds) {
+    auto& c = m_registry.Get<CharacterComponent>(e);
+    auto* a = m_registry.TryGet<AnimatorComponent>(e);
+    auto* mc = m_registry.TryGet<ModelComponent>(e);
+    auto* tf = m_registry.TryGet<TransformComponent>(e);
+    const Model* model = mc ? m_assets->GetModel(mc->model) : nullptr;
+    if (!a || !model || !tf || glm::distance(c.currPosition, m_camera.position) > 65.0f) return false;
+    unsigned active = 0;
+    m_registry.Each<CharacterRagdollComponent>([&](Entity, CharacterRagdollComponent& r) { active += r.handle != InvalidRagdoll; });
+    if (active >= 6) return false;
+    if (const auto* existing = m_registry.TryGet<CharacterRagdollComponent>(e); existing && existing->handle != InvalidRagdoll) return false;
+
+    auto& rig = model->rig;
+    std::vector<glm::mat4> globals;
+    if (const auto* state = m_animation->Get(e); state && state->globals.size() == rig.nodes.size()) globals = state->globals;
+    else ComputeGlobals(rig, rig.RestPose(), globals);
+    const glm::mat4 world = glm::translate(glm::mat4(1), c.currPosition + glm::vec3(0,c.originHeight,0)) *
+        glm::mat4_cast(HeadingRotation(c.heading)) * glm::scale(glm::mat4(1),tf->scale);
+    struct Profile { const char* bone; int parent; glm::vec3 center, half; float mass, swing; };
+    const Profile profile[] = {
+        {"Hips", -1, {0,.02f,0}, {.16f,.11f,.12f}, 15,45},
+        {"Chest", 0, {0,.045f,0}, {.18f,.14f,.105f}, 17,38},
+        {"Head", 1, {0,.055f,0}, {.085f,.105f,.085f}, 5,46},
+        {"LeftUpLeg", 0, {0,-.17f,0}, {.075f,.17f,.075f}, 8,65},
+        {"LeftLeg", 3, {0,-.17f,0}, {.055f,.17f,.055f}, 5,80},
+        {"RightUpLeg", 0, {0,-.17f,0}, {.075f,.17f,.075f}, 8,65},
+        {"RightLeg", 5, {0,-.17f,0}, {.055f,.17f,.055f}, 5,80},
+        {"LeftArm", 1, {0,-.11f,0}, {.050f,.11f,.050f}, 4,90},
+        {"LeftForeArm", 7, {0,-.105f,0}, {.045f,.105f,.045f}, 3,75},
+        {"RightArm", 1, {0,-.11f,0}, {.050f,.11f,.050f}, 4,90},
+        {"RightForeArm", 9, {0,-.105f,0}, {.045f,.105f,.045f}, 3,75}
+    };
+    std::vector<RagdollPart> parts;
+    CharacterRagdollComponent record;
+    const glm::vec3 scale = glm::clamp(glm::abs(tf->scale), glm::vec3(0.5f), glm::vec3(2.0f));
+    for (const auto& part : profile) {
+        const int node = rig.FindNode(part.bone);
+        if (node < 0) return false;
+        const auto joint = JointPose::FromMatrix(world * globals[node]);
+        const glm::vec3 offset = part.center * scale;
+        parts.push_back({joint.translation + joint.rotation * offset, joint.rotation, part.half * scale,
+                         joint.translation, part.parent, part.mass, part.swing, 25.0f});
+        record.bones.push_back({node, offset});
+    }
+    record.handle = m_physics->CreateRagdoll(parts, velocity);
+    if (record.handle == InvalidRagdoll) return false;
+    record.remaining = std::clamp(seconds > 0.0f ? seconds : c.knockdownSeconds, 0.65f, 5.0f);
+    record.autoAnimate = c.autoAnimate;
+    record.start = c.currPosition;
+    if (!SetCharacterEnabled(e, false, {})) { m_physics->DestroyRagdoll(record.handle); return false; }
+    m_registry.Add<CharacterRagdollComponent>(e) = std::move(record);
+    mc->visible = true;
+    c.knockedDown = 1.0f;
+    return true;
+}
+
+void Engine::UpdateCharacterRagdolls(float dt) {
+    m_registry.Each<CharacterRagdollComponent, CharacterComponent, AnimatorComponent, TransformComponent>(
+        [&](Entity e, CharacterRagdollComponent& r, CharacterComponent& c, AnimatorComponent& a, TransformComponent& tf) {
+        if (r.handle == InvalidRagdoll) {
+            r.recovery = std::max(0.0f, r.recovery - dt);
+            a.physicalWeight = r.recovery / 0.42f;
+            if (r.recovery == 0.0f) a.physicalBones.reset();
+            return;
+        }
+        const auto pelvis = m_physics->RagdollBody(r.handle, 0);
+        glm::vec3 center;
+        glm::quat rotation;
+        m_physics->GetBodyTransform(pelvis, center, rotation);
+        r.remaining -= dt;
+        if (r.remaining <= 0.0f && (glm::length(m_physics->GetLinearVelocity(pelvis)) < 1.6f || r.remaining < -2.0f)) {
+            const glm::vec3 offsets[] = {{0,0,0},{1.1f,0,0},{-1.1f,0,0},{0,0,1.1f},{0,0,-1.1f}};
+            for (const auto& offset : offsets) {
+                RaycastHit ground;
+                const glm::vec3 origin = (r.remaining < -5.0f ? r.start : center) + offset + glm::vec3(0,1.0f,0);
+                if (!m_physics->Raycast(origin, {0,-1,0}, 4.0f, ground) || ground.normal.y < 0.65f) continue;
+                if (m_physics->GetMass(ground.body) > 0.0f) continue;
+                if (SetCharacterEnabled(e, true, ground.point + glm::vec3(0,0.035f,0))) {
+                    r.recovery = 0.42f;
+                    c.autoAnimate = r.autoAnimate;
+                    break;
+                }
+            }
+        }
+        if (r.recovery == 0.0f) tf.position = center - glm::vec3(0,0.55f,0);
+        const glm::mat4 inverseWorld = glm::inverse(glm::translate(glm::mat4(1),tf.position) *
+            glm::mat4_cast(tf.rotation) * glm::scale(glm::mat4(1),tf.scale));
+        auto bones = std::make_shared<std::vector<AnimatorComponent::PhysicalBone>>();
+        bones->reserve(r.bones.size());
+        for (size_t i = 0; i < r.bones.size(); ++i) {
+            glm::vec3 bodyCenter;
+            glm::quat bodyRotation;
+            m_physics->GetBodyTransform(m_physics->RagdollBody(r.handle, i), bodyCenter, bodyRotation);
+            const auto& bone = r.bones[i];
+            const glm::vec3 joint = bodyCenter - bodyRotation * bone.center;
+            bones->push_back({bone.node, inverseWorld * glm::translate(glm::mat4(1),joint) * glm::mat4_cast(bodyRotation)});
+        }
+        a.physicalBones = std::move(bones);
+        a.physicalWeight = 1.0f;
+        if (r.recovery > 0.0f) {
+            m_physics->DestroyRagdoll(r.handle);
+            r.handle = InvalidRagdoll;
+        }
+    });
 }
 
 bool Engine::SetCharacterEnabled(Entity e, bool enabled, const glm::vec3& position) {
@@ -638,11 +746,43 @@ bool Engine::SetCharacterEnabled(Entity e, bool enabled, const glm::vec3& positi
 }
 
 // Picks clips by name from the movement: idle, walk, run, fall, knockdown (missing ones are skipped).
-void Engine::AnimateCharacters() {
+void Engine::AnimateCharacters(float dt) {
     m_registry.Each<CharacterComponent, AnimatorComponent, ModelComponent>([&](Entity e, CharacterComponent& c, AnimatorComponent& a, ModelComponent& mc) {
         const Model* model = m_assets->GetModel(mc.model);
         if (!model || !c.autoAnimate || c.character == InvalidCharacter) return;
         const Rig& rig = model->rig;
+        if (c.groundIK) {
+            const auto* previous = m_animation->Get(e);
+            const auto* transform = m_registry.TryGet<TransformComponent>(e);
+            const float relativeSpeed = glm::length(c.velocity - c.groundVelocity);
+            const float phase = a.clip >= 0 && rig.clips[a.clip].duration > 0.0f ? a.time / rig.clips[a.clip].duration : 0.0f;
+            if (previous && previous->model == mc.model && transform) {
+                const glm::mat4 world = glm::translate(glm::mat4(1),transform->position) * glm::mat4_cast(transform->rotation) *
+                    glm::scale(glm::mat4(1),transform->scale);
+                const auto inverse = glm::inverse(world);
+                for (int i = 0; i < 2; ++i) {
+                    auto& foot = a.feet[i];
+                    foot.foot = rig.FindNode(i == 0 ? "LeftFoot" : "RightFoot");
+                    foot.knee = foot.foot >= 0 ? rig.nodes[foot.foot].parent : -1;
+                    foot.hip = foot.knee >= 0 ? rig.nodes[foot.knee].parent : -1;
+                    float weight = 0.0f;
+                    const float swing = std::cos(phase * 6.2831853f + i * 3.1415927f);
+                    if (foot.hip >= 0 && c.grounded && c.knockedDown <= 0.0f && c.animationOverrideRemaining <= 0.0f && relativeSpeed < 4.4f) {
+                        const glm::vec3 ankle(world * previous->globals[foot.foot][3]);
+                        RaycastHit hit;
+                        if (m_physics->Raycast(ankle + glm::vec3(0,.22f,0), {0,-1,0}, .51f, hit,
+                                m_physics->GetCharacterBody(c.character)) && hit.normal.y > .62f) {
+                            const glm::vec3 target = ankle + glm::vec3(0,std::clamp(hit.point.y + .075f - ankle.y,-.23f,.23f),0);
+                            foot.position = glm::vec3(inverse * glm::vec4(target,1));
+                            foot.normal = glm::inverse(transform->rotation) * hit.normal;
+                            weight = relativeSpeed < 0.18f ? .82f : std::clamp(.40f - .55f * swing, 0.0f, .75f);
+                        }
+                    }
+                    foot.weight += (weight - foot.weight) * (1.0f - std::exp(-dt * 13.0f));
+                    if (foot.weight < .003f) foot.weight = 0.0f;
+                }
+            }
+        }
         const int idle = rig.FindClip("idle"), walk = rig.FindClip("walk"), run = rig.FindClip("run");
         if (c.startKnockdownClip) {
             c.startKnockdownClip = false;
@@ -654,7 +794,7 @@ void Engine::AnimateCharacters() {
         }
         const glm::vec3 relative = c.velocity - c.groundVelocity;
         const float speed = glm::length(glm::vec2(relative.x, relative.z));
-        if (c.crouched && PlayClip(a, rig, rig.FindClip(speed < 0.15f ? "crouch_idle" : "crouch_walk"), 0.15f, true, 1.0f)) return;
+        if (c.crouched && PlayClip(a, rig, rig.FindClip(speed < 0.15f ? "crouch_idle" : "crouch_walk"), 0.15f, true, speed < 0.15f ? 1.0f : std::clamp(speed / 1.30f, 0.45f, 1.6f))) return;
         if (speed < 0.15f) {
             PlayClip(a, rig, idle, 0.2f, true, 1.0f);
             a.blendClip = -1;
@@ -696,7 +836,13 @@ void Engine::AnimateCharacters() {
             const float weight = std::clamp((speed - low) / std::max(0.1f, high - low), 0.0f, 1.0f);
             const float strideSpeed = primary == idle ? walkSpeed : primary == walk ? glm::mix(walkSpeed, runSpeed, weight) :
                 sprint >= 0 ? glm::mix(runSpeed, sprintSpeed, weight) : runSpeed;
-            PlayClip(a, rig, primary, 0.16f, true, std::clamp(speed / strideSpeed, 0.55f, 2.0f));
+            const float rate = std::clamp(speed / strideSpeed, 0.55f, 2.0f);
+            const float phase = a.clip >= 0 && rig.clips[a.clip].duration > 0.0f
+                ? a.time / rig.clips[a.clip].duration : 0.0f;
+            const bool preservePhase = a.clip == walk || a.clip == run || a.clip == sprint;
+            const bool changed = a.clip != primary;
+            PlayClip(a, rig, primary, 0.16f, true, rate);
+            if (changed && preservePhase && primary != idle) a.time = phase * rig.clips[primary].duration;
             a.blendClip = secondary;
             a.blendWeight = secondary >= 0 ? weight : 0.0f;
             return;
@@ -764,7 +910,25 @@ void Engine::SubmitScene() {
     const MeshHandle cylinder = r.Meshes().Find("cylinder");
     const MeshHandle cube = r.Meshes().Find("cube");
     m_registry.Each<VehicleComponent, TransformComponent>([&](Entity, VehicleComponent& v, TransformComponent& t) {
-        const glm::mat4 body = glm::translate(glm::mat4(1.0f), t.position) * glm::mat4_cast(t.rotation);
+        glm::vec3 position = t.position;
+        glm::quat rotation = t.rotation;
+        if (v.vehicle == InvalidVehicle && v.aiInteractionBody != InvalidBody)
+            m_physics->GetBodyTransform(v.aiInteractionBody, position, rotation);
+        const glm::mat4 body = glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation);
+        for (const auto& seat : v.seats) {
+            if (seat.door <= 0.0f) continue;
+            const float side = seat.openSide != 0 ? static_cast<float>(seat.openSide) : seat.access.x < 0.0f ? -1.0f : 1.0f;
+            const auto he = v.bodyHalfExtents;
+            const float length = he.z * 0.48f;
+            auto hinge = glm::translate(body, glm::vec3(side * he.x, he.y, seat.access.z + length * 0.5f));
+            hinge = glm::rotate(hinge, -side * seat.door * 1.15f, glm::vec3(0,1,0));
+            DrawCommand door;
+            door.mesh = cube;
+            door.model = glm::scale(glm::translate(hinge, glm::vec3(0,0.035f,-length*0.5f)), {0.085f,0.40f,length});
+            door.material = Material{glm::vec3(0.24f,0.27f,0.30f),0.4f,0.4f};
+            r.Submit(door);
+        }
+        if (!v.proceduralShell) return;
         const float radius = m_physics->GetWheelRadius(v.vehicle);
         const float width = m_physics->GetWheelWidth(v.vehicle);
         for (int i = 0; i < m_physics->GetWheelCount(v.vehicle); ++i) {
@@ -795,17 +959,6 @@ void Engine::SubmitScene() {
                                     glm::vec3(he.x * 1.6f, 0.36f, he.z * 0.92f));
         interior.material = Material{glm::vec3(0.025f, 0.024f, 0.023f), 0.0f, 0.85f, 0.0f, glm::vec3(0.0f)};
         r.Submit(interior);
-        if (v.driverDoor > 0.0f) {
-            const float side = static_cast<float>(v.driverDoorSide);
-            DrawCommand door;
-            door.mesh = cube;
-            auto hinge = glm::translate(body, glm::vec3(side * he.x, he.y, he.z * 0.38f));
-            hinge = glm::rotate(hinge, -side * v.driverDoor * 1.15f, glm::vec3(0, 1, 0));
-            door.model = glm::scale(glm::translate(hinge, glm::vec3(0, 0.04f, -he.z * 0.27f)),
-                                    glm::vec3(0.10f, 0.37f, he.z * 0.54f));
-            door.material = Material{glm::vec3(0.24f, 0.27f, 0.30f), 0.4f, 0.4f};
-            r.Submit(door);
-        }
         // Tail lights.
         for (float side : {-1.0f, 1.0f}) {
             DrawCommand light;
@@ -1123,6 +1276,7 @@ void Engine::FlushDestroyQueue() {
 }
 
 void Engine::DestroyEntityNow(Entity e) {
+    if (const auto* ragdoll = m_registry.TryGet<CharacterRagdollComponent>(e)) m_physics->DestroyRagdoll(ragdoll->handle);
     if (!m_registry.Valid(e)) return;
     if (auto* s = m_registry.TryGet<ScriptComponent>(e); s && s->instantiated) m_scripts->DestroyInstance(e);
     if (auto* a = m_registry.TryGet<AudioSourceComponent>(e); a && a->emitter) m_audio->DestroyEmitter(a->emitter);

@@ -4,8 +4,13 @@
 
 #include "core/Engine.h"
 #include "core/Log.h"
+#include "core/Window.h"
+#include "animation/AnimationSystem.h"
+#include "audio/AudioEngine.h"
 #include "environment/Environment.h"
 #include "physics/PhysicsWorld.h"
+#include "raytracing/PathTracer.h"
+#include <fstream>
 #include "renderer/Renderer.h"
 #include "scene/Testbed.h"
 
@@ -90,6 +95,7 @@ bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options)
         Log::Warn("City: showcase sequence unavailable: {}", err);
     // Player and car on Main Street (z = 190), mid-block, in the park-side lane; heading east.
     testbed.environmentDemo = true;
+    testbed.nativePlayer = true;
     testbed.startOnFoot = !options.startInCar;
     testbed.customSpawn = true;
     testbed.spawnPosition = glm::vec3(130.0f, 0.75f, 193.0f);
@@ -107,6 +113,38 @@ bool CityDemo::Start(Engine& engine, Testbed& testbed) {
     m_editor = std::make_unique<CityEditor>(m_desc);
     if (!BuildCity(engine, m_desc, m_district, false)) return false;
     m_started = true;
+    m_driver.player = testbed.Player();
+    if (auto* c = engine.GetRegistry().TryGet<CharacterComponent>(m_driver.player)) {
+        c->physicalKnockdown = true;
+        c->groundIK = true;
+    }
+    if (const auto* model = engine.GetRegistry().TryGet<ModelComponent>(m_driver.player)) m_pedRig = model->model;
+    if (m_options.gameplayCheck) {
+        float along = 0.0f;
+        const auto& net = m_sim->Network();
+        const LaneId lane = net.NearestLane({118.0f, 193.0f}, 10.0f, &along);
+        if (lane == kNone) { Log::Error("[CityGameplayCheck] Fixture lane missing"); return false; }
+        uint32_t fixture = kNone;
+        for (float delta : {0.0f, -8.0f, 8.0f, -16.0f, 16.0f}) {
+            if (along + delta < 5.0f || along + delta > net.Lanes()[lane].length - 15.0f) continue;
+            fixture = m_sim->Traffic().SpawnAt(lane, along + delta, net.Lanes()[lane].toNode);
+            if (fixture != kNone) break;
+        }
+        if (fixture == kNone) { Log::Error("[CityGameplayCheck] Fixture cannot reserve a lane"); return false; }
+        m_gameplayCheckAi = fixture;
+        auto& car = m_sim->Traffic().MutableVehicle(fixture);
+        car.desiredFactor = 0.0f;
+        m_world->StreamNow();
+        m_gameplayCheckCar = m_world->EntityOf(MakePersistentId(AgentKind::Vehicle, fixture));
+        if (m_gameplayCheckCar == NullEntity) return false;
+        const glm::vec3 feet(car.pos.x + car.heading.y * 2.2f, 0.20f, car.pos.y - car.heading.x * 2.2f);
+        if (!engine.SetCharacterEnabled(m_driver.player, true, feet)) { Log::Error("[CityGameplayCheck] Fixture feet obstructed"); return false; }
+        m_gameplayCheckStage = 1;
+    }
+    m_driver.acquireTraffic = [this](Engine& e, size_t seat) { return AcquireTraffic(e, seat); };
+    m_follow.controlFov = true;
+    if (auto* car = engine.GetRegistry().TryGet<VehicleComponent>(testbed.Vehicle())) car->brake = 1.0f;
+    if (m_options.startInCar) m_driver.BoardAtSpawn(engine, testbed.Vehicle());
     if (engine.EnvironmentEnabled()) {
         EnvironmentSystem& env = engine.GetEnvironment();
         env.SetTimeScale(1.0f);   // the city clock sets the hour every frame; 1x keeps weather transitions running
@@ -361,6 +399,9 @@ void CityDemo::AttachAgent(Engine& engine, Entity e, const CityAgentComponent& a
 }
 
 void CityDemo::DetachAgent(Engine& engine, Entity e) {
+    auto& registry = engine.GetRegistry();
+    if (const auto* v = registry.TryGet<VehicleComponent>(e)) engine.GetPhysics().DestroyVehicle(v->vehicle);
+    if (const auto* rb = registry.TryGet<RigidBodyComponent>(e)) engine.GetPhysics().DestroyBody(rb->body);
     if (auto* parts = engine.GetRegistry().TryGet<CityPartsComponent>(e))
     {
         for (const auto& p : parts->parts) engine.DestroyEntity(p.entity);
@@ -371,11 +412,38 @@ void CityDemo::DetachAgent(Engine& engine, Entity e) {
 void CityDemo::SyncAgents(Engine& engine) {
     Registry& reg = engine.GetRegistry();
     const float night = m_night;
+    const glm::vec3 cameraPosition = engine.GetCamera().position;
+    const auto* pedModel = engine.GetAssets().GetModel(m_pedRig);
+    unsigned skeletalBudget = 16;
     reg.Each<CityAgentComponent, CityPartsComponent, TransformComponent>([&](Entity e, CityAgentComponent& agent, CityPartsComponent& parts, TransformComponent& tf) {
         const glm::quat root = tf.rotation;
+        auto* interaction = reg.TryGet<VehicleComponent>(e);
+        const bool physical = interaction && interaction->vehicle != InvalidVehicle;
+        const glm::vec3 renderPosition = tf.position - (physical ? root * glm::vec3(0, parts.bodyLift, 0) : glm::vec3(0.0f));
         if (parts.body != 0xFFFFFFFFu) engine.GetPhysics().SetBodyTransform(parts.body, tf.position + glm::vec3(0.0f, parts.bodyLift, 0.0f), root, false);
         const CityVehicleVisual* vv = agent.kind == AgentKind::Vehicle ? reg.TryGet<CityVehicleVisual>(e) : nullptr;
+        if (interaction && !physical && vv) interaction->aiSpeedKmh = vv->speed * 3.6f;
         const CityPedVisual* pv = agent.kind == AgentKind::Pedestrian ? reg.TryGet<CityPedVisual>(e) : nullptr;
+        bool skeletal = false;
+        if (pv && pedModel) {
+            auto* mesh = reg.TryGet<ModelComponent>(e);
+            skeletal = skeletalBudget > 0 && glm::distance(cameraPosition, tf.position) < (mesh && mesh->visible ? 30.0f : 24.0f);
+            if (skeletal) {
+                --skeletalBudget;
+                if (!mesh) {
+                    mesh = &reg.Add<ModelComponent>(e);
+                    mesh->model = m_pedRig;
+                    reg.Add<AnimatorComponent>(e);
+                }
+                auto& a = reg.Get<AnimatorComponent>(e);
+                a.inPlace = true;
+                a.evaluateEvery = glm::distance(cameraPosition, tf.position) > 16.0f ? 2 : 1;
+                const auto& rig = pedModel->rig;
+                const int clip = rig.FindClip(pv->speed > 2.8f ? "run" : pv->speed > 0.15f ? "walk" : "idle");
+                PlayClip(a, rig, clip, 0.22f, true, pv->speed < 0.15f ? 1.0f : std::clamp(pv->speed / 1.4f, 0.45f, 2.1f));
+            }
+            if (mesh) mesh->visible = skeletal;
+        }
         const PedPose pose = pv ? ComputePedPose(pv->stridePhase, pv->speed) : PedPose{};
         for (CityPartsComponent::Part& p : parts.parts) {
             glm::quat local(1, 0, 0, 0);
@@ -398,13 +466,269 @@ void CityDemo::SyncAgents(Engine& engine) {
             const glm::quat rot = root * local;
             TransformComponent& pt = reg.Get<TransformComponent>(p.entity);
             pt.rotation = rot;
-            pt.position = tf.position + root * (p.pivot + extra) - rot * p.pivot;
+            pt.position = renderPosition + root * (p.pivot + extra) - rot * p.pivot;
             if (auto* mc = reg.TryGet<MeshComponent>(p.entity)) {
-                mc->visible = visible;
+                mc->visible = visible && !skeletal;
                 mc->emissive = emissive;
             }
         }
     });
+}
+
+bool CityDemo::PromoteVehicle(Engine& engine, Entity entity, size_t seatIndex) {
+    auto& reg = engine.GetRegistry();
+    auto& physics = engine.GetPhysics();
+    auto* parts = reg.TryGet<CityPartsComponent>(entity);
+    const auto* agent = reg.TryGet<CityAgentComponent>(entity);
+    const auto* visual = reg.TryGet<CityVehicleVisual>(entity);
+    const auto* tf = reg.TryGet<TransformComponent>(entity);
+    if (!parts || !agent || !visual || !tf || visual->speed > 0.55f || parts->body == InvalidBody) return false;
+    auto desc = MakeVehicleProfile(VehicleProfile::Sedan);
+    desc.position = tf->position + glm::vec3(0, parts->bodyLift, 0);
+    desc.rotation = tf->rotation;
+    desc.halfExtents.z = m_sim->Traffic().Vehicles()[agent->simId].length * 0.5f;
+    BodyHandle body;
+    const VehicleHandle handle = physics.CreateRaycastVehicle(desc, entity, body);
+    if (handle == InvalidVehicle) return false;
+    physics.DestroyBody(parts->body);
+    parts->body = InvalidBody;
+    auto& rb = reg.Add<RigidBodyComponent>(entity);
+    rb = {body, BodyMotion::Dynamic, desc.position, desc.position, desc.rotation, desc.rotation};
+    auto* existing = reg.TryGet<VehicleComponent>(entity);
+    const VehicleComponent original = existing ? *existing : VehicleComponent{};
+    auto& v = existing ? *existing : reg.Add<VehicleComponent>(entity);
+    v.vehicle = handle;
+    v.aiInteractionBody = InvalidBody;
+    v.bodyHalfExtents = desc.halfExtents;
+    v.proceduralShell = false;
+    v.brake = 1.0f;
+    if (m_driver.RequestVehicle(engine, entity, seatIndex) && m_sim->Traffic().TakeControl(agent->simId)) return true;
+    m_driver.Cancel(engine);
+    physics.DestroyVehicle(handle);
+    physics.DestroyBody(body);
+    reg.Remove<VehicleComponent>(entity);
+    reg.Remove<RigidBodyComponent>(entity);
+    BodyDesc kinematic;
+    kinematic.position = desc.position;
+    kinematic.rotation = desc.rotation;
+    kinematic.halfExtents = {desc.halfExtents.x, 0.65f, desc.halfExtents.z};
+    kinematic.motion = MotionType::Kinematic;
+    kinematic.layer = ObjectLayer::DynamicProp;
+    kinematic.userData = entity;
+    parts->body = physics.CreateBody(kinematic);
+    if (original.aiInteractionBody != InvalidBody) {
+        auto& restored = reg.Add<VehicleComponent>(entity);
+        restored = original;
+        restored.aiInteractionBody = parts->body;
+    }
+    return false;
+}
+
+bool CityDemo::AcquireTraffic(Engine& engine, size_t seat) {
+    auto& reg = engine.GetRegistry();
+    const auto* player = reg.TryGet<CharacterComponent>(m_driver.player);
+    if (!player || !player->grounded) return false;
+    std::vector<std::pair<float, Entity>> nearby;
+    reg.Each<CityAgentComponent, CityVehicleVisual, TransformComponent>([&](Entity e, CityAgentComponent&, CityVehicleVisual& v, TransformComponent& t) {
+        const float distance = glm::distance(t.position, player->currPosition);
+        if (v.speed < 0.55f && distance < 5.0f && !reg.Has<RigidBodyComponent>(e)) nearby.emplace_back(distance, e);
+    });
+    std::sort(nearby.begin(), nearby.end());
+    // Retain a bounded number of off-lane vehicles until somebody repositions them.
+    size_t controlled = 0;
+    reg.Each<CityAgentComponent, VehicleComponent>([&](Entity, CityAgentComponent&, VehicleComponent&) { ++controlled; });
+    for (auto [distance, entity] : nearby) {
+        if (seat != GameplayDriver::AnyPassengerSeat) {
+            if (controlled < 8 && PromoteVehicle(engine, entity, seat)) return true;
+            continue;
+        }
+        const auto* parts = reg.TryGet<CityPartsComponent>(entity);
+        const auto* agent = reg.TryGet<CityAgentComponent>(entity);
+        if (!parts || !agent || parts->body == InvalidBody) continue;
+        auto* access = reg.TryGet<VehicleComponent>(entity);
+        if (!access) access = &reg.Add<VehicleComponent>(entity);
+        access->proceduralShell = false;
+        access->aiInteractionBody = parts->body;
+        access->bodyHalfExtents.z = m_sim->Traffic().Vehicles()[agent->simId].length * 0.5f;
+        if (m_driver.RequestVehicle(engine, entity, seat)) return true;
+    }
+    return false;
+}
+
+void CityDemo::SyncTrafficOwnership(Engine& engine) {
+    auto& reg = engine.GetRegistry();
+    auto& physics = engine.GetPhysics();
+    auto& traffic = m_sim->Traffic();
+    std::vector<Entity> returned;
+    reg.Each<CityAgentComponent, VehicleComponent, RigidBodyComponent>(
+        [&](Entity entity, CityAgentComponent& agent, VehicleComponent& vehicle, RigidBodyComponent& rigid) {
+        const glm::vec3 heading = rigid.currRotation * glm::vec3(0, 0, 1);
+        const auto telemetry = physics.GetVehicleTelemetry(vehicle.vehicle);
+        traffic.PlaceControlled(agent.simId, {rigid.currPosition.x, rigid.currPosition.z}, {heading.x, heading.z},
+                                telemetry.speedKmh / 3.6f);
+        bool occupied = false;
+        for (const auto& seat : vehicle.seats) occupied |= reg.Valid(seat.occupant) || seat.door > 0.01f;
+        if (!occupied && traffic.ReturnControl(agent.simId)) returned.push_back(entity);
+        if (auto* visual = reg.TryGet<CityVehicleVisual>(entity)) {
+            visual->speed = telemetry.speedKmh / 3.6f;
+            visual->wheelAngle = std::fmod(visual->wheelAngle + physics.GetWheelState(vehicle.vehicle, 0).angularVelocity / 60.0f, 6.2831853f);
+            visual->steerAngle = vehicle.steering * 0.5f;
+            visual->headlights = m_night > 0.5f;
+            visual->brakeLights = vehicle.brake > 0.1f;
+        }
+    });
+    for (Entity e : returned) {
+        auto& parts = reg.Get<CityPartsComponent>(e);
+        auto& vehicle = reg.Get<VehicleComponent>(e);
+        auto& rb = reg.Get<RigidBodyComponent>(e);
+        const auto& agent = reg.Get<CityAgentComponent>(e);
+        const auto& state = traffic.Vehicles()[agent.simId];
+        const float yaw = std::atan2(state.heading.x, state.heading.y);
+        auto& ip = reg.Get<CityInterpComponent>(e);
+        ip.prevPos = ip.currPos = {state.pos.x, m_world->Config().groundY, state.pos.y};
+        ip.prevYaw = ip.currYaw = yaw;
+        ip.offsetPrev = ip.offsetCurr = glm::vec3(0.0f);
+        BodyDesc b;
+        b.position = ip.currPos + glm::vec3(0, parts.bodyLift, 0);
+        b.rotation = glm::angleAxis(yaw, glm::vec3(0,1,0));
+        b.halfExtents = {vehicle.bodyHalfExtents.x, 0.65f, vehicle.bodyHalfExtents.z};
+        b.motion = MotionType::Kinematic;
+        b.layer = ObjectLayer::DynamicProp;
+        b.userData = e;
+        physics.DestroyVehicle(vehicle.vehicle);
+        physics.DestroyBody(rb.body);
+        parts.body = physics.CreateBody(b);
+        reg.Remove<VehicleComponent>(e);
+        reg.Remove<RigidBodyComponent>(e);
+    }
+}
+
+void CityDemo::FixedGameplay(Engine& engine, float dt) {
+    if (m_mode != Mode::Explore || m_editorCamera) return;
+    m_driver.FixedUpdate(engine, dt);
+    if (m_options.gameplayCheck) CheckGameplay(engine, dt);
+}
+
+void CityDemo::CheckGameplay(Engine& engine, float dt) {
+    if (m_gameplayCheckStage < 1 || m_gameplayCheckStage >= 9) return;
+    m_gameplayCheckTime += dt;
+    auto fail = [&](const char* message) {
+        Log::Error("[CityGameplayCheck] Stage {}: {}", m_gameplayCheckStage, message);
+        m_gameplayCheckStage = -1;
+        engine.RequestQuit();
+    };
+    auto advance = [&] { ++m_gameplayCheckStage; m_gameplayCheckTime = 0.0f; };
+    if (m_gameplayCheckTime > 12.0f) return fail("timed out");
+    auto& reg = engine.GetRegistry();
+    auto& in = engine.GetInput();
+    auto& traffic = m_sim->Traffic();
+    auto* car = reg.TryGet<VehicleComponent>(m_gameplayCheckCar);
+    float speed = car ? engine.GetPhysics().GetVehicleTelemetry(car->vehicle).speedKmh : 0.0f;
+    const auto* player = reg.TryGet<CharacterComponent>(m_driver.player);
+    if (!player) return fail("player missing");
+    if (m_gameplayCheckStage == 1 && m_gameplayCheckTime > 0.7f) {
+        if (!PromoteVehicle(engine, m_gameplayCheckCar, GameplayDriver::DefaultDriverSeat))
+            return fail("could not enter district traffic vehicle");
+        traffic.MutableVehicle(m_gameplayCheckAi).desiredFactor = 1.0f;
+        advance();
+    } else if (m_gameplayCheckStage == 2 && m_driver.phase == DriverPhase::Driving) {
+        if (!car || car->driver != m_driver.player || traffic.Vehicles()[m_gameplayCheckAi].state != Vehicle::State::External)
+            return fail("ownership transfer did not hold");
+        in.InjectKey(GLFW_KEY_W, true);
+        advance();
+    } else if (m_gameplayCheckStage == 3 && m_gameplayCheckTime > 1.4f) {
+        if (speed < 8.0f) return fail("driving input did not accelerate the city car");
+        if (!m_options.gameplayCapture.empty()) engine.RequestScreenshot(m_options.gameplayCapture);
+        in.InjectKey(GLFW_KEY_W, false);
+        in.InjectKey(GLFW_KEY_SPACE, true);
+        advance();
+    } else if (m_gameplayCheckStage == 4 && m_gameplayCheckTime > 0.5f && speed < 1.7f) {
+        in.InjectKey(GLFW_KEY_SPACE, false);
+        if (!m_driver.RequestExit(engine)) return fail("no safe exit");
+        advance();
+    } else if (m_gameplayCheckStage == 5 && m_driver.phase == DriverPhase::OnFoot) {
+        if (car) {
+            const auto* rb = reg.TryGet<RigidBodyComponent>(m_gameplayCheckCar);
+            if (rb) {
+                glm::vec3 away = player->currPosition - rb->currPosition;
+                away.y = 0.0f;
+                const float separation = glm::length(away);
+                if (separation > 0.1f && separation < 4.3f)
+                    reg.Get<CharacterComponent>(m_driver.player).moveVelocity = away * (2.0f / separation);
+                if (m_gameplayCheckTime > 11.9f) {
+                    float along = 0;
+                    const auto& v = traffic.Vehicles()[m_gameplayCheckAi];
+                    auto lane = m_sim->Network().NearestLane(v.pos, 4.0f, &along);
+                    Log::Warn("[CityGameplayCheck] handback pos {},{} lane {} along {} speed {}", v.pos.x, v.pos.y, lane, along, v.speed);
+                }
+            }
+            return;
+        }
+        if (traffic.Vehicles()[m_gameplayCheckAi].state != Vehicle::State::Driving ||
+            engine.GetCameraTarget() != m_driver.player || player->character == InvalidCharacter)
+            return fail("AI did not reacquire the real vehicle");
+        advance();
+    } else if (m_gameplayCheckStage == 6 && m_gameplayCheckTime > 0.35f) {
+        // Test the passenger role on a stable car while the brokered vehicle rejoins live traffic.
+        Entity candidate = NullEntity;
+        reg.Each<VehicleComponent, RigidBodyComponent>([&](Entity e, VehicleComponent&, RigidBodyComponent&) {
+            if (!reg.Has<CityAgentComponent>(e)) candidate = e;
+        });
+        if (candidate == NullEntity || !m_driver.BoardAtSpawn(engine, candidate, GameplayDriver::AnyPassengerSeat))
+            return fail("passenger boarding failed");
+        if (m_driver.phase != DriverPhase::Passenger || reg.Get<VehicleComponent>(candidate).driver != NullEntity)
+            return fail("passenger claimed driving controls");
+        advance();
+    } else if (m_gameplayCheckStage == 7) {
+        if (m_driver.phase == DriverPhase::Passenger && !m_driver.RequestExit(engine)) return fail("passenger had no safe exit");
+        if (m_driver.phase != DriverPhase::OnFoot) return;
+        engine.KnockDown(m_driver.player, {1.0f,0.75f,0.25f}, 1.25f);
+        if (player->character != InvalidCharacter || !reg.Has<CharacterRagdollComponent>(m_driver.player))
+            return fail("articulated impact reaction did not start");
+        advance();
+    } else if (m_gameplayCheckStage == 8 && player->character != InvalidCharacter) {
+        advance();
+        Log::Info("[CityGameplayCheck] PASS AI takeover, city driving, exit, AI reacquisition, passenger boarding/exit, ragdoll recovery");
+        engine.RequestQuit();
+    }
+}
+
+void CityDemo::UpdateExploreCamera(Engine& engine, float dt) {
+    m_driver.UpdateInput(engine);
+    const auto& input = engine.GetInput();
+    if (input.IsKeyPressed(GLFW_KEY_V)) engine.GetWindow().SetCursorCaptured(!engine.GetWindow().CursorCaptured());
+    if (input.IsKeyPressed(GLFW_KEY_C)) m_firstPerson = !m_firstPerson;
+    const bool driving = m_driver.InVehicle();
+    auto& reg = engine.GetRegistry();
+    auto& physics = engine.GetPhysics();
+    auto* character = reg.TryGet<CharacterComponent>(m_driver.player);
+    const Entity subject = driving ? m_driver.vehicle : m_driver.player;
+    const auto* tf = reg.TryGet<TransformComponent>(subject);
+    if (!tf || !character) return;
+    const auto* body = reg.TryGet<RigidBodyComponent>(subject);
+    const auto* vehicle = driving ? reg.TryGet<VehicleComponent>(subject) : nullptr;
+    const BodyHandle self = driving && body ? body->body : vehicle ? vehicle->aiInteractionBody :
+        physics.GetCharacterBody(character->character);
+    const glm::vec3 forward = tf->rotation * glm::vec3(0,0,1);
+    m_follow.distance = driving ? m_carZoom : m_walkZoom;
+    m_follow.pivotHeight = driving ? 1.1f : character->crouched ? 1.0f : 1.55f;
+    m_follow.firstPerson = !driving && m_firstPerson;
+    m_driver.strafe = m_follow.firstPerson || input.IsMouseDown(GLFW_MOUSE_BUTTON_RIGHT);
+    m_follow.recenterOnHeading = driving;
+    m_follow.speedFov = driving ? 5.0f : 2.0f;
+    m_follow.speedForFullFov = driving ? 30.0f : 6.0f;
+    const glm::vec3 feet = tf->position - glm::vec3(0, driving ? 0.0f : character->originHeight, 0);
+    const glm::vec3 velocity = vehicle && !body ? forward * (vehicle->aiSpeedKmh / 3.6f) :
+        driving ? physics.GetLinearVelocity(self) : character->velocity;
+    m_follow.Update(engine.GetCamera(), input, feet, velocity,
+                    std::atan2(forward.x, forward.z), dt, !ImGui::GetIO().WantCaptureMouse, engine.GetWindow().CursorCaptured(),
+                    [&](const glm::vec3& from, const glm::vec3& dir, float distance) {
+                        return physics.SphereClearance(from, dir, distance, 0.19f, self);
+                    });
+    (driving ? m_carZoom : m_walkZoom) = m_follow.distance;
+    if (auto* model = reg.TryGet<ModelComponent>(m_driver.player))
+        model->visible = m_driver.phase == DriverPhase::Exiting || (!driving && (!m_follow.firstPerson || character->knockedDown > 0.0f) &&
+            glm::distance(engine.GetCamera().position, engine.GetCamera().target) > 0.82f);
 }
 
 void CityDemo::SyncSignals(Engine& engine) {
@@ -451,12 +775,22 @@ void CityDemo::SetRain(float rain) {
 // ------------------------------------------------------------------------------------------------ modes
 
 void CityDemo::SetMode(Engine& engine, Testbed& testbed, Mode mode) {
+    if (m_lensOwned) {
+        if (auto* tracer = engine.GetRenderer().GetPathTracer()) {
+            tracer->settings.depthOfField = m_savedDof;
+            tracer->settings.focusDistance = m_savedFocus;
+            tracer->settings.fStop = m_savedFStop;
+        }
+        m_lensOwned = false;
+    }
+    engine.GetCamera().up = {0,1,0};
     m_mode = mode;
     m_modeTime = 0.0;
     m_fade = 0.0f;
     m_shotName.clear();
     if (mode == Mode::Explore) {
-        engine.SetCameraTarget(testbed.startOnFoot && testbed.Player() != NullEntity ? testbed.Player() : testbed.Vehicle());
+        engine.SetCameraTarget(m_driver.InVehicle() ? m_driver.vehicle : testbed.Player());
+        m_follow.Reset();
     }
 }
 
@@ -469,12 +803,14 @@ void CityDemo::FeedPlayer(Engine& engine, Testbed& testbed, float dt) {
     if (m_mode == Mode::Explore) {
         const Entity target = engine.GetCameraTarget();
         if (target != NullEntity && engine.GetEntityTransform(target, pos, rot)) {
-            const bool inCar = target == testbed.Vehicle();
+            const auto* car = engine.GetRegistry().TryGet<VehicleComponent>(target);
+            const bool inCar = car != nullptr;
             body.present = true;
             body.pos = {pos.x, pos.z};
             body.inVehicle = inCar;
-            body.radius = inCar ? 0.9f : 0.35f;
-            body.length = inCar ? 4.5f : 0.7f;
+            body.vehicleAlreadyInTraffic = inCar && engine.GetRegistry().Has<CityAgentComponent>(target);
+            body.radius = inCar ? car->bodyHalfExtents.x : 0.35f;
+            body.length = inCar ? car->bodyHalfExtents.z * 2.0f : 0.7f;
             const glm::vec2 now(pos.x, pos.z);
             if (m_havePrevPlayer && dt > 1e-4f) body.velocity = {(now.x - m_prevPlayer.x) / dt, (now.y - m_prevPlayer.y) / dt};
             m_prevPlayer = now;
@@ -492,9 +828,9 @@ void CityDemo::FeedPlayer(Engine& engine, Testbed& testbed, float dt) {
     if (!focus.empty()) m_world->SetFocus(focus);
 }
 
-void CityDemo::UpdateCameraModes(Engine& engine, Testbed&, float dt) {
+void CityDemo::UpdateCameraModes(Engine& engine, Testbed& testbed, float dt) {
     Camera& cam = engine.GetCamera();
-    m_modeTime += dt;
+    if (m_mode != Mode::Showcase || !m_timelinePaused) m_modeTime += dt;
     if (m_editorCamera && m_mode == Mode::Explore) {
         Input& in = engine.GetInput();
         const float speed = m_editorCamHeight * 0.8f * dt;
@@ -522,6 +858,30 @@ void CityDemo::UpdateCameraModes(Engine& engine, Testbed&, float dt) {
         const ShowcaseState st = m_showcase.Evaluate(static_cast<float>(m_modeTime));
         cam.position = st.pose.position;
         cam.target = st.pose.target;
+        cam.up = st.pose.up;
+        if (st.trackPlayer) {
+            glm::vec3 target;
+            glm::quat rotation;
+            const Entity subject = m_driver.InVehicle() ? m_driver.vehicle : m_driver.player;
+            if (engine.GetEntityTransform(subject, target, rotation) && glm::distance(target, cam.position) > 0.1f) {
+                cam.target = target + glm::vec3(0,1.1f,0);
+                if (std::abs(glm::dot(cam.Forward(), cam.up)) > 0.98f) cam.up = {0,0,1};
+            }
+        }
+        if (auto* tracer = engine.GetRenderer().GetPathTracer()) {
+            const bool authored = st.pose.focusDistance >= 0.0f || st.pose.fStop >= 0.0f;
+            if (authored && !m_lensOwned) {
+                m_savedDof = tracer->settings.depthOfField;
+                m_savedFocus = tracer->settings.focusDistance;
+                m_savedFStop = tracer->settings.fStop;
+                m_lensOwned = true;
+            }
+            if (m_lensOwned) {
+                tracer->settings.depthOfField = authored || m_savedDof;
+                tracer->settings.focusDistance = st.pose.focusDistance >= 0 ? st.pose.focusDistance : m_savedFocus;
+                tracer->settings.fStop = st.pose.fStop > 0 ? std::clamp(st.pose.fStop, 0.7f, 24.0f) : m_savedFStop;
+            }
+        }
         cam.fovDegrees = st.pose.fovDegrees;
         m_fade = st.blackAlpha;
         m_shotName = m_showcase.shots[std::min<size_t>(st.shot, m_showcase.shots.size() - 1)].name;
@@ -529,7 +889,7 @@ void CityDemo::UpdateCameraModes(Engine& engine, Testbed&, float dt) {
             m_sim->SetClockHours(st.hour);
             m_sim->SetWeather({st.rain, 0.0f});
         }
-        if (st.finished) m_mode = Mode::Menu;
+        if (st.finished) SetMode(engine, testbed, Mode::Menu);
     } else if (m_mode == Mode::Benchmark) {
         // Repeatable route: a loop along Main Street at street level, then an aerial sweep.
         const float t = static_cast<float>(m_modeTime);
@@ -576,17 +936,27 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
     }
     if (m_editorNeedsApply) ApplyEditedCity(engine, testbed);
     Input& input = engine.GetInput();
+    if (input.IsKeyPressed(GLFW_KEY_F8)) m_showTimeline = !m_showTimeline;
     if (input.IsKeyPressed(GLFW_KEY_F7)) m_showStats = !m_showStats;
     if (input.IsKeyPressed(GLFW_KEY_F6)) m_showEditor = !m_showEditor;
     if (m_mode != Mode::Menu && !engine.GetInput().IsKeyPressedRaw(GLFW_KEY_LEFT_CONTROL) && input.IsKeyPressedRaw(GLFW_KEY_F10)) SetMode(engine, testbed, Mode::Menu);
     m_frameMsAvg = m_frameMsAvg * 0.95f + static_cast<float>(engine.GetFrameStats().frameMs) * 0.05f;
     if (m_mode != Mode::Explore || m_editorCamera) UpdateCameraModes(engine, testbed, dt);
+    else UpdateExploreCamera(engine, dt);
     FeedPlayer(engine, testbed, dt);
+    SyncTrafficOwnership(engine);
     m_world->Update(dt);
     SyncEnvironment(engine);
     SyncAgents(engine);
     SyncSignals(engine);
-    for (const CityAudioEvent& ev : m_world->TakeAudioEvents()) { (void)ev; }
+    for (const CityAudioEvent& ev : m_world->TakeAudioEvents()) {
+        const glm::vec3 pos = ev.position;
+        if (glm::distance(engine.GetCamera().position, pos) > 24.0f) continue;
+        if (ev.kind == CityAudioEventKind::Footstep)
+            engine.GetAudio().Play("mage://footstep/concrete/0", 0.12f, 1.0f, false, &pos);
+        else if (ev.kind == CityAudioEventKind::Impact)
+            engine.GetAudio().Play("mage://impact/1", 0.35f, 1.0f, false, &pos);
+    }
 }
 
 std::string CityDemo::SummaryLine() const {
@@ -611,8 +981,42 @@ void CityDemo::DrawUI(Engine& engine, Testbed& testbed) {
         dl->AddText(nullptr, 34.0f, ImVec2(ds.x * 0.05f, ds.y * 0.88f), IM_COL32(255, 255, 255, 235), m_shotName.c_str());
         dl->AddText(nullptr, 20.0f, ImVec2(ds.x * 0.05f, ds.y * 0.84f), IM_COL32(230, 200, 120, 220), "MAGE  |  PROJECT METROPOLIS");
     }
+    if (m_mode == Mode::Explore && !m_editorCamera) {
+        const char* prompt = m_driver.InVehicle() ? "F / Y  Exit when stopped" :
+            m_driver.phase == DriverPhase::OnFoot ? "F / Y  Drive a stopped car    Alt+F / LB+Y  Ride" : "F / Y  Cancel entry";
+        ImGui::GetForegroundDrawList()->AddText({24, ImGui::GetIO().DisplaySize.y - 40}, IM_COL32(255,255,255,245), prompt);
+    }
     if (m_showStats && m_mode != Mode::Menu) DrawStats(engine);
     if (m_showEditor) DrawEditor(engine, testbed);
+    if (m_showTimeline && !m_showcase.shots.empty()) {
+        if (ImGui::Begin("Showcase Timeline", &m_showTimeline, ImGuiWindowFlags_AlwaysAutoResize)) {
+            if (m_mode != Mode::Showcase && ImGui::Button("Preview sequence")) SetMode(engine, testbed, Mode::Showcase);
+            ImGui::Checkbox("Pause", &m_timelinePaused);
+            float time = static_cast<float>(m_modeTime);
+            if (ImGui::SliderFloat("Time (s)", &time, 0.0f, m_showcase.TotalDuration())) m_modeTime = time;
+            ImGui::SliderInt("Shot", &m_timelineShot, 0, static_cast<int>(m_showcase.shots.size()) - 1);
+            auto& shot = m_showcase.shots[m_timelineShot];
+            ImGui::TextUnformatted(shot.name.c_str());
+            ImGui::SliderFloat("Fade (s)", &shot.fade, 0.0f, shot.duration * 0.5f);
+            ImGui::Checkbox("Track player", &shot.trackPlayer);
+            m_timelineKey = std::min(m_timelineKey, static_cast<int>(shot.path.keys.size()) - 1);
+            ImGui::SliderInt("Key", &m_timelineKey, 0, static_cast<int>(shot.path.keys.size()) - 1);
+            auto& key = shot.path.keys[m_timelineKey];
+            ImGui::DragFloat3("Position", &key.position.x, 0.25f);
+            ImGui::DragFloat3("Look at", &key.target.x, 0.25f);
+            ImGui::Checkbox("Use rotation", &key.useRotation);
+            if (key.useRotation) ImGui::DragFloat4("Quaternion (xyzw)", &key.rotation.x, 0.01f);
+            ImGui::SliderFloat("Field of view", &key.fovDegrees, 15.0f, 110.0f);
+            ImGui::DragFloat("Focus distance (-1 default)", &key.focusDistance, 0.1f, -1.0f, 500.0f);
+            ImGui::DragFloat("f-stop (-1 default)", &key.fStop, 0.05f, -1.0f, 24.0f);
+            if (ImGui::Button("Export showcase_edited.json") && shot.path.Valid()) {
+                std::ofstream file("showcase_edited.json", std::ios::binary);
+                file << m_showcase.Serialize();
+                if (!file) Log::Warn("Could not export showcase_edited.json");
+            }
+        }
+        ImGui::End();
+    }
 }
 
 void CityDemo::DrawMenu(Engine& engine, Testbed& testbed) {

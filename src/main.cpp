@@ -102,10 +102,10 @@ int main(int argc, char** argv) {
     bool gameplayGround = false;
     bool gameplayCheck = false;
     bool cityMode = false;                   // --city
-    bool cityEditTest = false, cityOpenEditor = false, cityInCar = false;
+    bool cityGameplayCheck = false, cityEditTest = false, cityOpenEditor = false, cityInCar = false;
     float cityStart = 0.0f, cityPlayerX = 0.0f, cityPlayerZ = 0.0f;
     bool cityHasPlayer = false;
-    std::string cityModeArg = "menu", cityFile;
+    std::string cityModeArg = "menu", cityFile, cityShowcase;
     int cityVehicles = -1, cityPeds = -1;
     double cityHour = -1.0;
     float cityRain = -1.0f;
@@ -161,7 +161,9 @@ int main(int argc, char** argv) {
         else if (arg == "--gameplay-ground") gameplayGround = true;
         else if (arg == "--city") cityMode = true;
         else if (arg == "--city-mode" && i + 1 < argc) { cityMode = true; cityModeArg = argv[++i]; }
+        else if (arg == "--city-showcase" && i + 1 < argc) cityShowcase = argv[++i];
         else if (arg == "--city-file" && i + 1 < argc) cityFile = argv[++i];
+        else if (arg == "--city-gameplay-check") { cityMode = true; cityModeArg = "explore"; cityGameplayCheck = true; }
         else if (arg == "--city-edit-test") cityEditTest = true;
         else if (arg == "--city-editor") cityOpenEditor = true;
         else if (arg == "--city-in-car") cityInCar = true;
@@ -239,6 +241,7 @@ int main(int argc, char** argv) {
     if (cityMode) {
         mage::CityDemo::Options co;
         if (!cityFile.empty()) co.cityFile = cityFile;
+        if (!cityShowcase.empty()) co.showcaseFile = cityShowcase;
         co.mode = cityModeArg == "explore" ? mage::CityDemo::Mode::Explore : cityModeArg == "showcase" ? mage::CityDemo::Mode::Showcase
                   : cityModeArg == "benchmark" ? mage::CityDemo::Mode::Benchmark : mage::CityDemo::Mode::Menu;
         if (cityVehicles >= 0) co.vehicles = cityVehicles;
@@ -247,6 +250,8 @@ int main(int argc, char** argv) {
         else if (timeOfDay >= 0.0) co.startHour = timeOfDay;
         if (cityRain >= 0.0f) co.rain = cityRain;
         co.editSelfTest = cityEditTest;
+        co.gameplayCheck = cityGameplayCheck;
+        if (cityGameplayCheck) co.gameplayCapture = screenshotPath;
         co.openEditor = cityOpenEditor;
         co.startInCar = cityInCar;
         co.hasPlayerStart = cityHasPlayer;
@@ -312,6 +317,7 @@ int main(int argc, char** argv) {
 
     engine.OnFixedUpdate = [&](float dt) {
         if (gameplayGround) ground.FixedUpdate(engine, dt);
+        else if (cityMode) city.FixedGameplay(engine, dt);
         else testbed.FixedUpdate(engine, dt);
     };
     engine.OnUpdate = [&](float dt) {
@@ -419,7 +425,7 @@ int main(int argc, char** argv) {
         if (input.IsKeyPressed(GLFW_KEY_TAB)) showTuning = !showTuning;
         if (input.IsKeyPressedRaw(GLFW_KEY_F11)) showEnvironment = !showEnvironment;
         if (gameplayGround) ground.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
-        else if (!(cityMode && city.OwnsCamera())) testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
+        else if (!cityMode) testbed.Update(engine, dt, !ImGui::GetIO().WantCaptureMouse);
         if (cityMode) {
             city.Update(engine, testbed, dt);
             if (city.WantsQuit()) engine.RequestQuit();
@@ -440,7 +446,7 @@ int main(int argc, char** argv) {
     };
     engine.OnImGui = [&] {
         if (gameplayGround) ground.Draw(engine);
-        else if (!cityMode || city.GetMode() == mage::CityDemo::Mode::Explore) testbed.DrawHud(engine);
+        else if (!cityMode) testbed.DrawHud(engine);
         if (cityMode) city.DrawUI(engine, testbed);
         if (envDemo) demo.DrawHud(engine);
         if (showEnvironment) mage::DrawEnvironmentPanel(engine, &showEnvironment, engine.GetCamera().target);
@@ -450,5 +456,5 @@ int main(int argc, char** argv) {
 
     engine.Run();
     engine.Shutdown();
-    return gameplayCheck && !ground.CheckPassed() ? 1 : 0;
+    return (gameplayCheck && !ground.CheckPassed()) || (cityGameplayCheck && !city.GameplayCheckPassed()) ? 1 : 0;
 }

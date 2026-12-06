@@ -14,7 +14,7 @@
 namespace mage::city {
 
 struct Vehicle {
-    enum class State : uint8_t { Driving, Parked };
+    enum class State : uint8_t { Driving, Parked, External };
     uint32_t id = 0;
     State state = State::Driving;
     LaneId lane = kNone;
@@ -36,6 +36,7 @@ struct Vehicle {
     float planAcc = 0.0f, maxAdvance = 0.0f;
     LaneId laneChangeTo = kNone;
     bool blockedByObstacle = false, needReplan = false;
+    uint32_t externalObstacle = kNone;
 };
 
 struct TrafficStats {
@@ -62,6 +63,10 @@ public:
     void RemoveObstacle(uint32_t id);
     // Relocates an obstacle (e.g. the player standing on the road) without growing the obstacle list.
     void MoveObstacle(uint32_t id, LaneId lane, float s, float length);
+
+    bool TakeControl(uint32_t id);
+    bool PlaceControlled(uint32_t id, Vec2 position, Vec2 heading, float speed);
+    bool ReturnControl(uint32_t id);
 
     const std::vector<Vehicle>& Vehicles() const { return m_veh; }
     Vehicle& MutableVehicle(uint32_t id) { return m_veh[id]; }

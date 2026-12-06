@@ -87,6 +87,9 @@ struct AnimatorComponent {
     float layerTime = 0.0f;
     float layerWeight = 0.0f;
     bool layerAdditive = false;      // rest pose is the reference
+    struct PhysicalBone { int node; glm::mat4 model; };
+    std::shared_ptr<const std::vector<PhysicalBone>> physicalBones;
+    float physicalWeight = 0.0f;
     bool extractRootMotion = false;
     glm::vec3 rootMotionDelta{0.0f};  // model space, updated each frame
     uint32_t evaluateEvery = 1;      // LOD cadence, playback and markers still advance
@@ -121,7 +124,7 @@ struct RigidBodyComponent {
     glm::quat currRotation{1.0f, 0.0f, 0.0f, 0.0f};
 };
 
-enum class DriverPhase : uint8_t { OnFoot, Approaching, Entering, Driving, Exiting };
+enum class DriverPhase : uint8_t { OnFoot, Approaching, Entering, Driving, Exiting, Passenger };
 
 // A walking character (PhysicsWorld character). The entity's transform follows it.
 struct CharacterComponent {
@@ -144,6 +147,8 @@ struct CharacterComponent {
     float turnSpeed = 10.0f;         // rad/s towards the movement direction
     float knockdownSpeed = 4.0f;     // hits that change the velocity by more than this knock it over (m/s)
     float knockdownSeconds = 2.4f;
+    bool physicalKnockdown = false;
+    bool groundIK = false;
     float animationOverrideRemaining = 0.0f;
     bool autoAnimate = true;         // idle / walk / run / fall / knockdown clips follow the movement
     // Input (written by scripts, consumed every fixed step).
@@ -175,6 +180,16 @@ struct CharacterComponent {
     bool footsteps = true;
     float stepDistance = 0.0f;
     float waterDepth = 0.0f;         // at the feet, after the last fixed step (wading / swimming)
+};
+
+struct CharacterRagdollComponent {
+    struct Bone { int node; glm::vec3 center; };
+    std::vector<Bone> bones;
+    uint32_t handle = 0xFFFFFFFFu;
+    float remaining = 0.0f;
+    float recovery = 0.0f;
+    bool autoAnimate = true;
+    glm::vec3 start{0.0f};
 };
 
 // Navigation handles of a character or vehicle, managed by the engine. Characters become steered
@@ -221,12 +236,30 @@ struct ParticleEmitterComponent {
     bool enabled = true;
 };
 
+struct VehicleSeat {
+    glm::vec3 position{0.0f};        // chassis local, feet anchor when seated
+    glm::vec3 access{0.0f};          // chassis local door point (x sign selects side)
+    bool driver = false;
+    bool eitherSide = false;
+    Entity occupant = NullEntity;    // includes approach reservations
+    float door = 0.0f;
+    int8_t openSide = 0;
+};
+
 struct VehicleComponent {
     uint32_t vehicle = 0xFFFFFFFFu;  // PhysicsWorld VehicleHandle
     glm::vec3 bodyHalfExtents{0.9f, 0.3f, 2.2f};
+    std::vector<VehicleSeat> seats{
+        {{0.42f,0.02f,0.30f}, {0.9f,0.0f,0.45f}, true, true},
+        {{-0.42f,0.02f,0.30f}, {-0.9f,0.0f,0.45f}},
+        {{0.42f,0.04f,-0.65f}, {0.9f,0.0f,-0.75f}},
+        {{-0.42f,0.04f,-0.65f}, {-0.9f,0.0f,-0.75f}}
+    };
+    bool proceduralShell = true;
+    // A city traffic coordinator can expose its sole kinematic chassis for passengers.
+    uint32_t aiInteractionBody = 0xFFFFFFFFu;
+    float aiSpeedKmh = 0.0f;
     Entity driver = NullEntity;      // reserved by the gameplay controller while approaching or seated
-    float driverDoor = 0.0f;         // visual opening fraction
-    int driverDoorSide = 1;          // sign of local X
     float damage = 0.0f;            // accumulated cosmetic impact severity, 0..1
     // Driver input (written by C# scripts or native controllers, consumed every fixed step).
     float throttle = 0.0f;           // -1..1 (negative = reverse)

@@ -33,7 +33,7 @@ namespace Mage
         public bool KnockedDown => (_flags & 8) != 0;
     }
 
-    public enum DriverPhase { OnFoot, Approaching, Entering, Driving, Exiting }
+    public enum DriverPhase { OnFoot, Approaching, Entering, Driving, Exiting, Passenger }
 
     /// <summary>Moves a character entity (spawned with <see cref="ModelPhysics.Character"/>).</summary>
     public sealed class CharacterController

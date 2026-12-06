@@ -126,6 +126,32 @@ void PhysicsAndCamera() {
     CHECK(position.z < 3.0f && position.z > 2.0f);
 }
 
+void Ragdolls() {
+    PhysicsWorld world;
+    CHECK(world.Init(128,0));
+    Box(world, {0,-0.5f,0}, {20,0.5f,20});
+    std::vector<RagdollPart> parts(2);
+    parts[0].position = {0,2.1f,0};
+    parts[0].halfExtents = {0.2f,0.20f,0.16f};
+    parts[1].position = {0,1.62f,0};
+    parts[1].joint = {0,1.86f,0};
+    parts[1].parent = 0;
+    const auto ragdoll = world.CreateRagdoll(parts, {2,1,0});
+    CHECK(ragdoll != InvalidRagdoll);
+    const auto a = world.RagdollBody(ragdoll, 0), b = world.RagdollBody(ragdoll, 1);
+    for (int i=0;i<250;++i) world.Step(dt);
+    glm::vec3 pa, pb;
+    glm::quat ra, rb;
+    world.GetBodyTransform(a, pa, ra);
+    world.GetBodyTransform(b, pb, rb);
+    CHECK(std::isfinite(glm::length(pa)) && pa.y > 0.10f && pa.y < 0.85f);
+    CHECK(glm::distance(pa,pb) < 0.58f && glm::distance(pa,pb) > 0.16f);
+    world.DestroyRagdoll(ragdoll);
+    CHECK(!world.IsValid(a) && !world.IsValid(b));
+    parts[1].parent = 1;
+    CHECK(world.CreateRagdoll(parts, {0,0,0}) == InvalidRagdoll);
+}
+
 void Vehicles() {
     for (const auto profile : {VehicleProfile::Sedan,VehicleProfile::Sport,VehicleProfile::Heavy}) {
         PhysicsWorld world;
@@ -222,6 +248,6 @@ void Benchmarks() {
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1],"--benchmark") == 0) Benchmarks();
-    else { Animation(); PhysicsAndCamera(); Vehicles(); }
+    else { Animation(); PhysicsAndCamera(); Ragdolls(); Vehicles(); }
     return failures == 0 ? 0 : 1;
 }

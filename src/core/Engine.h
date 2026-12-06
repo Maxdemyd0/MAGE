@@ -236,9 +236,11 @@ private:
     void DrawLabels();
     void FixedStep(float dt);
     void UpdateCharacters(float dt);
+    bool StartCharacterRagdoll(Entity entity, const glm::vec3& velocity, float seconds);
+    void UpdateCharacterRagdolls(float dt);
     void UpdateNavigation(float dt);
     void ReleaseNavigation(Entity e);
-    void AnimateCharacters();
+    void AnimateCharacters(float dt);
     void InterpolateTransforms(float alpha);
     void SubmitScene();
     void RenderFrame();

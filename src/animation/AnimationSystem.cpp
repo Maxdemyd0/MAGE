@@ -129,7 +129,7 @@ bool Advance(float& time, float duration, float delta, bool loop) {
 }
 
 bool SameInputs(const AnimatorComponent& a, const AnimatorComponent& b) {
-    return a.clip == b.clip && a.time == b.time && a.inPlace == b.inPlace && a.fadeTime == b.fadeTime && a.fadeDuration == b.fadeDuration &&
+    return !a.physicalBones && !b.physicalBones && a.clip == b.clip && a.time == b.time && a.inPlace == b.inPlace && a.fadeTime == b.fadeTime && a.fadeDuration == b.fadeDuration &&
            a.blendClip == b.blendClip && a.blendWeight == b.blendWeight &&
            a.layerClip == b.layerClip && a.layerTime == b.layerTime && a.layerRoot == b.layerRoot &&
            a.layerWeight == b.layerWeight && a.layerAdditive == b.layerAdditive &&
@@ -242,7 +242,22 @@ void AnimationSystem::Evaluate(const Job& job, const MeshLibrary& meshes) {
     }
     for (const auto& foot : a.feet)
         if (foot.weight > 0.0f) SolveFootIK(rig, inst.pose, foot.hip, foot.knee, foot.foot, foot.position, foot.normal, foot.weight);
-    ComputeGlobals(rig, inst.pose, inst.globals);
+    if (a.physicalBones && a.physicalWeight > 0.0f) {
+        inst.globals.resize(inst.pose.size());
+        for (size_t i = 0; i < inst.pose.size(); ++i) {
+            const int parentIndex = rig.nodes[i].parent;
+            const glm::mat4 parent = parentIndex >= 0 ? inst.globals[parentIndex] : glm::mat4(1.0f);
+            for (const auto& bone : *a.physicalBones) {
+                if (bone.node != static_cast<int>(i)) continue;
+                const auto target = JointPose::FromMatrix(glm::inverse(parent) * bone.model);
+                auto& joint = inst.pose[i];
+                joint.translation = glm::mix(joint.translation, target.translation, a.physicalWeight);
+                joint.rotation = glm::slerp(joint.rotation, target.rotation, a.physicalWeight);
+                break;
+            }
+            inst.globals[i] = parent * inst.pose[i].Matrix();
+        }
+    } else ComputeGlobals(rig, inst.pose, inst.globals);
     bool first = true;
     for (size_t i = 0; i < job.model->parts.size(); ++i) {
         const Model::Part& part = job.model->parts[i];

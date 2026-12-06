@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Maxdemyd0 and MAGE contributors
 #pragma once
 #include "core/ECS.h"
+#include <functional>
 #include "physics/PhysicsWorld.h"
 
 namespace mage {
@@ -23,7 +24,14 @@ public:
     PlayerMovementTuning tuning;
     bool strafe = false;
 
-    bool RequestVehicle(Engine& engine, Entity candidate);
+    static constexpr size_t AnyPassengerSeat = static_cast<size_t>(-2);
+    static constexpr size_t DefaultDriverSeat = static_cast<size_t>(-1);
+    bool RequestVehicle(Engine& engine, Entity candidate, size_t requested = DefaultDriverSeat);
+    bool BoardAtSpawn(Engine& engine, Entity candidate, size_t requested = DefaultDriverSeat);
+    bool InVehicle() const { return phase == DriverPhase::Driving || phase == DriverPhase::Passenger || phase == DriverPhase::Exiting; }
+    size_t SeatIndex() const { return seatIndex; }
+    // Called after local physics vehicles are tried. City can acquire a stopped traffic vehicle here.
+    std::function<bool(Engine&, size_t)> acquireTraffic;
     bool RequestExit(Engine& engine);
     void Cancel(Engine& engine);
     void UpdateInput(Engine& engine);
@@ -32,6 +40,9 @@ public:
 private:
     void Step(Engine& engine, float dt);
     Entity closingVehicle = NullEntity;
+    size_t seatIndex = DefaultDriverSeat, closingSeat = DefaultDriverSeat;
+    bool passengerRequested = false;
+    glm::vec3 exitPoint{0.0f};
     bool savedAutoAnimate = true;
     glm::vec3 lastVehiclePosition{0.0f};
     float timer = 0.0f;

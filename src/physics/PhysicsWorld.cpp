@@ -17,6 +17,7 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -120,6 +121,8 @@ public:
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
         const auto staticWorld = ToLayer(ObjectLayer::StaticWorld);
         const auto character = ToLayer(ObjectLayer::Character);
+        const auto ragdoll = ToLayer(ObjectLayer::Ragdoll);
+        if (a == ragdoll && b == ragdoll) return false; // constrained limbs cannot push one another
         if (a == character || b == character) return false; // query-only body
         if (a == staticWorld) return b != staticWorld; // STATIC_WORLD vs everything that moves
         return true;                                   // DYNAMIC_PROP / VEHICLE / RAGDOLL collide with all
@@ -191,7 +194,13 @@ struct ContactQueue final : JPH::ContactListener {
     }
 };
 
+struct Ragdoll {
+    std::vector<BodyHandle> bodies;
+    std::vector<JPH::Ref<JPH::TwoBodyConstraint>> joints;
+};
+
 struct PhysicsWorld::Impl {
+    std::vector<Ragdoll> ragdolls;
     ContactQueue contacts;
     std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
     std::unique_ptr<JPH::JobSystemThreadPool> jobSystem;
@@ -262,6 +271,8 @@ bool PhysicsWorld::Init(uint32_t maxBodies, int workerThreads) {
 
 void PhysicsWorld::Shutdown() {
     if (!m->initialized) return;
+    for (RagdollHandle h = 0; h < m->ragdolls.size(); ++h) DestroyRagdoll(h);
+    m->ragdolls.clear();
     for (VehicleHandle h = 0; h < m->vehicles.size(); ++h) DestroyVehicle(h);
     m->vehicles.clear();
     for (CharacterHandle h = 0; h < m->characters.size(); ++h) DestroyCharacter(h);
@@ -330,6 +341,69 @@ bool PhysicsWorld::MoveKinematic(BodyHandle body, const glm::vec3& position, con
 }
 
 void PhysicsWorld::OptimizeBroadPhase() { m->system->OptimizeBroadPhase(); }
+
+RagdollHandle PhysicsWorld::CreateRagdoll(const std::vector<RagdollPart>& parts, glm::vec3 velocity) {
+    if (parts.empty() || parts.size() > 24 || glm::any(glm::isnan(velocity)) || glm::any(glm::isinf(velocity))) return InvalidRagdoll;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto& p = parts[i];
+        if ((i == 0 ? p.parent != -1 : p.parent < 0 || p.parent >= static_cast<int>(i)) ||
+            !std::isfinite(glm::length(p.position)) || !std::isfinite(glm::length(p.rotation)) ||
+            !std::isfinite(glm::length(p.joint)) || glm::length(p.rotation) < 0.5f ||
+            !std::isfinite(glm::length(p.halfExtents)) || glm::any(glm::lessThan(p.halfExtents, glm::vec3(0.02f))) ||
+            !(p.mass > 0.0f) || !std::isfinite(p.mass) || !std::isfinite(p.swingDegrees) || !std::isfinite(p.twistDegrees))
+            return InvalidRagdoll;
+    }
+    RagdollHandle id = 0;
+    while (id < m->ragdolls.size() && !m->ragdolls[id].bodies.empty()) ++id;
+    if (id == m->ragdolls.size()) m->ragdolls.emplace_back();
+    auto& ragdoll = m->ragdolls[id];
+    const float speed = glm::length(velocity);
+    if (speed > 16.0f) velocity *= 16.0f / speed;
+    for (const auto& p : parts) {
+        BodyDesc desc;
+        desc.position = p.position;
+        desc.rotation = glm::normalize(p.rotation);
+        desc.halfExtents = p.halfExtents;
+        desc.mass = p.mass;
+        desc.motion = MotionType::Dynamic;
+        desc.layer = ObjectLayer::Ragdoll;
+        desc.friction = 0.9f;
+        desc.restitution = 0.0f;
+        const auto body = CreateBody(desc);
+        if (body == InvalidBody) { DestroyRagdoll(id); return InvalidRagdoll; }
+        ragdoll.bodies.push_back(body);
+        SetLinearVelocity(body, velocity);
+        if (p.parent < 0) continue;
+        JPH::SwingTwistConstraintSettings settings;
+        settings.mPosition1 = settings.mPosition2 = ToJoltR(p.joint);
+        settings.mTwistAxis1 = settings.mTwistAxis2 = ToJolt(desc.rotation * glm::vec3(0,1,0));
+        settings.mPlaneAxis1 = settings.mPlaneAxis2 = ToJolt(desc.rotation * glm::vec3(1,0,0));
+        settings.mNormalHalfConeAngle = settings.mPlaneHalfConeAngle = glm::radians(std::clamp(p.swingDegrees, 4.0f, 105.0f));
+        settings.mTwistMaxAngle = glm::radians(std::clamp(p.twistDegrees, 3.0f, 60.0f));
+        settings.mTwistMinAngle = -settings.mTwistMaxAngle;
+        settings.mMaxFrictionTorque = 9.0f;
+        const auto a = ToBodyID(ragdoll.bodies[static_cast<size_t>(p.parent)]);
+        const auto b = ToBodyID(body);
+        JPH::Ref<JPH::TwoBodyConstraint> constraint = m->Bodies().CreateConstraint(&settings, a, b);
+        if (!constraint) { DestroyRagdoll(id); return InvalidRagdoll; }
+        m->system->AddConstraint(constraint);
+        ragdoll.joints.push_back(constraint);
+    }
+    return id;
+}
+
+void PhysicsWorld::DestroyRagdoll(RagdollHandle id) {
+    if (id >= m->ragdolls.size()) return;
+    auto& ragdoll = m->ragdolls[id];
+    for (auto& joint : ragdoll.joints) m->system->RemoveConstraint(joint);
+    ragdoll.joints.clear();
+    for (auto body : ragdoll.bodies) DestroyBody(body);
+    ragdoll.bodies.clear();
+}
+
+BodyHandle PhysicsWorld::RagdollBody(RagdollHandle id, size_t part) const {
+    return id < m->ragdolls.size() && part < m->ragdolls[id].bodies.size() ? m->ragdolls[id].bodies[part] : InvalidBody;
+}
 
 // ============================================================================ Bodies
 BodyHandle PhysicsWorld::CreateBody(const BodyDesc& desc) {

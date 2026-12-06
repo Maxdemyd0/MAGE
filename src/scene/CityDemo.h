@@ -15,6 +15,8 @@
 #include "city/CitySim.h"
 #include "city/CityWorld.h"
 #include "core/ECS.h"
+#include "core/Camera.h"
+#include "gameplay/GameplayDriver.h"
 
 #include <memory>
 #include <string>
@@ -44,6 +46,8 @@ public:
         float playerStartX = 0.0f, playerStartZ = 0.0f;
         bool startInCar = false;       // Explore starts inside the car (driving captures)
         bool openEditor = false;       // start with the editor window and top-down editor camera
+        bool gameplayCheck = false;
+        std::string gameplayCapture;
         bool editSelfTest = false;     // --city-edit-test: edit the city through CityEditor, rebuild it live and log the outcome
     };
 
@@ -57,6 +61,8 @@ public:
     // Per frame, after Testbed::Update (this may override the camera).
     void Update(Engine& engine, Testbed& testbed, float dt);
     void DrawUI(Engine& engine, Testbed& testbed);
+    void FixedGameplay(Engine& engine, float dt);
+    bool GameplayCheckPassed() const { return m_gameplayCheckStage == 9; }
 
     bool OwnsCamera() const { return m_mode != Mode::Explore || m_editorCamera; }
     Mode GetMode() const { return m_mode; }
@@ -88,6 +94,11 @@ private:
     void SyncAgents(Engine& engine);
     void SyncSignals(Engine& engine);
     void SyncEnvironment(Engine& engine);
+    bool AcquireTraffic(Engine& engine, size_t seat);
+    bool PromoteVehicle(Engine& engine, Entity entity, size_t seat);
+    void SyncTrafficOwnership(Engine& engine);
+    void UpdateExploreCamera(Engine& engine, float dt);
+    void CheckGameplay(Engine& engine, float dt);
     void FeedPlayer(Engine& engine, Testbed& testbed, float dt);
     void UpdateCameraModes(Engine& engine, Testbed& testbed, float dt);
     void DrawMenu(Engine& engine, Testbed& testbed);
@@ -99,7 +110,7 @@ private:
     Options m_options;
     Mode m_mode = Mode::Menu;
     bool m_quit = false, m_started = false;
-    bool m_showStats = true, m_showEditor = false, m_showSettings = false;
+    bool m_showStats = false, m_showEditor = false, m_showSettings = false;
     city::CityDesc m_desc;
     city::DistrictDesc m_district;
     city::CityGeometry m_geometry;
@@ -116,9 +127,22 @@ private:
     size_t m_vehicleParts = 0;
 
     // Camera modes.
+    GameplayDriver m_driver;
+    ThirdPersonCameraController m_follow;
+    bool m_firstPerson = false;
+    float m_walkZoom = 4.2f, m_carZoom = 7.2f;
+    Entity m_gameplayCheckCar = NullEntity;
+    uint32_t m_gameplayCheckAi = city::kNone;
+    uint32_t m_pedRig = 0xFFFFFFFFu;
+    int m_gameplayCheckStage = 0;
+    float m_gameplayCheckTime = 0.0f;
     city::ShowcaseSequence m_showcase;
     double m_modeTime = 0.0;
     float m_fade = 0.0f;
+    bool m_showTimeline = false, m_timelinePaused = false;
+    bool m_lensOwned = false, m_savedDof = false;
+    float m_savedFocus = 0.0f, m_savedFStop = 5.6f;
+    int m_timelineShot = 0, m_timelineKey = 0;
     std::string m_shotName;
     float m_menuAngle = 0.0f;
     int m_lastWeatherClass = -1;
