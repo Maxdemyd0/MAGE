@@ -745,6 +745,73 @@ void TestTemporalAA(const std::filesystem::path& shaders) {
     Dump("taa_moved", moved, W, H);
 }
 
+// ------------------------------------------------------------------------------------------------ post processing
+void TestPost(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) { std::printf("SKIPPED post tests: %s\n", error.c_str()); return; }
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    const MeshHandle plane = meshes.Find("plane"), sphere = meshes.Find("sphere");
+    Camera cam;
+    cam.position = {0.0f, 5.0f, -6.0f};
+    cam.target = {0.0f, 0.5f, 0.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings night;
+    night.sunIntensity = 0.0f;
+    night.ambientIntensity = 0.02f;
+    night.fogDensity = 0.0f;
+    night.shadows = false;
+    night.skyZenith = glm::vec3(0.03f, 0.04f, 0.08f);
+    night.skyHorizon = glm::vec3(0.04f, 0.05f, 0.09f);
+    night.groundColor = glm::vec3(0.05f);
+    night.ambientIntensity = 0.5f;
+    DrawCommand lamp = MakeCommand(sphere, {0, 1.5f, 0}, {1.2f, 1.2f, 1.2f}, {0.1f, 0.1f, 0.1f});
+    lamp.material.emissive = glm::vec3(60.0f);
+    std::vector<DrawCommand> scene = {MakeCommand(plane, {0, 0, 0}, {80, 1, 80}, {0.5f, 0.5f, 0.5f}), lamp};
+    constexpr int W = 480, H = 270;
+    std::vector<uint8_t> off, bloom;
+    PostSettings post;
+    raster.SetPost(post);
+    CHECK(raster.RenderToImage(scene, meshes, cam, night, W, H, off));
+    CHECK(raster.Stats().bloomLevels == 0);
+    post.bloom = true;
+    post.bloomIntensity = 0.15f;
+    raster.SetPost(post);
+    CHECK(raster.RenderToImage(scene, meshes, cam, night, W, H, bloom));
+    CHECK(raster.Stats().bloomLevels == 5);
+    // The lamp spreads light into its surroundings: pixels just outside its disc get brighter, the far corner does not.
+    int x, y;
+    {
+        const glm::vec4 c = cam.Projection(static_cast<float>(W) / H) * cam.View() * glm::vec4(0.9f, 1.5f, 0.0f, 1.0f);
+        x = static_cast<int>((c.x / c.w * 0.5f + 0.5f) * W);
+        y = static_cast<int>((1.0f - (c.y / c.w * 0.5f + 0.5f)) * H);
+    }
+    const int nearOff = Luma(Pixel(off, W, x, y)), nearOn = Luma(Pixel(bloom, W, x, y));
+    const int farOff = Luma(Pixel(off, W, 10, H - 10)), farOn = Luma(Pixel(bloom, W, 10, H - 10));
+    std::printf("  bloom: next to the lamp %d -> %d, far corner %d -> %d\n", nearOff, nearOn, farOff, farOn);
+    CHECK(nearOn > nearOff + 15);
+    CHECK(farOn - farOff < nearOn - nearOff - 100);
+    Dump("post_bloom", bloom, W, H);
+    // Auto exposure: a dark night scene is brightened as the eye adapts, a bright one is not.
+    DrawCommand dim = scene[1];
+    dim.material.emissive = glm::vec3(0.0f);
+    std::vector<DrawCommand> dark = {scene[0], dim};
+    post.bloom = false;
+    post.autoExposure = true;
+    post.adaptation = 0.5f;
+    raster.SetPost(post);
+    std::vector<uint8_t> adapted, plain;
+    for (int i = 0; i < 12; ++i) CHECK(raster.RenderToImage(dark, meshes, cam, night, W, H, adapted));
+    std::printf("  exposure state: %.3f, average luminance %.5f\n", raster.Stats().exposure, raster.Stats().averageLuminance);
+    post.autoExposure = false;
+    raster.SetPost(post);
+    CHECK(raster.RenderToImage(dark, meshes, cam, night, W, H, plain));
+    const int ground = Luma(Pixel(adapted, W, W / 2, H - 20)), groundPlain = Luma(Pixel(plain, W, W / 2, H - 20));
+    std::printf("  auto exposure: dark ground %d -> %d\n", groundPlain, ground);
+    CHECK(ground > groundPlain + 25);
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
@@ -754,6 +821,7 @@ int main(int, char** argv) {
     TestImGuiDisplay(shaders);
     TestLocalLights(shaders);
     TestTemporalAA(shaders);
+    TestPost(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
