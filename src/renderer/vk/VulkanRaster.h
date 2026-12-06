@@ -58,6 +58,7 @@ struct VulkanRasterStats {
     uint64_t uploadedBytes = 0;
     uint32_t pendingUploads = 0;     // staging transfers still in flight
     uint32_t shadowCasters = 0, lineVertices = 0;
+    bool taa = false;
     uint32_t localLights = 0, shadowedLights = 0;   // submitted this frame / with a shadow map
     // Environment path (weather, sky, vegetation, water, particles, fog composite).
     bool environment = false;
@@ -95,6 +96,9 @@ public:
     void SetDebugLines(const float* vertices, uint32_t vertexCount);
     // Local lights for the next frames (replaces the previous list; at most 256 are used). Valid until the next call.
     void SetLocalLights(const LocalLight* lights, uint32_t count);
+    // Temporal anti-aliasing of the HDR scene (sub-pixel jitter + reprojected history with neighbourhood clamp). Camera motion
+    // only: objects that move on their own are cleaned up by the clamp. Off by default; ignored for path traced frames.
+    void SetTemporalAA(bool enabled);
     void SetShadows(bool enabled, const float* lightViewProj, int mapSize = 2048);
     // Environment for the next frames (null = off): procedural sky, weather on materials, instanced vegetation with wind,
     // Gerstner water (refraction, screen-space reflections), GPU rain / snow / emitters, ray-marched fog with light shafts

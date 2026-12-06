@@ -353,6 +353,7 @@ bool Renderer::VulkanRasterAvailable() const { return m_vkRaster && m_vkRaster->
 void Renderer::PrepareVulkanFrame() {
     const glm::mat4 lightVP = ComputeLightViewProjection();
     m_vkRaster->SetShadows(lighting.shadows, &lightVP[0][0], m_shadowSize);
+    m_vkRaster->SetTemporalAA(m_temporalAA);
     m_vkRaster->SetLocalLights(m_localLights.data(), static_cast<uint32_t>(m_localLights.size()));
     static_assert(sizeof(LineVertex) == 24);
     m_vkRaster->SetDebugLines(m_lines.empty() ? nullptr : &m_lines[0].position.x, static_cast<uint32_t>(m_lines.size()));

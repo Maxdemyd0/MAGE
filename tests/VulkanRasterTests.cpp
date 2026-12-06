@@ -682,6 +682,69 @@ void TestLocalLights(const std::filesystem::path& shaders) {
     raster.SetLocalLights(nullptr, 0);
 }
 
+// ------------------------------------------------------------------------------------------------ temporal AA
+void TestTemporalAA(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) { std::printf("SKIPPED TAA tests: %s\n", error.c_str()); return; }
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    const MeshHandle plane = meshes.Find("plane"), cube = meshes.Find("cube");
+    Camera cam;
+    cam.position = {1.3f, 3.0f, -9.0f};
+    cam.target = {0.0f, 1.0f, 0.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings light;
+    light.shadows = false;
+    std::vector<DrawCommand> scene = {MakeCommand(plane, {0, 0, 0}, {80, 1, 80}, {0.5f, 0.5f, 0.5f}),
+                                      MakeCommand(cube, {0, 1, 0}, {2, 2, 2}, {0.9f, 0.05f, 0.05f})};
+    constexpr int W = 320, H = 180;
+    std::vector<uint8_t> off, on;
+    raster.SetTemporalAA(false);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, off));
+    CHECK(!raster.Stats().taa);
+    // Pixels whose colour lies between the cube's and the floor's: silhouette anti-aliasing shows up as more of them.
+    const auto blended = [&](const std::vector<uint8_t>& img) {
+        const Rgba a = Pixel(img, W, W / 2, static_cast<int>(H * 0.5f)), b = Pixel(img, W, 8, H - 8);
+        int n = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const Rgba p = Pixel(img, W, x, y);
+                const float t = static_cast<float>(p.g - a.g) / static_cast<float>(std::max(b.g - a.g, 1));
+                if (t > 0.2f && t < 0.8f && std::abs(p.r - (a.r + (b.r - a.r) * t)) < 25.0f) ++n;
+            }
+        return n;
+    };
+    raster.SetTemporalAA(true);
+    for (int i = 0; i < 12; ++i) CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, on));
+    CHECK(raster.Stats().taa);
+    const int edgesOff = blended(off), edgesOn = blended(on);
+    std::printf("  TAA: %d silhouette-blend pixels without, %d with (12 frames)\n", edgesOff, edgesOn);
+    CHECK(edgesOn > edgesOff * 5 / 4);
+    Dump("taa_off", off, W, H);
+    Dump("taa_on", on, W, H);
+    // Converged and steady: another frame changes almost nothing.
+    std::vector<uint8_t> next;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, next));
+    double drift = 0.0;
+    for (size_t i = 0; i < on.size(); ++i) drift += std::abs(static_cast<int>(on[i]) - static_cast<int>(next[i]));
+    drift /= static_cast<double>(on.size());
+    CHECK(drift < 1.5);
+    // Camera motion: history is reprojected, so a moved camera matches the non-TAA frame instead of smearing.
+    cam.position = {2.1f, 3.0f, -9.0f};
+    std::vector<uint8_t> moved, reference;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, moved));
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, moved));
+    raster.SetTemporalAA(false);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, reference));
+    double diff = 0.0;
+    for (size_t i = 0; i < moved.size(); ++i) diff += std::abs(static_cast<int>(moved[i]) - static_cast<int>(reference[i]));
+    diff /= static_cast<double>(moved.size());
+    std::printf("  TAA: steady drift %.2f, mean abs difference to the non-TAA frame after 0.8 m camera motion %.2f\n", drift, diff);
+    CHECK(diff < 4.0);
+    Dump("taa_moved", moved, W, H);
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
@@ -690,6 +753,7 @@ int main(int, char** argv) {
     TestSwapchain(shaders);
     TestImGuiDisplay(shaders);
     TestLocalLights(shaders);
+    TestTemporalAA(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

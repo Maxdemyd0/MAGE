@@ -17,6 +17,7 @@ struct LocalLight {
 layout(std430, set = 2, binding = 8) readonly buffer LightData {
     uvec4 lightHead;  // x light count
     vec4 lightScreen; // width, height, near, far
+    mat4 taaPrev;     // previous frame view-projection (unjittered, Vulkan clip) for the TAA resolve
     mat4 spotVP[4];   // light view-projection (Vulkan clip) of the spot shadow layers
     LocalLight lights[];
 };
