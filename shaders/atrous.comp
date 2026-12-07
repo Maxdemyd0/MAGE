@@ -27,7 +27,13 @@ void main() {
         return;
     }
     float lum = Luminance(center.rgb);
-    float sigmaL = ubo.params1.z * sqrt(max(center.a, 0.0)) + 1e-4;
+    // SVGF: the variance that drives the luminance edge stop is itself noisy (a pixel that happened to get no light reports none
+    // and would never be filtered), so take it from a 3x3 gaussian of the neighbourhood.
+    float variance = 0.0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            variance += imageLoad(filterTemp[src], clamp(px + ivec2(dx, dy), ivec2(0), size - 1)).a * (dx == 0 ? 0.5 : 0.25) * (dy == 0 ? 0.5 : 0.25);
+    float sigmaL = ubo.params1.z * sqrt(max(variance, 0.0)) + 1e-4;
     // Screen-space depth gradient (SVGF): on a plane seen at a grazing angle neighbouring
     // pixels differ a lot in depth, so the depth tolerance follows the local gradient.
     ivec2 px1 = min(px + ivec2(1, 0), size - 1), py1 = min(px + ivec2(0, 1), size - 1);
@@ -58,5 +64,10 @@ void main() {
             sumWeight += w;
         }
     }
-    imageStore(filterTemp[dst], px, vec4(sumColor / sumWeight, sumVariance / (sumWeight * sumWeight)));
+    vec3 filtered = sumColor / sumWeight;
+    imageStore(filterTemp[dst], px, vec4(filtered, sumVariance / (sumWeight * sumWeight)));
+    // SVGF history feedback: while things move, the next frame reprojects the once-filtered colour, which keeps short histories
+    // stable. While static the unfiltered history is kept so the image converges to the path traced result.
+    if (step == 1 && (ubo.params0.w & FLAG_STATIC) == 0u && (ubo.params0.w & FLAG_ACCUMULATE) != 0u)
+        imageStore(historyColor[CurrentIndex()], px, vec4(filtered, 1.0));
 }

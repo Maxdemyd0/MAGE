@@ -34,6 +34,7 @@ struct SurfaceHit {
     float lightFactor;  // area pdf per unit of light selection probability: 1 / (triangles * triangle area)
     uint lightIndex;    // index into lights[] of the emitter this point belongs to
     bool water;         // water surface (delta dielectric interface)
+    bool animated;      // skinned mesh (marked in gPos.w for the temporal pass)
     bool frontFace;     // the ray arrives from the outside (air side) of the surface
     vec3 sigmaA;        // water: absorption (1/m)
     vec3 sigmaS;        // water: scattering (1/m)
@@ -129,6 +130,7 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
     hit.transmission = inst.layer.w;
     hit.ior = max(inst.misc.x, 1.0);
     hit.water = (inst.ids.z & INSTANCE_WATER) != 0u;
+    hit.animated = Skinned(inst);
     hit.sigmaA = vec3(0.0);
     hit.sigmaS = vec3(0.0);
     if (hit.water) { // a smooth dielectric interface: no texture, weather, light or checker handling
@@ -701,7 +703,7 @@ void main() {
                     imageStore(gAlbedo, px, vec4(firstAlbedo, 1.0));
                     imageStore(gEmission, px, vec4(h.emission, 0.0));
                     imageStore(gNormal[cur], px, vec4(h.normal, h.roughness));
-                    imageStore(gPos[cur], px, vec4(h.position, 1.0));
+                    imageStore(gPos[cur], px, vec4(h.position, h.animated ? 2.0 : 1.0));
                     imageStore(gGuide, px, vec4(h.normal, h.t));
                 }
             } else if (max(h.emission.r, max(h.emission.g, h.emission.b)) > 0.0) {

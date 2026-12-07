@@ -36,16 +36,16 @@ struct PathTracerSettings {
     float renderScale = 1.0f;          // fraction of the output resolution that is traced
     bool lightSampling = true;         // next-event estimation of emissive surfaces (+ MIS)
     bool spatialLightSelection = true; // pick emitters by power / distance / orientation (many-light scenes); false: by power only
-    int lightSamples = 2;              // emitter samples per shading point with spatial selection (1..8; the cost grows with it)
+    int lightSamples = 1;              // emitter samples per shading point with spatial selection (1..8; the cost grows with it)
     float fireflyClamp = 64.0f;        // max luminance of an indirect sample (radiance units)
 
     // Denoiser
     bool accumulate = true;            // temporal accumulation (converges while static)
     int maxHistory = 4096;             // frames of accumulation while the scene is static
-    float movingMinAlpha = 0.12f;      // history blend while moving (lower = smoother, more ghosting)
+    float movingMinAlpha = 0.035f;     // history blend while moving (lower = smoother, more ghosting)
     bool denoise = true;
-    int atrousIterations = 5;
-    float colorSigma = 4.0f;           // luminance edge-stopping strength of the denoiser
+    int atrousIterations = 6;
+    float colorSigma = 8.0f;           // luminance edge-stopping strength of the denoiser
     float staticTolerance = 0.002f;    // movement (m) below which the scene still counts as static
 
     // Sun & atmosphere (physically based; units: km, 1/km)

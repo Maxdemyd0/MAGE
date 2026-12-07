@@ -100,7 +100,7 @@ int EnvInt(const char* name, int fallback) {
     return v && *v ? std::atoi(v) : fallback;
 }
 
-constexpr uint32_t kFlagStatic = 1u, kFlagReset = 2u, kFlagAccumulate = 4u;
+constexpr uint32_t kFlagStatic = 1u, kFlagReset = 2u, kFlagAccumulate = 4u, kFlagAnimated = 8u;
 constexpr uint32_t kCameraAutoExposure = 1u, kCameraLightSampling = 2u, kCameraAerial = 4u;
 constexpr uint32_t kInstanceTransmissive = 1u, kInstanceEmissive = 2u, kInstanceMasked = 4u, kInstanceSkinned = 8u, kInstanceWater = 16u;
 constexpr VkBufferUsageFlags kSkinnedVertexUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
@@ -199,6 +199,7 @@ struct PathTracer::Impl {
     bool ownsContext = true;
     PathTracerStats stats;
     PathTracerStats::PassTimes profileSum;
+    uint64_t lastSkinnedHash = 0;
     int profileFrames = 0;
     bool ready = false;
     const EnvRenderSettings* environment = nullptr;
@@ -904,6 +905,23 @@ bool PathTracer::Init(const std::filesystem::path& shaderDirectory, const MeshLi
 
 void PathTracer::Shutdown() {
     if (!m->ctx->Valid()) return;
+    // MAGE_PT_DUMP=<file.bmp>: writes the last finished traced frame (what the player sees under the UI), also from hidden runs.
+    if (const char* dump = std::getenv("MAGE_PT_DUMP")) {
+        const uint8_t* rgba = nullptr;
+        uint32_t w = 0, h = 0;
+        uint64_t sequence = 0;
+        if (LatestFrame(rgba, w, h, sequence)) {
+            std::vector<uint8_t> file(54 + static_cast<size_t>(w) * h * 4, 0);
+            auto put = [&](size_t at, uint32_t v) { std::memcpy(file.data() + at, &v, 4); };
+            file[0] = 'B'; file[1] = 'M';
+            put(2, static_cast<uint32_t>(file.size())); put(10, 54); put(14, 40); put(18, w); put(22, h);
+            file[26] = 1; file[28] = 32;
+            for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) { // rows are bottom-up already, like BMP
+                file[54 + i * 4] = rgba[i * 4 + 2]; file[55 + i * 4] = rgba[i * 4 + 1]; file[56 + i * 4] = rgba[i * 4]; file[57 + i * 4] = 255;
+            }
+            std::ofstream(dump, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+        }
+    }
     vkDeviceWaitIdle(m->ctx->device);
     VkDevice dev = m->ctx->device;
     m->DestroyTargets();
@@ -1153,7 +1171,6 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     }
 
     Hasher materialHash;
-    materialHash.Add(skinnedHash.h);
     for (const GpuInstance& gi : s.instanceScratch) {
         materialHash.Add(gi.albedoMetallic);
         materialHash.Add(gi.emissionRoughness);
@@ -1168,7 +1185,8 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     const float aspect = static_cast<float>(outputWidth) / static_cast<float>(outputHeight);
     const glm::mat4 viewProj = camera.Projection(aspect) * camera.View();
     Hasher settingsHash;
-    settingsHash.Add(lighting.sunDirection);
+    // The sun drifts continuously with the day clock: quantize (~1 degree), and ignore it once it is well below the horizon.
+    settingsHash.Add(lighting.sunDirection.y < -0.2f ? glm::vec3(0.0f) : glm::round(lighting.sunDirection * 57.0f));
     settingsHash.Add(settings.maxBounces);
     settingsHash.Add(settings.samplesPerPixel);
     settingsHash.Add(settings.lightSampling);
@@ -1192,7 +1210,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
         settingsHash.Add(std::round(env->cloudCover * 50.0f));
         settingsHash.Add(std::round(env->cloudDarkness * 20.0f));
         settingsHash.Add(std::round(env->lightning * 20.0f));
-        settingsHash.Add(static_cast<float>(env->fieldVersion / 5));
+        settingsHash.Add(static_cast<float>(env->fieldVersion / 50));
     }
 
     const float tol = std::max(settings.staticTolerance, 0.0f);
@@ -1204,7 +1222,9 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     for (uint32_t i = 0; sceneStatic && i < count; ++i) sceneStatic = NearlyEqual(s.currentModels[i], s.baselineModels[i], tol);
 
     const bool reset = s.resetRequested || s.frameIndex == 0;
-    const bool isStatic = !reset && cameraStatic && sceneStatic;
+    // MAGE_PT_FORCE_MOVING=1 runs the moving-scene denoiser path on a still camera, to compare it against a converged reference.
+    const bool isStatic = !reset && EnvInt("MAGE_PT_FORCE_MOVING", 0) == 0 &&
+                          (EnvInt("MAGE_PT_FORCE_STATIC", 0) != 0 || (cameraStatic && sceneStatic)); // FORCE_STATIC: reference captures
     if (!isStatic) {
         if (!reset) {
             if (!cameraStatic) ++s.stats.cameraChanges;
@@ -1240,13 +1260,15 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     ubo.camera = glm::vec4(settings.exposureCompensation, settings.manualEV100, std::clamp(settings.bloomIntensity, 0.0f, 1.0f), apertureRadius);
     const glm::vec3 nightTint(0.6f, 0.75f, 1.0f);
     ubo.night = glm::vec4(nightTint / Luminance(nightTint) * (settings.nightSkyLuminance / kRadianceToLuminance), settings.fireflyClamp);
-    const uint32_t flags = (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (EnvInt("MAGE_PT_ACCUMULATE", settings.accumulate ? 1 : 0) != 0 ? kFlagAccumulate : 0u) |
+    const bool animated = skinnedHash.h != s.lastSkinnedHash; // poses are handled per pixel (temporal.comp), not by dropping all history
+    s.lastSkinnedHash = skinnedHash.h;
+    const uint32_t flags = (animated && EnvInt("MAGE_PT_FORCE_STATIC", 0) == 0 ? kFlagAnimated : 0u) | (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (EnvInt("MAGE_PT_ACCUMULATE", settings.accumulate ? 1 : 0) != 0 ? kFlagAccumulate : 0u) |
                            (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples), 1, 8)) << 8) |
                            (EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0) != 0 ? 65536u : 0u);
     ubo.params0 = glm::uvec4(s.frameIndex, static_cast<uint32_t>(std::clamp(settings.maxBounces, 0, 16)),
                              static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_SPP", settings.samplesPerPixel), 1, 64)), flags);
-    ubo.params1 = glm::vec4(kRadianceToLuminance, static_cast<float>(std::max(settings.maxHistory, 1)), settings.colorSigma,
-                            std::clamp(settings.movingMinAlpha, 0.01f, 1.0f));
+    ubo.params1 = glm::vec4(kRadianceToLuminance, static_cast<float>(std::max(settings.maxHistory, 1)), static_cast<float>(EnvInt("MAGE_PT_SIGMA", static_cast<int>(settings.colorSigma))),
+                            std::clamp(0.001f * static_cast<float>(EnvInt("MAGE_PT_ALPHA_MILLI", static_cast<int>(settings.movingMinAlpha * 1000.0f + 0.5f))), 0.01f, 1.0f));
     const int iterations = EnvInt("MAGE_PT_DENOISE", settings.denoise ? 1 : 0) != 0 ? std::clamp(EnvInt("MAGE_PT_ATROUS", settings.atrousIterations), 0, 8) : 0;
     ubo.size = glm::uvec4(w, h, count, static_cast<uint32_t>(iterations));
     const uint32_t cameraFlags = (settings.autoExposure ? kCameraAutoExposure : 0u) | (settings.lightSampling ? kCameraLightSampling : 0u) |

@@ -59,6 +59,7 @@ layout(std140, set = 0, binding = 5) uniform Frame {
 const uint FLAG_STATIC = 1u;
 const uint FLAG_RESET = 2u;
 const uint FLAG_ACCUMULATE = 4u;
+const uint FLAG_ANIMATED = 8u;       // skinned meshes changed pose: their pixels never count as static
 const uint FLAG_SPATIAL_LIGHTS = 65536u; // params0.w bit 16: pick emitters by distance / orientation; bits 8..15: light samples per shading point
 const uint CAMERA_AUTO_EXPOSURE = 1u;
 const uint CAMERA_LIGHT_SAMPLING = 2u;
