@@ -483,6 +483,12 @@ void CityDemo::SyncEnvironment(Engine& engine) {
     Registry& reg = engine.GetRegistry();
     for (const auto& [e, base] : m_emissiveStatic)
         if (auto* mc = reg.TryGet<MeshComponent>(e)) mc->emissive = base * (0.04f + 0.96f * m_night);
+    // Atmosphere (Vulkan display only; the GL path ignores it): contact shading always, more glow after dark and in rain.
+    PostSettings post = engine.GetRenderer().Post();
+    post.ssao = m_options.postEffects;
+    post.bloom = m_options.postEffects;
+    post.bloomIntensity = 0.03f + 0.05f * m_night + 0.02f * rain;
+    engine.GetRenderer().SetPost(post);
     // Wet roads: ease toward the rain level, then lower roughness and darken the albedo (puddle-like sheen).
     const float target = std::clamp(rain * 1.4f, 0.0f, 1.0f);
     const float before = m_wet;

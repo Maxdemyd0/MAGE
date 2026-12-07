@@ -149,7 +149,7 @@ struct Builder {
         for (int r = 0; r < rings; ++r)
             for (int s = 0; s < seg; ++s) {
                 const uint32_t a = ids[r * seg + s], b = ids[r * seg + (s + 1) % seg], c = ids[(r + 1) * seg + (s + 1) % seg], d = ids[(r + 1) * seg + s];
-                m.indices.insert(m.indices.end(), {a, b, c, a, c, d});
+                m.indices.insert(m.indices.end(), {a, c, b, a, d, c});
             }
     }
 };
@@ -385,6 +385,20 @@ private:
             const float off = end == 1 ? 0.0f : 0.0f;
             (void)off;
             m_b.GroundRect(MaterialClass::Marking, r.a, r.dir, sd - 0.25f, sd + 0.25f, lo + 0.1f, hi - 0.1f, kMarkY, kWhite);
+            // straight-ahead lane arrows ahead of the stop line (shaft + stepped head pointing at the junction)
+            if (r.d.oneWay || s1 - s0 < 18.0f) continue;
+            const float toward = end == 1 ? 1.0f : -1.0f;
+            for (int k = 0; k < r.d.lanesPerDir; ++k) {
+                const float lc = (end == 1 ? 1.0f : -1.0f) * (static_cast<float>(k) + 0.5f) * lw;
+                auto piece = [&](float from, float to, float half) {   // distances behind the stop line
+                    const float a = sd - toward * from, b = sd - toward * to;
+                    m_b.GroundRect(MaterialClass::Marking, r.a, r.dir, std::min(a, b), std::max(a, b), lc - half, lc + half, kMarkY, kWhite);
+                };
+                piece(7.0f, 4.9f, 0.09f);
+                piece(4.9f, 4.6f, 0.45f);
+                piece(4.6f, 4.3f, 0.30f);
+                piece(4.3f, 4.0f, 0.15f);
+            }
         }
     }
 
@@ -737,6 +751,22 @@ private:
             const Vec2 c = (p.min + p.max) * 0.5f;
             m_b.GroundRect(MaterialClass::Concrete, {p.min.x, c.y}, {1, 0}, 0.0f, sz.x, -1.0f, 1.0f, -0.015f, Col(0.72f, 0.68f, 0.6f));
             m_b.GroundRect(MaterialClass::Concrete, {c.x, p.min.y}, {0, 1}, 0.0f, sz.y, -1.0f, 1.0f, -0.014f, Col(0.72f, 0.68f, 0.6f));
+            // shrubs and flower beds along the paths (low, no colliders)
+            static const V3 bloom[] = {Col(0.85f, 0.25f, 0.30f), Col(0.95f, 0.75f, 0.20f), Col(0.70f, 0.40f, 0.85f), Col(0.95f, 0.95f, 0.92f)};
+            for (float t = 4.0f; t < sz.x - 4.0f; t += 5.5f)
+                for (float side : {-1.7f, 1.7f}) {
+                    const Vec2 sp(p.min.x + t, c.y + side);
+                    if (std::abs(sp.x - c.x) < 4.5f) continue;
+                    const float v = H(m_dd.seed, 900 + pi, static_cast<uint64_t>(t * 10), side > 0 ? 1 : 2);
+                    if (v < 0.55f)
+                        m_b.Blob(MaterialClass::Foliage, {sp.x, 0.35f, sp.y}, {0.6f, 0.45f, 0.6f}, Jitter(Col(0.22f, 0.50f, 0.18f), 0.2f, v), 7, 3, t);
+                    else {
+                        m_b.Box(MaterialClass::Wood, {sp.x, 0.08f, sp.y}, {1.1f, 0.08f, 0.4f}, 0.0f, Col(0.28f, 0.18f, 0.10f));
+                        for (int f = 0; f < 6; ++f)
+                            m_b.Blob(MaterialClass::Foliage, {sp.x - 0.9f + 0.36f * f, 0.25f, sp.y + ((f & 1) ? 0.14f : -0.14f)}, {0.15f, 0.13f, 0.15f},
+                                     bloom[static_cast<int>(v * 40) % 4], 5, 3, static_cast<float>(f));
+                    }
+                }
             AddBench(c + Vec2(2.5f, 1.8f), 0.0f);
             AddBench(c + Vec2(-2.5f, -1.8f), kPi);
             ++pi;
@@ -791,9 +821,10 @@ private:
         const float h = 3.2f + H(m_dd.seed, id, 1) * 1.8f, rad = 1.8f + H(m_dd.seed, id, 2) * 1.2f;
         const V3 base(p.x, 0.0f, p.y);
         m_b.Cylinder(MaterialClass::Wood, base, 0.22f, 0.15f, h, 7, Col(0.34f, 0.24f, 0.16f));
-        const V3 leaf = Jitter(Col(0.20f, 0.46f, 0.16f), 0.18f, H(m_dd.seed, id, 3));
+        const V3 leaf = Jitter(Col(0.28f, 0.56f, 0.20f), 0.18f, H(m_dd.seed, id, 3));
         m_b.Blob(MaterialClass::Foliage, base + V3(0, h + rad * 0.55f, 0), {rad, rad * 0.85f, rad}, leaf, 9, 5, static_cast<float>(id));
         m_b.Blob(MaterialClass::Foliage, base + V3(rad * 0.55f, h + rad * 0.2f, rad * 0.2f), {rad * 0.65f, rad * 0.55f, rad * 0.65f}, leaf * 0.9f, 7, 4, static_cast<float>(id) + 1.0f);
+        m_b.Blob(MaterialClass::Foliage, base + V3(-rad * 0.45f, h + rad * 0.75f, -rad * 0.3f), {rad * 0.6f, rad * 0.5f, rad * 0.6f}, leaf * 1.12f, 7, 4, static_cast<float>(id) + 2.0f);
         AddCollider(CityCollider::Kind::Tree, base + V3(0, 1.8f, 0), {0.25f, 1.8f, 0.25f}, 0.0f);
         ++m_out.stats.trees;
     }
