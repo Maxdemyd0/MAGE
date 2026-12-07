@@ -164,10 +164,14 @@ void ComputeToCompute(VkCommandBuffer cmd) {
 } // namespace
 
 // ============================================================================ Impl
+constexpr uint32_t kMaxStamps = 64;
+constexpr uint8_t kTagSkinned = 100, kTagTlas = 101;
 struct FrameSlot {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkQueryPool queries = VK_NULL_HANDLE;
+    uint32_t stampCount = 0;               // timestamps written this frame
+    uint8_t stampTags[kMaxStamps] = {};    // what ended at each timestamp (Pass id, or kTagSkinned / kTagTlas)
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     vk::AccelerationStructure tlas;
     vk::Buffer tlasScratch, instanceBuffer, instanceData, lights, ubo, readback, statsReadback;
@@ -194,6 +198,8 @@ struct PathTracer::Impl {
     vk::Context* ctx = &ownCtx;   // the shared device when the raster renderer supplied one
     bool ownsContext = true;
     PathTracerStats stats;
+    PathTracerStats::PassTimes profileSum;
+    int profileFrames = 0;
     bool ready = false;
     const EnvRenderSettings* environment = nullptr;
 
@@ -568,7 +574,7 @@ void PathTracer::Impl::CreateSlot(FrameSlot& slot) {
     vkCreateFence(ctx->device, &fci, nullptr, &slot.fence);
     VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    qci.queryCount = 2;
+    qci.queryCount = kMaxStamps;
     vkCreateQueryPool(ctx->device, &qci, nullptr, &slot.queries);
     VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dsai.descriptorPool = descriptorPool;
@@ -770,10 +776,40 @@ void PathTracer::Impl::CollectFinished() {
         if (!oldest || vkGetFenceStatus(ctx->device, oldest->fence) != VK_SUCCESS) return;
         oldest->inFlight = false;
         stats.latencyMs = std::chrono::duration<double, std::milli>(Clock::now() - oldest->submitTime).count();
-        uint64_t timestamps[2] = {};
-        if (vkGetQueryPoolResults(ctx->device, oldest->queries, 0, 2, sizeof(timestamps), timestamps, sizeof(uint64_t),
-                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-            stats.gpuMs = static_cast<double>(timestamps[1] - timestamps[0]) * ctx->timestampPeriodNs * 1e-6;
+        uint64_t timestamps[kMaxStamps] = {};
+        const uint32_t n = std::min(oldest->stampCount, kMaxStamps);
+        if (n >= 2 && vkGetQueryPoolResults(ctx->device, oldest->queries, 0, n, sizeof(uint64_t) * n, timestamps, sizeof(uint64_t),
+                                            VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            const double toMs = ctx->timestampPeriodNs * 1e-6;
+            stats.gpuMs = static_cast<double>(timestamps[n - 1] - timestamps[0]) * toMs;
+            PathTracerStats::PassTimes t;
+            for (uint32_t i = 1; i < n; ++i) {
+                const double ms = static_cast<double>(timestamps[i] - timestamps[i - 1]) * toMs;
+                const uint8_t tag = oldest->stampTags[i];
+                if (tag == kTagSkinned) t.skinnedBlasMs += ms;
+                else if (tag == kTagTlas) t.tlasMs += ms;
+                else if (tag == PassTrace) t.traceMs += ms;
+                else if (tag == PassTemporal) t.temporalMs += ms;
+                else if (tag == PassAtrous) t.atrousMs += ms;
+                else if (tag == PassComposite) t.compositeMs += ms;
+                else t.otherMs += ms; // atmosphere, exposure, bloom, tonemap, readback
+            }
+            stats.passes = t;
+            static const bool profile = std::getenv("MAGE_PT_PROFILE") != nullptr;
+            if (profile) { // averaged over 120 frames and logged: MAGE_PT_PROFILE=1
+                profileSum.skinnedBlasMs += t.skinnedBlasMs; profileSum.tlasMs += t.tlasMs; profileSum.traceMs += t.traceMs;
+                profileSum.temporalMs += t.temporalMs; profileSum.atrousMs += t.atrousMs; profileSum.compositeMs += t.compositeMs;
+                profileSum.otherMs += t.otherMs;
+                if (++profileFrames == 120) {
+                    const double k = 1.0 / profileFrames;
+                    Log::Info("PT profile {}x{} (ms, 120-frame average): skinned BLAS {:.2f}, TLAS {:.2f}, trace {:.2f}, temporal {:.2f}, a-trous {:.2f}, composite {:.2f}, other (atmosphere/exposure/bloom/tonemap/readback) {:.2f}, total {:.2f}",
+                              stats.width, stats.height, profileSum.skinnedBlasMs * k, profileSum.tlasMs * k, profileSum.traceMs * k,
+                              profileSum.temporalMs * k, profileSum.atrousMs * k, profileSum.compositeMs * k, profileSum.otherMs * k, stats.gpuMs);
+                    profileSum = {};
+                    profileFrames = 0;
+                }
+            }
+        }
         if (oldest->statsReadback.mapped) {
             vmaInvalidateAllocation(ctx->allocator, oldest->statsReadback.allocation, 0, VK_WHOLE_SIZE);
             float values[4];
@@ -1204,14 +1240,14 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     ubo.camera = glm::vec4(settings.exposureCompensation, settings.manualEV100, std::clamp(settings.bloomIntensity, 0.0f, 1.0f), apertureRadius);
     const glm::vec3 nightTint(0.6f, 0.75f, 1.0f);
     ubo.night = glm::vec4(nightTint / Luminance(nightTint) * (settings.nightSkyLuminance / kRadianceToLuminance), settings.fireflyClamp);
-    const uint32_t flags = (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (settings.accumulate ? kFlagAccumulate : 0u) |
+    const uint32_t flags = (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (EnvInt("MAGE_PT_ACCUMULATE", settings.accumulate ? 1 : 0) != 0 ? kFlagAccumulate : 0u) |
                            (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples), 1, 8)) << 8) |
                            (EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0) != 0 ? 65536u : 0u);
     ubo.params0 = glm::uvec4(s.frameIndex, static_cast<uint32_t>(std::clamp(settings.maxBounces, 0, 16)),
-                             static_cast<uint32_t>(std::clamp(settings.samplesPerPixel, 1, 64)), flags);
+                             static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_SPP", settings.samplesPerPixel), 1, 64)), flags);
     ubo.params1 = glm::vec4(kRadianceToLuminance, static_cast<float>(std::max(settings.maxHistory, 1)), settings.colorSigma,
                             std::clamp(settings.movingMinAlpha, 0.01f, 1.0f));
-    const int iterations = settings.denoise ? std::clamp(settings.atrousIterations, 0, 8) : 0;
+    const int iterations = EnvInt("MAGE_PT_DENOISE", settings.denoise ? 1 : 0) != 0 ? std::clamp(EnvInt("MAGE_PT_ATROUS", settings.atrousIterations), 0, 8) : 0;
     ubo.size = glm::uvec4(w, h, count, static_cast<uint32_t>(iterations));
     const uint32_t cameraFlags = (settings.autoExposure ? kCameraAutoExposure : 0u) | (settings.lightSampling ? kCameraLightSampling : 0u) |
                                  (settings.aerialPerspective ? kCameraAerial : 0u);
@@ -1258,12 +1294,18 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
-    vkCmdResetQueryPool(cmd, slot->queries, 0, 2);
+    vkCmdResetQueryPool(cmd, slot->queries, 0, kMaxStamps);
+    slot->stampCount = 0;
     // Order against the previous frame still on the queue (shared history / output images).
     Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, slot->queries, 0);
+    auto stamp = [&](uint8_t tag, VkPipelineStageFlagBits stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT) {
+        if (slot->stampCount >= kMaxStamps) return;
+        slot->stampTags[slot->stampCount] = tag;
+        vkCmdWriteTimestamp(cmd, stage, slot->queries, slot->stampCount++);
+    };
+    stamp(255, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
 
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.pipelineLayout, 0, 1, &slot->descriptorSet, 0, nullptr);
     auto dispatch = [&](Pass pass, glm::ivec4 push, uint32_t gx, uint32_t gy) {
@@ -1271,6 +1313,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
         vkCmdPushConstants(cmd, s.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         vkCmdDispatch(cmd, gx, gy, 1);
         ComputeToCompute(cmd);
+        stamp(static_cast<uint8_t>(pass));
     };
     auto groups = [](uint32_t n, uint32_t local) { return (n + local - 1) / local; };
 
@@ -1304,6 +1347,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
         vkCmdBuildAccelerationStructuresKHR(cmd, static_cast<uint32_t>(infos.size()), infos.data(), rangePtrs.data());
         Barrier(cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
                 VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+        stamp(kTagSkinned);
     }
 
     // Scene acceleration structure.
@@ -1324,6 +1368,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     vkCmdBuildAccelerationStructuresKHR(cmd, 1, &build, &ranges);
     Barrier(cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+    stamp(kTagTlas);
 
     // Light transport + denoise.
     const uint32_t gx = groups(w, 8), gy = groups(h, 8);
@@ -1355,7 +1400,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     const VkBufferCopy statsCopy{256 * 4, 0, 16};
     vkCmdCopyBuffer(cmd, s.exposure.buffer, slot->statsReadback.buffer, 1, &statsCopy);
     Barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, 1);
+    stamp(254);
     vkEndCommandBuffer(cmd);
 
     vkResetFences(s.ctx->device, 1, &slot->fence);

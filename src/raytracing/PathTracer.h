@@ -82,6 +82,9 @@ struct PathTracerStats {
     uint64_t framesCompleted = 0;      // path traced frames handed to OpenGL
     double tracedFps = 0.0;            // completed path traced frames per second
     double gpuMs = 0.0;                // GPU execution time of the last frame (timestamps)
+    struct PassTimes {                 // GPU time per stage of the last finished frame (ms)
+        double skinnedBlasMs = 0, tlasMs = 0, traceMs = 0, temporalMs = 0, atrousMs = 0, compositeMs = 0, otherMs = 0;
+    } passes;
     double latencyMs = 0.0;            // submit -> result available on the CPU
     double uploadMs = 0.0;             // readback -> OpenGL texture
     uint32_t lights = 0;               // emissive instances sampled by next-event estimation
