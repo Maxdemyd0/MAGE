@@ -22,14 +22,14 @@ def dolly(x0, z0, x1, z1, h, look_ahead, fov=62, t=14.0, bob=0.0):
 
 shots = [
     {"name": "Ocean sunrise approach", "hour": 7.0, "hourEnd": 8.0, "rain": 0.0, "duration": 14, "fade": 1.5,
-     "keys": dolly(430, 20, 430, 330, 5.5, 60)},
+     "keys": dolly(425, 20, 425, 330, 6.0, 60)},
     {"name": "Main Street at noon", "hour": 12.0, "rain": 0.0, "duration": 14, "fade": 1.2,
      "keys": dolly(10, 196, 330, 190, 6.0, 80)},
     {"name": "District from above", "hour": 14.0, "hourEnd": 16.0, "rain": 0.0, "duration": 16, "fade": 1.2, "keys": aerial_orbit()},
     {"name": "Sunset on Ocean Avenue", "hour": 18.2, "hourEnd": 18.8, "rain": 0.0, "duration": 14, "fade": 1.2,
      "keys": dolly(424, 400, 424, 60, 4.5, 70, fov=58)},
     {"name": "Downtown at night", "hour": 21.5, "rain": 0.0, "duration": 14, "fade": 1.2,
-     "keys": dolly(200, 20, 200, 380, 5.0, 60, fov=64)},
+     "keys": dolly(202.5, 20, 202.5, 380, 7.5, 60, fov=60)},
     {"name": "Rain on Main Street", "hour": 15.0, "rain": 0.9, "duration": 14, "fade": 1.5,
      "keys": dolly(330, 184, 20, 192, 5.5, 70, fov=60)},
 ]

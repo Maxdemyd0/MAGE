@@ -6,4 +6,4 @@
 MAGE_Runtime --city --city-mode showcase --city-clean --vulkan --raster
 ```
 
-Six camera-path shots (sunrise approach, aerial, sunset, night, rain, loop). It is a prototype-art capture, not final: procedural low-poly art, no audio track. Recorded while other work ran on the same machine, so frame pacing is not benchmark-grade.
+Six camera-path shots (sunrise approach, Main Street at noon, district aerial, sunset, night, rain). The recording starts a few seconds into the first shot and runs through one loop. It is a prototype-art capture, not final: procedural low-poly art, no audio track. Recorded while other work ran on the same machine, so frame pacing is not benchmark-grade.

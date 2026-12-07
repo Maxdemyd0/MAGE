@@ -13,7 +13,9 @@ Status words: **Done** = implemented and exercised by running it; **Partial** = 
 | Engine hookup (meshes, agents, signals, physics colliders, env time/weather) | Done | `MAGE_Runtime --city`, screenshots, benchmark |
 | Vehicle models (greenhouse, windows, wheel arches, lights, 16 looks) | Done (procedural, low-poly) | `--city-lineup` screenshot |
 | Real local lights (streetlamps, headlights, brake lights, signals, lit windows) | Done on the **Vulkan display path only** (GL path ignores them) | night screenshots |
-| Day/night and rain, wet roads | Done | screenshots (`engine_wet_roads_night.png`) |
+| Day / sunset / night / rain, wet roads | Done | `screenshots/engine_final_day|sunset|night|rain.png` on the current build |
+| Bloom and ambient occlusion | Done on Vulkan only | same captures; `--city-no-post` turns them off |
+| Road markings (lines, crosswalks, stop lines, lane arrows), park planting | Done | `engine_final_junction.png`, `engine_final_park.png` |
 | Player on foot + drivable car, traffic reacts to player | Done / Partial | headless tests for the reaction; autowalk enter-car run is timing dependent |
 | Camera: third person, showcase paths, camera collision on foot | Done | screenshots. Car chase camera has no collision |
 | Menu, Cinematic Showcase, Benchmark | Done | run |
@@ -28,4 +30,5 @@ Status words: **Done** = implemented and exercised by running it; **Partial** = 
 | Pedestrian rigged animation, ragdoll, vehicle damage | Not done | - |
 | Geometry chunk streaming (all static entities stay loaded) | Not done | fine for one district |
 | Textures / baked lighting / authored art | Not done (procedural, flat colour) | - |
-| Linux / macOS | Not verified | - |
+| Linux | Partial: builds, 5 city suites pass, launcher runs via OpenGL fallback (software GL container); no real GPU | `tools/docker/test-launcher.sh` |
+| macOS | Not verified | - |

@@ -1,4 +1,4 @@
-# MAGE - Project Metropolis: investor package (v0.2, built from main WITHOUT the gameplay branch)
+# MAGE - Project Metropolis: investor package (v0.3, built from main WITHOUT the gameplay branch)
 
 A playable, living coastal city built on the MAGE engine: simulated traffic and pedestrians, time of day and weather, a drivable car, cinematic camera paths and an in-engine editor. This is a **prototype package**: art is procedural low-poly and the gameplay branch is not merged yet (see LIMITATIONS.md). Every status is the measured state, not a roadmap. Quick start: `Launch_Metropolis.bat` (Windows) or `./launch_metropolis.sh` (Linux, minimally tested).
 
@@ -16,7 +16,14 @@ A playable, living coastal city built on the MAGE engine: simulated traffic and 
 
 Detailed engineering notes: `docs/M3_INTEGRATION_REPORT.md`, `docs/M3_TRACKER.md`. Art provenance: `assets/city/ATTRIBUTION.md` (all procedural / original).
 
-## Screenshots (all from `MAGE_Runtime --city`)
+## Current build
+| | |
+| --- | --- |
+| ![](screenshots/engine_final_day.png) Day | ![](screenshots/engine_final_sunset.png) Sunset |
+| ![](screenshots/engine_final_night.png) Night | ![](screenshots/engine_final_rain.png) Rain |
+| ![](screenshots/engine_final_park.png) Park | ![](screenshots/engine_final_junction.png) Junction markings |
+
+## Earlier captures (from older builds; kept for the modes they show)
 | | |
 | --- | --- |
 | ![](screenshots/engine_aerial.png) Aerial | ![](screenshots/engine_day_main_street.png) Main Street, day |

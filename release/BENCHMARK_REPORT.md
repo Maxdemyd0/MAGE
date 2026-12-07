@@ -2,13 +2,18 @@
 
 Machine: the development PC (Windows 11, single GPU shared with other sessions during several runs; absolute numbers vary run to run). Release builds, 1600x900.
 
-## 1. Frame rate (`--city-mode benchmark`, 20 s, `--no-vsync`, ~60-100 vehicles + ~80-100 pedestrians streamed)
-| Display path | FPS avg | p99 frame | 1 % low | private memory |
-| --- | --- | --- | --- | --- |
-| OpenGL | 565 | 3.69 ms | 238 FPS | 643 -> 645 MB |
-| Vulkan | 879 | 1.63 ms | 568 FPS | 720 -> 725 MB |
+## 1. Frame rate (`--city-mode benchmark --benchmark 20 --no-vsync --raster --background`, 1600x900, RTX 4070 Ti SUPER)
+Current visuals (~747k triangles, ~2080 static entities, ~70 vehicles + ~100 pedestrians streamed). Two 20 s runs per row; the ranges are the two results.
 
-Measured before the real local lights, vehicle/facade upgrades (triangles 300k -> ~735k) and wet roads were added; not re-measured since. Treat as a lower bound on geometry cost, not a current number.
+| Case | FPS avg | p99 frame ms | 1 % low FPS |
+| --- | --- | --- | --- |
+| Vulkan, day (bloom + SSAO) | 356-373 | 3.6-4.8 | 189-256 |
+| Vulkan, day, `--city-no-post` | 380-392 | 3.5 | 272-276 |
+| Vulkan, night (local lights + bloom + SSAO) | 386-390 | 3.3-3.4 | 275-285 |
+| OpenGL, day (no local lights, no post) | 390-422 | 4.4-5.6 | 159-205 |
+| OpenGL, night (no local lights, no post) | 436-524 | 3.8-4.9 | 194-255 |
+
+Caveats: the desktop was in use (GPU load 26-41 % from other applications around the day runs); no other MAGE process ran during these runs (an earlier night attempt overlapped another session's capture and was discarded). Spread between repeats is up to 20 %, so differences smaller than that are not meaningful. The SSAO strength was lowered after these runs (cost is expected to be unchanged, not re-measured). Older figures (565 GL / 879 Vulkan) were measured on much lighter geometry and are superseded.
 
 ## 2. City simulation cost (`MAGE_CityIntegrationBench`, 60 s at 60 Hz, 100 vehicles + 200 pedestrians)
 Simulation 22 us, ECS sync 18 us, animation prep 26 us: **66 us mean per frame** (p99 104 us). Excludes rendering, physics and audio.
