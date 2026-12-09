@@ -450,5 +450,5 @@ int main(int argc, char** argv) {
 
     engine.Run();
     engine.Shutdown();
-    return 0;
+    return cityEditTest && !city.EditorCheckPassed() ? 1 : 0;
 }

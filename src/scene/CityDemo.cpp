@@ -841,7 +841,12 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
             m_selfTestStage = 2;
         } else if (m_selfTestStage == 2 && m_selfTestTime > 6.0) {
             Log::Info("City edit self-test: after undo + rebuild {} static entities, {} triangles", m_static.size(), m_geometry.stats.triangles);
+            m_editorCamera = true;
             m_selfTestStage = 3;
+        } else if (m_selfTestStage == 3 && m_selfTestTime > 8.0) {   // the top-down camera has settled
+            m_editorCheckPassed = CheckEditorMouse(engine);
+            m_editorCamera = false;
+            m_selfTestStage = 4;
         }
     }
     if (m_options.soak) SoakTick(engine, testbed, dt);

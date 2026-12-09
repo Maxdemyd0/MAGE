@@ -157,22 +157,32 @@ void CityDemo::DrawEditor(Engine& engine, Testbed&) {
 
     // ---- interaction ---------------------------------------------------------------------------------------------------
     if (!m_editorCamera || ImGui::GetIO().WantCaptureMouse) return;
-    Input& in = engine.GetInput();
-    const glm::vec2 mp = in.MousePosition();
+    const Input& in = engine.GetInput();
+    EditorPointer pointer;
+    pointer.position = in.MousePosition();
+    pointer.leftDown = in.IsMouseDown(GLFW_MOUSE_BUTTON_LEFT);
+    pointer.leftPressed = in.IsMousePressed(GLFW_MOUSE_BUTTON_LEFT);
+    pointer.rightPressed = in.IsMousePressed(GLFW_MOUSE_BUTTON_RIGHT);
+    glm::vec2 ground;
+    if (m_tool == 1 && m_haveRoadStart && GroundRay(engine, pointer.position, ground)) {
+        glm::vec2 a, b;
+        if (proj(m_roadStart, a) && proj(Vec2{ground.x, ground.y}, b)) dl->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), IM_COL32(120, 255, 120, 255), 2.0f);
+    }
+    HandleEditorPointer(engine, pointer);
+}
+
+void CityDemo::HandleEditorPointer(Engine& engine, const EditorPointer& pointer) {
+    CityEditor& ed = *m_editor;
     glm::vec2 g;
-    if (!GroundRay(engine, mp, g)) return;
+    if (!GroundRay(engine, pointer.position, g)) return;
     const float radius = std::max(2.0f, m_editorCamHeight * 0.025f);
     const Vec2 gp{g.x, g.y};
-    if (m_tool == 1 && m_haveRoadStart) {
-        glm::vec2 a, b;
-        if (proj(m_roadStart, a) && proj(gp, b)) dl->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), IM_COL32(120, 255, 120, 255), 2.0f);
-    }
-    if (in.IsMousePressed(GLFW_MOUSE_BUTTON_RIGHT)) m_haveRoadStart = false;
-    if (m_tool == 0 && m_dragging && in.IsMouseDown(GLFW_MOUSE_BUTTON_LEFT) && m_selected.kind == EditorHit::Kind::Node) {
+    if (pointer.rightPressed) m_haveRoadStart = false;
+    if (m_tool == 0 && m_dragging && pointer.leftDown && m_selected.kind == EditorHit::Kind::Node) {
         ed.MoveNode(m_selected.index, gp);
     }
-    if (!in.IsMouseDown(GLFW_MOUSE_BUTTON_LEFT)) m_dragging = false;
-    if (!in.IsMousePressed(GLFW_MOUSE_BUTTON_LEFT)) return;
+    if (!pointer.leftDown) m_dragging = false;
+    if (!pointer.leftPressed) return;
     const EditorHit hit = ed.Pick(gp, radius);
     switch (m_tool) {
         case 0: m_selected = hit; m_dragging = hit.kind == EditorHit::Kind::Node; break;
@@ -209,6 +219,90 @@ void CityDemo::DrawEditor(Engine& engine, Testbed&) {
             }
             break;
     }
+}
+
+bool CityDemo::CheckEditorMouse(Engine& engine) {
+    CityEditor& ed = *m_editor;
+    int failures = 0;
+    auto expect = [&](bool ok, const char* what) {
+        Log::Info("City editor mouse check: {} {}", ok ? "ok  " : "FAIL", what);
+        if (!ok) ++failures;
+    };
+    // screen position of a ground point, as the mouse would see it
+    auto screen = [&](Vec2 p) { glm::vec2 s(-1.0f); WorldToScreen(engine, glm::vec3(p.x, 0.0f, p.y), s); return s; };
+    auto click = [&](Vec2 p) {
+        HandleEditorPointer(engine, {screen(p), true, true, false});
+        HandleEditorPointer(engine, {screen(p), false, false, false});
+    };
+    // the node nearest to the view centre
+    const ImVec2 ds = ImGui::GetIO().DisplaySize;
+    glm::vec2 centre;
+    if (!GroundRay(engine, {ds.x * 0.5f, ds.y * 0.5f}, centre)) { expect(false, "view centre hits the ground"); return false; }
+    NodeId node = 0;
+    float best = 1e30f;
+    for (size_t i = 0; i < ed.Desc().nodes.size(); ++i) {
+        const float dist = glm::distance(glm::vec2(ed.Desc().nodes[i].pos.x, ed.Desc().nodes[i].pos.y), centre);
+        if (dist < best) { best = dist; node = static_cast<NodeId>(i); }
+    }
+    const Vec2 start = ed.Desc().nodes[node].pos;
+    const bool camera = m_editorCamera;
+    m_editorCamera = true;
+
+    m_tool = 0;
+    HandleEditorPointer(engine, {screen(start), true, true, false});
+    expect(m_selected.kind == EditorHit::Kind::Node && m_selected.index == node, "click selects the node under the cursor");
+    const Vec2 moved{start.x + 4.0f, start.y + 3.0f};
+    HandleEditorPointer(engine, {screen(moved), true, false, false});
+    HandleEditorPointer(engine, {screen(moved), false, false, false});
+    expect(glm::distance(ed.Desc().nodes[node].pos, moved) < 1.0f, "drag moves the node to the cursor");
+    while (ed.CanUndo() && glm::distance(ed.Desc().nodes[node].pos, start) > 0.01f) ed.Undo();
+    expect(glm::distance(ed.Desc().nodes[node].pos, start) < 0.01f, "undo restores the node");
+
+    m_tool = 4;
+    const SignalMode before = ed.Desc().nodes[node].signal;
+    click(start);
+    expect(ed.Desc().nodes[node].signal != before, "signal tool toggles the junction");
+    ed.Undo();
+
+    m_tool = 3;
+    const size_t pois = ed.Desc().pois.size();
+    click({start.x + 12.0f, start.y + 12.0f});
+    expect(ed.Desc().pois.size() == pois + 1, "destination tool adds a destination");
+    ed.Undo();
+
+    const size_t roads = ed.Desc().roads.size();
+    m_tool = 1;
+    click({start.x + 20.0f, start.y + 20.0f});
+    HandleEditorPointer(engine, {screen(start), false, false, true});
+    expect(!m_haveRoadStart && ed.Desc().roads.size() == roads, "right click cancels a started road");
+
+    m_tool = 5;
+    size_t road = 0;   // the straight road (curved ones cannot be split) whose middle is nearest the view centre
+    best = 1e30f;
+    for (size_t i = 0; i < ed.Desc().roads.size(); ++i) {
+        const RoadDesc& r = ed.Desc().roads[i];
+        if (!r.via.empty()) continue;
+        const auto m = (ed.Desc().nodes[r.a].pos + ed.Desc().nodes[r.b].pos) * 0.5f;
+        const float dist = glm::distance(glm::vec2(m.x, m.y), centre);
+        if (dist < best) { best = dist; road = i; }
+    }
+    const Vec2 a = ed.Desc().nodes[ed.Desc().roads[road].a].pos, b = ed.Desc().nodes[ed.Desc().roads[road].b].pos;
+    const Vec2 middle{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f};
+    click(middle);
+    expect(ed.Desc().roads.size() == roads + 1, "split tool splits the road under the cursor");
+    if (ed.Desc().roads.size() != roads) ed.Undo();
+
+    m_tool = 2;
+    click(middle);
+    expect(ed.Desc().roads.size() < roads, "delete tool removes the road under the cursor");
+    if (ed.Desc().roads.size() != roads) ed.Undo();
+    expect(ed.Desc().roads.size() == roads, "undo restores the road");
+
+    m_tool = 0;
+    m_selected = {};
+    m_editorCamera = camera;
+    Log::Info("City editor mouse check: {} failure(s)", failures);
+    return failures == 0;
 }
 
 } // namespace mage

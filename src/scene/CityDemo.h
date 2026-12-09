@@ -77,6 +77,7 @@ public:
     void SetMode(Engine& engine, Testbed& testbed, Mode mode);
     bool WantsQuit() const { return m_quit; }
     bool BenchmarkMode() const { return m_mode == Mode::Benchmark; }
+    bool EditorCheckPassed() const { return m_editorCheckPassed; }
     std::string SummaryLine() const;
 
     // Environment (time / weather) for scripted screenshots.
@@ -119,6 +120,10 @@ private:
     void DrawEditor(Engine& engine, Testbed& testbed);
     void ApplyEditedCity(Engine& engine, Testbed& testbed);
     bool GroundRay(Engine& engine, glm::vec2 mouse, glm::vec2& out) const;
+    // Viewport mouse editing, separated from Input so that the self-test can drive it with a synthetic pointer.
+    struct EditorPointer { glm::vec2 position{0.0f}; bool leftDown = false, leftPressed = false, rightPressed = false; };
+    void HandleEditorPointer(Engine& engine, const EditorPointer& pointer);
+    bool CheckEditorMouse(Engine& engine);
 
     Options m_options;
     Mode m_mode = Mode::Menu;
@@ -178,6 +183,7 @@ private:
     float m_editorSpeed = 11.1f;
     bool m_dragging = false;
     int m_selfTestStage = 0;
+    bool m_editorCheckPassed = false;
     double m_selfTestTime = 0.0;
     bool m_editorCamera = false;
     glm::vec2 m_editorCamXZ{210.0f, 200.0f};
