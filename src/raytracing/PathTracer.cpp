@@ -1298,6 +1298,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     sunHash.Add(lighting.sunDirection.y < -0.2f ? glm::vec3(0.0f) : glm::round(lighting.sunDirection * 57.0f));
     settingsHash.Add(settings.maxBounces);
     settingsHash.Add(settings.samplesPerPixel);
+    settingsHash.Add(settings.disocclusionSamples);
     settingsHash.Add(settings.lightSampling);
     settingsHash.Add(EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0));
     settingsHash.Add(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples));
@@ -1397,12 +1398,15 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     const float apertureRadius = settings.depthOfField ? focalLength / (2.0f * std::max(settings.fStop, 0.5f)) : 0.0f;
     ubo.camera = glm::vec4(settings.exposureCompensation, settings.manualEV100, std::clamp(settings.bloomIntensity, 0.0f, 1.0f), apertureRadius);
     const glm::vec3 nightTint(0.6f, 0.75f, 1.0f);
-    ubo.night = glm::vec4(nightTint / Luminance(nightTint) * (settings.nightSkyLuminance / kRadianceToLuminance), settings.fireflyClamp);
+    ubo.night = glm::vec4(nightTint / Luminance(nightTint) * (settings.nightSkyLuminance / kRadianceToLuminance),
+                          static_cast<float>(EnvInt("MAGE_PT_CLAMP", static_cast<int>(settings.fireflyClamp))));
     const uint32_t flags = (cameraStatic || EnvInt("MAGE_PT_FORCE_STATIC", 0) != 0 ? kFlagCameraStill : 0u) | (EnvInt("MAGE_PT_SHOW_HISTORY", 0) != 0 ? 32u : 0u) | (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (EnvInt("MAGE_PT_ACCUMULATE", settings.accumulate ? 1 : 0) != 0 ? kFlagAccumulate : 0u) |
                            (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples), 1, 8)) << 8) |
                            (EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0) != 0 ? 65536u : 0u);
-    ubo.params0 = glm::uvec4(s.frameIndex, static_cast<uint32_t>(std::clamp(settings.maxBounces, 0, 16)),
-                             static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_SPP", settings.samplesPerPixel), 1, 64)), flags);
+    ubo.params0 = glm::uvec4(s.frameIndex, static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_BOUNCES", settings.maxBounces), 0, 16)),
+                             static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_SPP", settings.samplesPerPixel), 1, 64)) |
+                                 (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_DISOCCLUSION_SPP", settings.disocclusionSamples), 1, 64)) << 8),
+                             flags);
     ubo.params1 = glm::vec4(kRadianceToLuminance, static_cast<float>(std::max(settings.maxHistory, 1)), static_cast<float>(EnvInt("MAGE_PT_SIGMA", static_cast<int>(settings.colorSigma))),
                             std::clamp(0.001f * static_cast<float>(EnvInt("MAGE_PT_ALPHA_MILLI", static_cast<int>(settings.movingMinAlpha * 1000.0f + 0.5f))), 0.01f, 1.0f));
     const int iterations = EnvInt("MAGE_PT_DENOISE", settings.denoise ? 1 : 0) != 0 ? std::clamp(EnvInt("MAGE_PT_ATROUS", settings.atrousIterations), 0, 8) : 0;

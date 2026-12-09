@@ -40,12 +40,14 @@ struct PathTracerSettings {
         maxBounces = p == 0 ? 3 : 6;
         lightSamples = p <= 1 ? 1 : p == 2 ? 2 : 4;
         samplesPerPixel = p == 3 ? 2 : 1;
+        disocclusionSamples = p == 0 ? 1 : p == 1 ? 2 : 4;
         atrousIterations = p == 0 ? 5 : 6;
     }
 
     // Light transport
     int maxBounces = 6;
     int samplesPerPixel = 1;
+    int disocclusionSamples = 2;       // paths per pixel for surfaces that were hidden last frame
     float renderScale = 1.0f;          // fraction of the output resolution that is traced
     bool lightSampling = true;         // next-event estimation of emissive surfaces (+ MIS)
     bool spatialLightSelection = true; // pick emitters by power / distance / orientation (many-light scenes); false: by power only
