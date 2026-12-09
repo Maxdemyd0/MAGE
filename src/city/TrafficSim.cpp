@@ -184,7 +184,12 @@ int TrafficSim::Populate(int n) {
             RebuildOccupancy();
             ok = PlaceRandomly(ref);
         }
-        if (ok) ++created;
+        if (!ok) {   // the network is full: a vehicle without a lane must not stay in the simulation
+            m_veh.pop_back();
+            m_rank.pop_back();
+            break;
+        }
+        ++created;
         (void)lanes;
     }
     RebuildOccupancy();

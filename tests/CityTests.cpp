@@ -947,6 +947,19 @@ static void TestCurvedRoads() {
                 static_cast<unsigned long long>(sim.Peds().Stats().arrivals));
     CHECK(maxHeadingStep < 0.12);
 }
+static void TestOverfullNetwork() {
+    std::puts("[overfull network: more vehicles than fit]");
+    GridParams gp;
+    gp.nx = 2;
+    gp.ny = 2;
+    std::unique_ptr<CitySim> city(NewCity(gp, "city_overfull", 5));
+    city->Populate(2000, 10);
+    const size_t placed = city->Traffic().Vehicles().size();
+    CHECK(placed > 0 && placed < 2000);
+    for (const Vehicle& v : city->Traffic().Vehicles()) CHECK(v.state == Vehicle::State::Parked || v.lane != kNone);
+    for (int i = 0; i < 300; ++i) city->Update(kDt);   // used to index lane -1 here
+    CHECK(city->Traffic().Vehicles().size() == placed);
+}
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -966,6 +979,7 @@ int main() {
     TestDeterminism();
     TestCurvedRoads();
     TestStress();
+    TestOverfullNetwork();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
