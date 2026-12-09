@@ -920,6 +920,41 @@ void TestPathTracerHistory(const std::filesystem::path& shaders) {
     tracer.Shutdown();
 }
 
+// The sun cascades follow the camera: they shadow the ground even when the large sun map covers somewhere else entirely.
+void TestSunCascades(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) return;
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    Camera cam;
+    cam.position = {0.0f, 9.0f, -7.0f};
+    cam.target = {0.0f, 0.0f, 0.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings light;
+    light.sunDirection = glm::normalize(glm::vec3(0.6f, 0.8f, 0.0f));
+    std::vector<DrawCommand> scene;
+    scene.push_back(MakeCommand(meshes.Find("plane"), {0, 0, 0}, {80, 1, 80}, {0.6f, 0.6f, 0.6f}));
+    scene.push_back(MakeCommand(meshes.Find("cube"), {0, 3.0f, 0}, {2, 0.4f, 2}, {0.8f, 0.8f, 0.8f})); // a slab in the air
+    constexpr int W = 320, H = 180;
+    const glm::mat4 elsewhere = glm::ortho(-5.0f, 5.0f, -5.0f, 5.0f, 0.1f, 50.0f) *
+                                glm::lookAt(glm::vec3(500.0f, 30.0f, 500.0f), glm::vec3(500.0f, 0.0f, 500.0f), glm::vec3(0, 0, 1));
+    // the slab's shadow on the ground, 2.25 m towards -x of it
+    const glm::vec4 clip = cam.Projection(static_cast<float>(W) / H) * cam.View() * glm::vec4(-2.25f, 0.0f, 0.0f, 1.0f);
+    const int x = static_cast<int>((clip.x / clip.w * 0.5f + 0.5f) * W), y = static_cast<int>((0.5f - clip.y / clip.w * 0.5f) * H);
+    std::vector<uint8_t> lit, shadowed;
+    raster.SetShadows(false, &elsewhere[0][0], 1024);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, lit));
+    CHECK(raster.Stats().sunCascades == 0);
+    raster.SetShadows(true, &elsewhere[0][0], 1024);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, shadowed));
+    CHECK(raster.Stats().sunCascades == 2);
+    const Rgba a = Pixel(lit, W, x, y), b = Pixel(shadowed, W, x, y);
+    std::printf("  sun cascade: ground %d without shadows, %d in the slab's shadow\n", a.r, b.r);
+    CHECK(b.r + 30 < a.r);
+    CHECK(std::abs(Pixel(lit, W, W - 20, H - 10).r - Pixel(shadowed, W, W - 20, H - 10).r) < 8); // no acne on open ground
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
@@ -930,6 +965,7 @@ int main(int, char** argv) {
     TestLocalLights(shaders);
     TestTemporalAA(shaders);
     TestPost(shaders);
+    TestSunCascades(shaders);
     TestPathTracerHistory(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

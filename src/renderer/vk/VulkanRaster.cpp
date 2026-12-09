@@ -283,8 +283,9 @@ struct VulkanRaster::Impl {
     std::vector<float> debugLines;
     std::vector<LocalLight> localLights;
     static constexpr uint32_t kSpotShadows = 4, kSpotShadowSize = 1024;
+    static constexpr uint32_t kSunCascades = 2, kShadowLayers = kSpotShadows + kSunCascades; // sun cascades use the layers after the spots
     vk::Image spotShadow;                        // depth array (view = whole array)
-    VkImageView spotLayerViews[4] = {};
+    VkImageView spotLayerViews[kShadowLayers] = {};
     bool shadowsEnabled = false;
     glm::mat4 lightViewProjGl{1.0f};
     int shadowSize = 2048;
@@ -1488,7 +1489,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     EnsureBuffer(slot.spawnData, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     EnsureBuffer(slot.spawnIdx, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     EnsureBuffer(slot.envUbo, sizeof(EnvUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
-    constexpr uint32_t kClusters = 16 * 9 * 24, kClusterStride = 65, kMaxLights = 256, kLightHeader = 352;
+    constexpr uint32_t kClusters = 16 * 9 * 24, kClusterStride = 65, kMaxLights = 256, kLightHeader = 352 + kSunCascades * 64;
     EnsureBuffer(slot.lightData, kLightHeader + kMaxLights * 64ull, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     EnsureBuffer(slot.clusterData, kClusters * kClusterStride * 4ull, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly);
     if (!slot.lightData.buffer || !slot.clusterData.buffer) return false;
@@ -1501,7 +1502,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         ici.format = kDepthFormat;
         ici.extent = {kSpotShadowSize, kSpotShadowSize, 1};
         ici.mipLevels = 1;
-        ici.arrayLayers = kSpotShadows;
+        ici.arrayLayers = kShadowLayers;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
         ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -1514,16 +1515,16 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         vci.image = spotShadow.image;
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         vci.format = kDepthFormat;
-        vci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kSpotShadows};
+        vci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kShadowLayers};
         vkCreateImageView(ctx->device, &vci, nullptr, &spotShadow.view);
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        for (uint32_t k = 0; k < kSpotShadows; ++k) {
+        for (uint32_t k = 0; k < kShadowLayers; ++k) {
             vci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, k, 1};
             vkCreateImageView(ctx->device, &vci, nullptr, &spotLayerViews[k]);
         }
     }
-    glm::mat4 spotVP[kSpotShadows], spotGl[kSpotShadows];
-    for (uint32_t k = 0; k < kSpotShadows; ++k) spotVP[k] = spotGl[k] = glm::mat4(1.0f);
+    glm::mat4 spotVP[kShadowLayers], spotGl[kShadowLayers];
+    for (uint32_t k = 0; k < kShadowLayers; ++k) spotVP[k] = spotGl[k] = glm::mat4(1.0f);
     std::vector<int> lightLayer(lightCount, -1);
     uint32_t spotCount = 0;
     {
@@ -1549,15 +1550,38 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         }
     }
     stats.shadowedLights = spotCount;
+    // Sun cascades: two sharp orthographic maps around what the camera looks at (14 m and 40 m half width); the large sun map
+    // stays as the outer cascade. The box is snapped to whole texels in light space so edges do not shimmer as the camera moves.
+    uint32_t cascadeCount = 0;
+    const glm::vec3 toSun = glm::normalize(lighting.sunDirection);
+    if (shadowsEnabled && lighting.sunIntensity > 0.0f && toSun.y > 0.02f) {
+        const glm::vec3 ahead = glm::normalize(camera.target - camera.position);
+        const glm::mat4 lightView = glm::lookAt(toSun, glm::vec3(0.0f), std::abs(toSun.y) > 0.95f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0));
+        const float halfWidth[kSunCascades] = {14.0f, 40.0f};
+        for (uint32_t c = 0; c < kSunCascades; ++c) {
+            const float r = halfWidth[c], texel = 2.0f * r / static_cast<float>(kSpotShadowSize), reach = 250.0f;
+            glm::vec3 centre = glm::vec3(lightView * glm::vec4(camera.position + ahead * (r * 0.8f), 1.0f));
+            centre.x = std::floor(centre.x / texel) * texel;
+            centre.y = std::floor(centre.y / texel) * texel;
+            const uint32_t k = kSpotShadows + c;
+            spotVP[k] = glm::orthoRH_ZO(centre.x - r, centre.x + r, centre.y - r, centre.y + r, -centre.z - reach, -centre.z + reach) * lightView;
+            spotGl[k] = glm::orthoRH_NO(centre.x - r, centre.x + r, centre.y - r, centre.y + r, -centre.z - reach, -centre.z + reach) * lightView;
+        }
+        cascadeCount = kSunCascades;
+    }
+    stats.sunCascades = cascadeCount;
+    std::vector<uint32_t> shadowLayers;
+    for (uint32_t k = 0; k < spotCount; ++k) shadowLayers.push_back(k);
+    for (uint32_t c = 0; c < cascadeCount; ++c) shadowLayers.push_back(kSpotShadows + c);
     {   // caster lists and frame data copies per spot (same layout as the sun's; instance ranges offset per spot)
         const size_t n = std::max<size_t>(inst.size(), 1);
-        EnsureBuffer(slot.spotVisible, n * kSpotShadows * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
-        EnsureBuffer(slot.spotCommands, std::max<size_t>(draws.size(), 1) * kSpotShadows * 20, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, vk::MemoryKind::Upload);
-        EnsureBuffer(slot.spotUbo, 512ull * kSpotShadows, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
+        EnsureBuffer(slot.spotVisible, n * kShadowLayers * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+        EnsureBuffer(slot.spotCommands, std::max<size_t>(draws.size(), 1) * kShadowLayers * 20, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, vk::MemoryKind::Upload);
+        EnsureBuffer(slot.spotUbo, 512ull * kShadowLayers, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
         if (!slot.spotVisible.buffer || !slot.spotCommands.buffer || !slot.spotUbo.buffer) return false;
         uint32_t* sv = static_cast<uint32_t*>(slot.spotVisible.mapped);
         uint32_t* sc = static_cast<uint32_t*>(slot.spotCommands.mapped);
-        for (uint32_t k = 0; k < spotCount; ++k) {
+        for (uint32_t k : shadowLayers) {
             Frustum fr;
             fr.Extract(spotGl[k]);
             std::vector<uint32_t> counts(draws.size(), 0);
@@ -1584,7 +1608,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     {   // header {count}, {width, height, near, far}, 4 spot matrices, then 4 vec4 per light
         float* f = static_cast<float*>(slot.lightData.mapped);
         reinterpret_cast<uint32_t*>(f)[0] = lightCount;
-        reinterpret_cast<uint32_t*>(f)[1] = reinterpret_cast<uint32_t*>(f)[2] = reinterpret_cast<uint32_t*>(f)[3] = 0;
+        reinterpret_cast<uint32_t*>(f)[1] = cascadeCount;
+        reinterpret_cast<uint32_t*>(f)[2] = reinterpret_cast<uint32_t*>(f)[3] = 0;
         f[4] = static_cast<float>(width); f[5] = static_cast<float>(height);
         f[6] = std::max(camera.nearPlane, 0.01f); f[7] = std::min(camera.farPlane, 300.0f);
         const glm::mat4 prev = havePrevViewProj ? prevViewProj : zRemap * glViewProj;
@@ -1592,7 +1617,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         std::memcpy(f + 24, spotVP, sizeof(spotVP));
         for (uint32_t i = 0; i < lightCount; ++i) {
             const LocalLight& l = localLights[i];
-            float* o = f + 88 + i * 16;
+            float* o = f + kLightHeader / 4 + i * 16;
             o[0] = l.position[0]; o[1] = l.position[1]; o[2] = l.position[2]; o[3] = std::max(l.radius, 0.01f);
             o[4] = l.color[0] * l.intensity; o[5] = l.color[1] * l.intensity; o[6] = l.color[2] * l.intensity; o[7] = 0.0f;
             const float dl = std::sqrt(l.direction[0] * l.direction[0] + l.direction[1] * l.direction[1] + l.direction[2] * l.direction[2]);
@@ -1745,8 +1770,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         writes[nw++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, target, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shadowInfo, nullptr, nullptr};
     }
     vkUpdateDescriptorSets(ctx->device, nw, writes, 0, nullptr);
-    VkDescriptorSet spotSets[kSpotShadows] = {};
-    for (uint32_t k = 0; k < spotCount; ++k) {
+    VkDescriptorSet spotSets[kShadowLayers] = {};
+    for (uint32_t k : shadowLayers) {
         spotSets[k] = slot.descriptors.Allocate(setLayout);
         if (!spotSets[k]) return false;
         const VkDescriptorBufferInfo sb[4] = {{slot.spotUbo.buffer, 512ull * k, sizeof(FrameUbo)}, bufs[1], {slot.spotVisible.buffer, 0, VK_WHOLE_SIZE}, {slot.spotCommands.buffer, 0, VK_WHOLE_SIZE}};
@@ -1883,7 +1908,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     ec.images[rTaaHist] = {taaHistory.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rTaaOut] = {taaOut.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rTaaDepth] = {taaDepth.image, VK_IMAGE_ASPECT_DEPTH_BIT};
-    ec.images[rSpotShadow] = {spotShadow.image, VK_IMAGE_ASPECT_DEPTH_BIT, kSpotShadows};
+    ec.images[rSpotShadow] = {spotShadow.image, VK_IMAGE_ASPECT_DEPTH_BIT, kShadowLayers};
     ec.images[rHdr] = {hdr.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rPt] = {ptImage.image, VK_IMAGE_ASPECT_COLOR_BIT};
     ec.images[rDepth] = {depth.image, VK_IMAGE_ASPECT_DEPTH_BIT};
@@ -1974,7 +1999,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         vkCmdEndRenderingKHR(slot.cmd);
     });
     graph.AddPass("spotShadow", {}, {{rSpotShadow, State::DepthAttachment}}, [&](void*) {
-        for (uint32_t k = 0; k < spotCount; ++k) {
+        for (uint32_t k : shadowLayers) {
             VkRenderingAttachmentInfoKHR depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
             depthAtt.imageView = spotLayerViews[k];
             depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -2002,6 +2027,10 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
                 vkCmdBindVertexBuffers(slot.cmd, 0, 1, &vb, &zero);
                 vkCmdBindIndexBuffer(slot.cmd, gm.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
                 vkCmdDrawIndexedIndirect(slot.cmd, slot.spotCommands.buffer, (static_cast<VkDeviceSize>(k) * drawCount + d) * 20, 1, 20);
+            }
+            if (k >= kSpotShadows && !vegShadowDraws.empty()) { // vegetation casts sun shadows too
+                vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vegShadowPipe);
+                drawVegetation(vegShadowDraws, true);
             }
             vkCmdEndRenderingKHR(slot.cmd);
         }

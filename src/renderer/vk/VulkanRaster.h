@@ -70,6 +70,7 @@ struct VulkanRasterStats {
     uint64_t uploadedBytes = 0;
     uint32_t pendingUploads = 0;     // staging transfers still in flight
     uint32_t shadowCasters = 0, lineVertices = 0;
+    uint32_t sunCascades = 0;  // sharp sun shadow maps near the camera, besides the large one
     bool taa = false;
     float exposure = 1.0f;           // auto exposure multiplier (state before the current frame)
     float averageLuminance = 0.0f;   // average scene luminance the exposure was derived from

@@ -49,6 +49,8 @@ vec3 FresnelSchlick(float cosTheta, vec3 F0) {
 
 float ShadowFactor(vec3 N, vec3 L) {
     if (frame.shadowParams.x < 0.5) return 1.0;
+    float cascade = SunCascadeShadow(vWorldPos, N, max(dot(N, L), 0.0));
+    if (cascade >= 0.0) return cascade;
     vec4 lp = frame.lightViewProj * vec4(vWorldPos, 1.0);
     vec3 p = vec3(lp.xy / lp.w * 0.5 + 0.5, lp.z / lp.w); // z already in Vulkan 0..1
     if (p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 1.0;
