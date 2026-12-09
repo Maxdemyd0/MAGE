@@ -640,7 +640,7 @@ void CityDemo::SubmitLights(Engine& engine, Testbed& testbed) {
         const SignalState s = m_sim->Signals().State(h.node, h.phase);
         const glm::vec3 col = s == SignalState::Green ? glm::vec3(0.1f, 1.0f, 0.25f) : s == SignalState::Yellow ? glm::vec3(1.0f, 0.75f, 0.05f) : glm::vec3(1.0f, 0.08f, 0.05f);
         const glm::vec3 fwd(std::sin(h.yaw), 0, std::cos(h.yaw));
-        submit(make(h.position + fwd * 0.4f, col, 4.0f, 7.0f));
+        submit(make(h.position + fwd * 0.4f, col, 1.4f, 4.5f));   // a hint of spill, not a floodlight
     }
     // lit windows: one warm light per nearby building facade, brighter for storefronts
     if (night > 0.3f) {

@@ -82,7 +82,7 @@ CityTextureImage MakeCityTexture(CityTexture kind, int size) {
     case CityTexture::Wood: out.metres = 1.0f; break;
     default: out.metres = 4.0f; break;
     }
-    const float bump = kind == CityTexture::Asphalt ? 1.6f : kind == CityTexture::Brick ? 2.4f : 1.2f;
+    const float bump = kind == CityTexture::Asphalt ? 0.45f : kind == CityTexture::Brick ? 1.6f : kind == CityTexture::Pavement ? 0.6f : 0.8f;
     const int n = out.size;
     out.baseColor.resize(static_cast<size_t>(n) * n * 4);
     out.normal.resize(out.baseColor.size());
