@@ -70,7 +70,7 @@ public:
     void Update(Engine& engine, Testbed& testbed, float dt);
     void DrawUI(Engine& engine, Testbed& testbed);
     void FixedGameplay(Engine& engine, float dt);
-    bool GameplayCheckPassed() const { return m_gameplayCheckStage == 9; }
+    bool GameplayCheckPassed() const { return m_gameplayCheckStage == 10; }
     // Streetlights, headlights, brake lights, signals and lit windows as real local lights (Vulkan display only; the GL path ignores them).
     void SubmitLights(Engine& engine, Testbed& testbed);
     uint32_t LightsSubmitted() const { return m_lightsSubmitted; }
@@ -112,6 +112,13 @@ private:
     void SyncTrafficOwnership(Engine& engine);
     void UpdateExploreCamera(Engine& engine, float dt);
     void CheckGameplay(Engine& engine, float dt);
+    bool CheckOnFoot(Engine& engine, float dt);            // movement, crouch, jump, cameras, carry, managed script
+    void SyncVehicleDamage(Engine& engine, float dt);      // darker bodywork, smoke and a HUD line for damaged cars
+    int m_footStage = 0;
+    float m_footTime = 0.0f, m_footPeak = 0.0f, m_damageSmoke = 0.0f, m_playerDamage = 0.0f;
+    glm::vec3 m_footStart{0.0f};
+    Entity m_footCrate = NullEntity, m_footProbe = NullEntity;
+    std::unordered_map<uint32_t, glm::vec3> m_undamagedAlbedo;
     void FeedPlayer(Engine& engine, Testbed& testbed, float dt);
     void UpdateCameraModes(Engine& engine, Testbed& testbed, float dt);
     void DrawMenu(Engine& engine, Testbed& testbed);

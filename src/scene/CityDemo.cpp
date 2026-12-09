@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Maxdemyd0 and MAGE contributors
 #include "scene/CityDemo.h"
 
+#include "renderer/EnvironmentRender.h"
+
 #include "core/Engine.h"
 #include "core/Log.h"
 #include "core/Window.h"
@@ -450,7 +452,10 @@ void CityDemo::DetachAgent(Engine& engine, Entity e) {
     if (const auto* rb = registry.TryGet<RigidBodyComponent>(e)) engine.GetPhysics().DestroyBody(rb->body);
     if (auto* parts = engine.GetRegistry().TryGet<CityPartsComponent>(e))
     {
-        for (const auto& p : parts->parts) engine.DestroyEntity(p.entity);
+        for (const auto& p : parts->parts) {
+            m_undamagedAlbedo.erase(static_cast<uint32_t>(p.entity));
+            engine.DestroyEntity(p.entity);
+        }
         if (parts->body != 0xFFFFFFFFu) engine.GetPhysics().DestroyBody(parts->body);
     }
 }
@@ -678,7 +683,11 @@ void CityDemo::FixedGameplay(Engine& engine, float dt) {
 }
 
 void CityDemo::CheckGameplay(Engine& engine, float dt) {
-    if (m_gameplayCheckStage < 1 || m_gameplayCheckStage >= 9) return;
+    if (m_gameplayCheckStage < 1 || m_gameplayCheckStage >= 10) return;
+    if (m_gameplayCheckStage == 9) {   // on-foot checks run last: the traffic fixture does not wait for them
+        if (CheckOnFoot(engine, dt)) { m_gameplayCheckStage = 10; engine.RequestQuit(); }
+        return;
+    }
     m_gameplayCheckTime += dt;
     auto fail = [&](const char* message) {
         Log::Error("[CityGameplayCheck] Stage {}: {}", m_gameplayCheckStage, message);
@@ -696,7 +705,7 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
     if (!player) return fail("player missing");
     if (m_gameplayCheckStage == 1 && m_gameplayCheckTime > 0.7f) {
         if (!PromoteVehicle(engine, m_gameplayCheckCar, GameplayDriver::DefaultDriverSeat))
-            return fail("could not enter district traffic vehicle");
+                return fail("could not enter district traffic vehicle");
         traffic.MutableVehicle(m_gameplayCheckAi).desiredFactor = 1.0f;
         advance();
     } else if (m_gameplayCheckStage == 2 && m_driver.phase == DriverPhase::Driving) {
@@ -717,10 +726,12 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
         duplicate.player = m_gameplaySecondOccupant;
         duplicate.ownsCamera = false;
         if (duplicate.BoardAtSpawn(engine, m_gameplayCheckCar, 2)) return fail("one actor reserved two seats");
+        car->damage = 0.8f;   // injected: checks the feedback, not how impacts accumulate damage
         in.InjectKey(GLFW_KEY_W, true);
         advance();
     } else if (m_gameplayCheckStage == 3 && m_gameplayCheckTime > 1.4f) {
         if (speed < 8.0f) return fail("driving input did not accelerate the city car");
+        if (m_playerDamage < 0.7f || m_undamagedAlbedo.empty()) return fail("vehicle damage feedback was not applied");
         engine.DestroyEntity(m_gameplaySecondOccupant);
         if (!m_options.gameplayCapture.empty()) engine.RequestScreenshot(m_options.gameplayCapture);
         in.InjectKey(GLFW_KEY_W, false);
@@ -788,8 +799,150 @@ void CityDemo::CheckGameplay(Engine& engine, float dt) {
         if (player->character == InvalidCharacter) return;
         advance();
         Log::Info("[CityGameplayCheck] PASS AI takeover, city driving, exit, AI reacquisition, passenger boarding/exit, ragdoll recovery");
-        engine.RequestQuit();
     }
+}
+
+bool CityDemo::CheckOnFoot(Engine& engine, float dt) {
+    if (m_footStage >= 100) return true;
+    m_footTime += dt;
+    auto fail = [&](const char* message) {
+        Log::Error("[CityFootCheck] Stage {}: {}", m_footStage, message);
+        m_gameplayCheckStage = -1;
+        engine.RequestQuit();
+        return false;
+    };
+    auto next = [&] { ++m_footStage; m_footTime = 0.0f; };
+    auto& reg = engine.GetRegistry();
+    auto& in = engine.GetInput();
+    auto* c = reg.TryGet<CharacterComponent>(m_driver.player);
+    if (!c) return fail("player missing");
+    const glm::vec3 pos = c->currPosition;
+    const float planar = glm::length(glm::vec2(c->velocity.x, c->velocity.z));
+    const float camDistance = glm::distance(glm::vec2(engine.GetCamera().position.x, engine.GetCamera().position.z), glm::vec2(pos.x, pos.z));
+    switch (m_footStage) {
+    case 0: if (m_footTime > 2.0f) { m_footStart = pos; in.InjectKey(GLFW_KEY_W, true); next(); } break;
+    case 1:
+        if (m_footTime > 1.5f) {
+            if (glm::distance(pos, m_footStart) < 2.0f) return fail("walking input did not move the player");
+            in.InjectKey(GLFW_KEY_LEFT_CONTROL, true);
+            next();
+        }
+        break;
+    case 2:
+        if (m_footTime > 1.0f) {
+            if (!c->crouched || planar > 1.8f) return fail("crouch did not lower and slow the player");
+            in.InjectKey(GLFW_KEY_W, false);
+            in.InjectKey(GLFW_KEY_LEFT_CONTROL, false);
+            next();
+        }
+        break;
+    case 3:
+        if (m_footTime > 0.8f) {
+            if (c->crouched) return fail("player did not stand up again");
+            m_footStart = pos;
+            m_footPeak = 0.0f;
+            in.InjectKey(GLFW_KEY_SPACE, true);
+            next();
+        }
+        break;
+    case 4:
+        m_footPeak = std::max(m_footPeak, pos.y - m_footStart.y);
+        if (m_footTime > 1.3f) {
+            in.InjectKey(GLFW_KEY_SPACE, false);
+            if (m_footPeak < 0.25f) return fail("jump did not leave the ground");
+            in.InjectKey(GLFW_KEY_C, true);
+            next();
+        }
+        break;
+    case 5:
+        if (m_footTime > 0.8f) {
+            if (camDistance > 0.6f) return fail("first-person camera did not move to the head");
+            in.InjectKey(GLFW_KEY_C, false);
+            next();
+        }
+        break;
+    case 6: if (m_footTime > 0.2f) { in.InjectKey(GLFW_KEY_C, true); next(); } break;
+    case 7:
+        if (m_footTime > 1.2f) {
+            if (camDistance < 1.8f) return fail("third-person camera did not return");
+            in.InjectKey(GLFW_KEY_C, false);
+            const auto* tf = reg.TryGet<TransformComponent>(m_driver.player);
+            glm::vec3 ahead = tf ? tf->rotation * glm::vec3(0, 0, 1) : glm::vec3(0, 0, 1);
+            ahead.y = 0.0f;
+            ahead = glm::normalize(ahead);
+            SpawnDesc d;
+            d.name = "City carry crate";
+            d.physics = SpawnPhysics::Dynamic;
+            d.scale = glm::vec3(0.5f);
+            d.mass = 8.0f;
+            d.position = glm::vec3(pos.x, 0.3f, pos.z) + ahead * 1.1f;
+            m_footCrate = engine.SpawnPrimitive(d);
+            next();
+        }
+        break;
+    case 8: if (m_footTime > 0.8f) { in.InjectKey(GLFW_KEY_E, true); next(); } break;
+    case 9:
+        if (m_footTime > 1.2f) {
+            in.InjectKey(GLFW_KEY_E, false);
+            const auto* rb = reg.TryGet<RigidBodyComponent>(m_footCrate);
+            if (!rb || rb->currPosition.y < 0.65f) return fail("crate was not picked up");
+            next();
+        }
+        break;
+    case 10: if (m_footTime > 0.2f) { in.InjectKey(GLFW_KEY_E, true); next(); } break;
+    case 11:
+        if (m_footTime > 1.2f) {
+            in.InjectKey(GLFW_KEY_E, false);
+            const auto* rb = reg.TryGet<RigidBodyComponent>(m_footCrate);
+            if (!rb || rb->currPosition.y > 0.55f) return fail("crate was not dropped");
+            engine.DestroyEntity(m_footCrate);
+            if (!engine.GetConfig().enableScripting) { Log::Warn("[CityFootCheck] scripting disabled: managed probe skipped"); m_footStage = 100; return true; }
+            SpawnDesc d;
+            d.name = "Managed collision probe";
+            d.script = "GameScripts.GameplayProbe";
+            d.physics = SpawnPhysics::Dynamic;
+            d.position = pos + glm::vec3(2.5f, 3.5f, 0.0f);
+            m_footProbe = engine.SpawnPrimitive(d);
+            next();
+        }
+        break;
+    case 12:
+        if (!reg.Valid(m_footProbe)) {
+            Log::Info("[CityFootCheck] PASS walk, crouch, stand, jump, first/third person camera, carry and drop, managed script collision");
+            m_footStage = 100;
+            return true;
+        }
+        if (m_footTime > 5.0f) return fail("managed probe did not receive contact");
+        break;
+    }
+    if (m_footTime > 8.0f) return fail("timed out");
+    return false;
+}
+
+void CityDemo::SyncVehicleDamage(Engine& engine, float dt) {
+    auto& reg = engine.GetRegistry();
+    m_damageSmoke += dt;
+    const bool puff = m_damageSmoke > 0.12f;
+    if (puff) m_damageSmoke = 0.0f;
+    m_playerDamage = 0.0f;
+    reg.Each<VehicleComponent, CityPartsComponent, TransformComponent>([&](Entity e, VehicleComponent& v, CityPartsComponent& parts, TransformComponent& tf) {
+        if (e == m_driver.vehicle) m_playerDamage = v.damage;
+        if (v.damage <= 0.02f) return;
+        const float shade = 1.0f - 0.55f * std::min(v.damage, 1.0f);
+        for (const auto& part : parts.parts)
+            if (auto* mesh = reg.TryGet<MeshComponent>(part.entity)) {
+                auto [it, added] = m_undamagedAlbedo.emplace(static_cast<uint32_t>(part.entity), mesh->albedo);
+                mesh->albedo = it->second * shade;
+            }
+        if (puff && v.damage > 0.35f) {
+            ParticleBurst b;
+            b.kind = ParticleKind::Smoke;
+            b.position = tf.position + tf.rotation * glm::vec3(0.0f, 0.7f, 1.7f);
+            b.velocity = {0.0f, 1.1f, 0.0f};
+            b.count = 1 + static_cast<int>(v.damage * 4.0f);
+            engine.AddParticleBurst(b);
+        }
+    });
 }
 
 void CityDemo::UpdateExploreCamera(Engine& engine, float dt) {
@@ -1208,6 +1361,7 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
     SyncEnvironment(engine);
     SyncAgents(engine);
     SyncSignals(engine);
+    SyncVehicleDamage(engine, dt);
     for (const CityAudioEvent& ev : m_world->TakeAudioEvents()) {
         const glm::vec3 pos = ev.position;
         if (glm::distance(engine.GetCamera().position, pos) > 24.0f) continue;
@@ -1244,6 +1398,9 @@ void CityDemo::DrawUI(Engine& engine, Testbed& testbed) {
         const char* prompt = m_driver.InVehicle() ? "F / Y  Exit when stopped" :
             m_driver.phase == DriverPhase::OnFoot ? "F / Y  Drive a stopped car    Alt+F / LB+Y  Ride" : "F / Y  Cancel entry";
         ImGui::GetForegroundDrawList()->AddText({24, ImGui::GetIO().DisplaySize.y - 40}, IM_COL32(255,255,255,245), prompt);
+        if (m_driver.InVehicle() && m_playerDamage > 0.02f)
+            ImGui::GetForegroundDrawList()->AddText({24, ImGui::GetIO().DisplaySize.y - 64}, IM_COL32(255, 170, 90, 245),
+                                                    std::format("Vehicle damage {:.0f}%", m_playerDamage * 100.0f).c_str());
     }
     if (m_showStats && m_mode != Mode::Menu) DrawStats(engine);
     if (m_showEditor) DrawEditor(engine, testbed);
