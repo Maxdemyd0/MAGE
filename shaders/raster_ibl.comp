@@ -1,0 +1,56 @@
+// Image based lighting from the sky: mip 0 = the sky as a latitude-longitude map (u azimuth, v from the zenith), mips 1 and 2
+// = GGX prefiltered for roughness 1/3 and 2/3, mip 3 = cosine-weighted irradiance (as average radiance).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "raster_common.glsl"
+#include "raster_env.glsl"
+#include "raster_sky.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 2, binding = 16, rgba16f) uniform image2D iblMips[4];
+
+vec3 Direction(vec2 uv) {
+    float phi = (uv.x - 0.5) * 2.0 * PI, theta = uv.y * PI;
+    return vec3(sin(theta) * cos(phi), cos(theta), sin(theta) * sin(phi));
+}
+
+vec3 Source(vec3 d) {
+    ivec2 size = imageSize(iblMips[0]);
+    vec2 uv = vec2(atan(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
+    return imageLoad(iblMips[0], clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1)).rgb;
+}
+
+void main() {
+    uint mip = pc.u.x;
+    ivec2 size = imageSize(iblMips[mip]);
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= size.x || px.y >= size.y) return;
+    vec3 N = Direction((vec2(px) + 0.5) / vec2(size));
+    if (mip == 0u) {
+        vec3 sky = env.flags.x > 0.5 ? mix(EnvSkyRadiance(N, false), frame.groundAmb.rgb, smoothstep(0.0, -0.2, N.y)) : SkyColor(N);
+        imageStore(iblMips[0], px, vec4(sky, 1.0));
+        return;
+    }
+    vec3 T = normalize(cross(abs(N.y) < 0.99 ? vec3(0, 1, 0) : vec3(1, 0, 0), N)), B = cross(N, T);
+    const uint SAMPLES = 128u;
+    vec3 sum = vec3(0.0);
+    float weight = 0.0;
+    float a = float(mip) / 3.0;
+    a *= a;
+    for (uint i = 0u; i < SAMPLES; ++i) {
+        vec2 xi = vec2((float(i) + 0.5) / float(SAMPLES), float(bitfieldReverse(i)) * 2.3283064365386963e-10);
+        float phi = 2.0 * PI * xi.y;
+        if (mip == 3u) { // cosine-weighted hemisphere
+            float r = sqrt(xi.x);
+            sum += Source(T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(1.0 - xi.x));
+            weight += 1.0;
+        } else {         // GGX lobe around N (V = N)
+            float cosH = sqrt((1.0 - xi.x) / (1.0 + (a * a - 1.0) * xi.x)), sinH = sqrt(max(1.0 - cosH * cosH, 0.0));
+            vec3 H = T * (sinH * cos(phi)) + B * (sinH * sin(phi)) + N * cosH;
+            vec3 L = reflect(-N, H);
+            float nl = dot(N, L);
+            if (nl > 0.0) { sum += Source(L) * nl; weight += nl; }
+        }
+    }
+    imageStore(iblMips[mip], px, vec4(sum / max(weight, 1e-4), 1.0));
+}

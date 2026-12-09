@@ -110,6 +110,8 @@ public:
     // Local point / spot lights of this frame (cleared by BeginFrame). Shaded by the Vulkan renderer only (clustered, up to
     // 256); the OpenGL renderer ignores them.
     void SubmitLight(const LocalLight& light);
+    // A material decal for this frame (Vulkan raster only, at most 64; see Decal).
+    void SubmitDecal(const Decal& decal) { m_decals.push_back(decal); }
     // Temporal anti-aliasing of the Vulkan raster path (off by default; the OpenGL renderer ignores it).
     void SetTemporalAA(bool enabled) { m_temporalAA = enabled; }
     bool TemporalAA() const { return m_temporalAA; }
@@ -226,6 +228,7 @@ private:
     std::vector<uint32_t> m_visible;
     std::vector<LineVertex> m_lines;
     std::vector<LocalLight> m_localLights;
+    std::vector<Decal> m_decals;
     bool m_temporalAA = false;
     PostSettings m_post;
 

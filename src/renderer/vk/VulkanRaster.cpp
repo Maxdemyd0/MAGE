@@ -117,10 +117,11 @@ private:
     void AddPool() {
         const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, setsPerPool},
                                               {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, setsPerPool * 4},
-                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, setsPerPool * 2}};
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, setsPerPool * 3},
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, setsPerPool * 4}};
         VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         ci.maxSets = setsPerPool;
-        ci.poolSizeCount = 3;
+        ci.poolSizeCount = 4;
         ci.pPoolSizes = sizes;
         VkDescriptorPool pool = VK_NULL_HANDLE;
         vkCreateDescriptorPool(m_device, &ci, nullptr, &pool);
@@ -284,6 +285,12 @@ struct VulkanRaster::Impl {
     std::vector<LocalLight> localLights;
     static constexpr uint32_t kSpotShadows = 4, kSpotShadowSize = 1024;
     static constexpr uint32_t kSunCascades = 2, kShadowLayers = kSpotShadows + kSunCascades; // sun cascades use the layers after the spots
+    static constexpr uint32_t kMaxDecals = 64, kIblWidth = 128, kIblHeight = 64, kIblMips = 4;
+    std::vector<Decal> decalList;
+    vk::Image iblMap;                            // sky radiance (lat-long) and its prefiltered mips, always in GENERAL layout
+    VkImageView iblMipViews[kIblMips] = {};
+    VkSampler iblSampler = VK_NULL_HANDLE;
+    bool iblInit = false;
     vk::Image spotShadow;                        // depth array (view = whole array)
     VkImageView spotLayerViews[kShadowLayers] = {};
     bool shadowsEnabled = false;
@@ -439,7 +446,7 @@ bool VulkanRaster::Impl::CreateLayoutsAndSampler() {
     }
     {   // set 2: environment
         const VkShaderStageFlags frag = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-        VkDescriptorSetLayoutBinding eb[15]{};
+        VkDescriptorSetLayoutBinding eb[17]{};
         eb[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, all, nullptr};
         eb[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr};
         eb[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr};
@@ -456,7 +463,9 @@ bool VulkanRaster::Impl::CreateLayoutsAndSampler() {
         eb[12] = {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr}; // TAA depth copy
         eb[13] = {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr}; // bloom
         eb[14] = {14, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, frag, nullptr};         // exposure state
-        eci.bindingCount = 15;
+        eb[15] = {15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, frag, nullptr}; // sky IBL
+        eb[16] = {16, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kIblMips, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        eci.bindingCount = 17;
         eci.pBindings = eb;
         if (vkCreateDescriptorSetLayout(ctx->device, &eci, nullptr, &envLayout) != VK_SUCCESS) return false;
     }
@@ -536,8 +545,8 @@ VkPipeline VulkanRaster::Impl::GetPipeline(const std::string& key, VkFormat colo
         if (p.first == full) return p.second;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    if (key == "cull" || key == "particles" || key == "lightcull" || key == "exposure") {
-        VkShaderModule cs = LoadShader(key == "cull" ? "raster_cull.comp" : key == "lightcull" ? "raster_lightcull.comp" : key == "exposure" ? "raster_exposure.comp" : "raster_particles.comp");
+    if (key == "cull" || key == "particles" || key == "lightcull" || key == "exposure" || key == "ibl") {
+        VkShaderModule cs = LoadShader(key == "ibl" ? "raster_ibl.comp" : key == "cull" ? "raster_cull.comp" : key == "lightcull" ? "raster_lightcull.comp" : key == "exposure" ? "raster_exposure.comp" : "raster_particles.comp");
         if (!cs) return VK_NULL_HANDLE;
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr};
@@ -795,6 +804,11 @@ void VulkanRaster::Impl::Shutdown() {
     ctx->DestroyImage(shadowMap);
     for (VkImageView& v : spotLayerViews) { if (v) vkDestroyImageView(ctx->device, v, nullptr); v = VK_NULL_HANDLE; }
     ctx->DestroyImage(spotShadow);
+    for (VkImageView& v : iblMipViews) { if (v) vkDestroyImageView(ctx->device, v, nullptr); v = VK_NULL_HANDLE; }
+    ctx->DestroyImage(iblMap);
+    if (iblSampler) vkDestroySampler(ctx->device, iblSampler, nullptr);
+    iblSampler = VK_NULL_HANDLE;
+    iblInit = false;
     for (vk::Image& b : bloomImg) ctx->DestroyImage(b);
     ctx->DestroyBuffer(exposureBuf);
     bloomW = bloomH = 0;
@@ -1489,11 +1503,51 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     EnsureBuffer(slot.spawnData, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     EnsureBuffer(slot.spawnIdx, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     EnsureBuffer(slot.envUbo, sizeof(EnvUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::MemoryKind::Upload);
-    constexpr uint32_t kClusters = 16 * 9 * 24, kClusterStride = 65, kMaxLights = 256, kLightHeader = 352 + kSunCascades * 64;
+    constexpr uint32_t kClusters = 16 * 9 * 24, kClusterStride = 65, kMaxLights = 256, kLightHeader = 352 + kSunCascades * 64 + kMaxDecals * 112;
     EnsureBuffer(slot.lightData, kLightHeader + kMaxLights * 64ull, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
     EnsureBuffer(slot.clusterData, kClusters * kClusterStride * 4ull, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::GpuOnly);
     if (!slot.lightData.buffer || !slot.clusterData.buffer) return false;
     const uint32_t lightCount = static_cast<uint32_t>(localLights.size());
+
+    // Image based lighting resources (created on first use).
+    const bool iblOn = post.ibl;
+    if (iblOn && !iblMap.image) {
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        ici.extent = {kIblWidth, kIblHeight, 1};
+        ici.mipLevels = kIblMips;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        VmaAllocationCreateInfo aci{};
+        aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        iblMap.format = ici.format;
+        if (vmaCreateImage(ctx->allocator, &ici, &aci, &iblMap.image, &iblMap.allocation, nullptr) != VK_SUCCESS) return false;
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = iblMap.image;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = ici.format;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kIblMips, 0, 1};
+        vkCreateImageView(ctx->device, &vci, nullptr, &iblMap.view);
+        for (uint32_t k = 0; k < kIblMips; ++k) {
+            vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, k, 1, 0, 1};
+            vkCreateImageView(ctx->device, &vci, nullptr, &iblMipViews[k]);
+        }
+        VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sci.maxLod = VK_LOD_CLAMP_NONE;
+        vkCreateSampler(ctx->device, &sci, nullptr, &iblSampler);
+        iblInit = false;
+    }
+    stats.ibl = iblOn;
+    const uint32_t decalCount = static_cast<uint32_t>(std::min<size_t>(decalList.size(), kMaxDecals));
+    stats.decals = decalCount;
+    for (uint32_t i = 0; i < decalCount; ++i) EnsureTexture(decalList[i].texture);
 
     // Spot shadows: the nearest shadow casting spots get one layer of the depth array each.
     if (!spotShadow.image) {
@@ -1609,7 +1663,21 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         float* f = static_cast<float*>(slot.lightData.mapped);
         reinterpret_cast<uint32_t*>(f)[0] = lightCount;
         reinterpret_cast<uint32_t*>(f)[1] = cascadeCount;
-        reinterpret_cast<uint32_t*>(f)[2] = reinterpret_cast<uint32_t*>(f)[3] = 0;
+        reinterpret_cast<uint32_t*>(f)[2] = decalCount;
+        reinterpret_cast<uint32_t*>(f)[3] = iblOn ? 1u : 0u;
+        for (uint32_t i = 0; i < decalCount; ++i) {
+            const Decal& d = decalList[i];
+            glm::mat4 world;
+            std::memcpy(&world[0][0], d.transform, sizeof(world));
+            const glm::mat4 toDecal = glm::inverse(world);
+            const glm::vec3 axis = glm::normalize(glm::vec3(world[1]));
+            float* o = f + 24 + 16 * kShadowLayers + i * 28;
+            std::memcpy(o, &toDecal[0][0], 64);
+            std::memcpy(o + 16, d.color, 16);
+            o[20] = axis.x; o[21] = axis.y; o[22] = axis.z; o[23] = d.roughness;
+            const uint32_t tex[4] = {d.texture < kMaxTextures ? d.texture : 0u, 0, 0, 0};
+            std::memcpy(o + 24, tex, 16);
+        }
         f[4] = static_cast<float>(width); f[5] = static_cast<float>(height);
         f[6] = std::max(camera.nearPlane, 0.01f); f[7] = std::min(camera.farPlane, 300.0f);
         const glm::mat4 prev = havePrevViewProj ? prevViewProj : zRemap * glViewProj;
@@ -1792,7 +1860,11 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         const VkDescriptorImageInfo depthInfo{nearestSampler, envOn ? depthCopy.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorBufferInfo particleInfo{envOn && particleBuffer.buffer ? particleBuffer.buffer : dummyBuffer.buffer, 0, VK_WHOLE_SIZE};
         const VkDescriptorBufferInfo spawnInfo{slot.spawnData.buffer, 0, VK_WHOLE_SIZE}, spawnIdxInfo{slot.spawnIdx.buffer, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet ew[15]{};
+        VkWriteDescriptorSet ew[17]{};
+        const VkDescriptorImageInfo iblInfo{iblOn ? iblSampler : sampler, iblOn ? iblMap.view : whiteTexture.view,
+                                            iblOn ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo iblStorage[kIblMips];
+        for (uint32_t k = 0; k < kIblMips; ++k) iblStorage[k] = {VK_NULL_HANDLE, iblMipViews[k], VK_IMAGE_LAYOUT_GENERAL};
         const VkDescriptorImageInfo bloomInfo{sampler, postOn ? bloomImg[0].view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorBufferInfo exposureInfo{exposureBuf.buffer, 0, VK_WHOLE_SIZE};
         const VkDescriptorImageInfo taaHistInfo{sampler, depthCopyOn ? taaHistory.view : whiteTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -1815,7 +1887,9 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         ew[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 12, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &taaDepthInfo, nullptr, nullptr};
         ew[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 13, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &bloomInfo, nullptr, nullptr};
         ew[14] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 14, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &exposureInfo, nullptr};
-        vkUpdateDescriptorSets(ctx->device, 15, ew, 0, nullptr);
+        ew[15] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 15, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &iblInfo, nullptr, nullptr};
+        ew[16] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, envSet, 16, 0, kIblMips, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, iblStorage, nullptr, nullptr};
+        vkUpdateDescriptorSets(ctx->device, iblOn ? 17 : 16, ew, 0, nullptr);
     }
 
     // ---- pipelines for this output format -----------------------------------------------------------------
@@ -1852,6 +1926,9 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         compositePipe = GetPipeline("composite", outFormat);
         if (!vegPipe || !vegShadowPipe || !waterPipe || !particlePipe || !simPipe || !envSkyPipe || !compositePipe) return false;
     }
+
+    VkPipeline iblPipe = iblOn ? GetPipeline("ibl", VK_FORMAT_UNDEFINED) : VK_NULL_HANDLE;
+    if (iblOn && !iblPipe) return false;
 
     // ---- record -------------------------------------------------------------------------------------------
     vkResetFences(ctx->device, 1, &slot.fence);
@@ -2407,6 +2484,33 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     stats.culledPasses = static_cast<uint32_t>(graph.Passes().size()) - live;
     stats.barriers = graph.BarrierCount();
     stats.drawCalls = drawCount;
+    if (iblOn) {
+        const auto barrier = [&](VkPipelineStageFlags from, VkPipelineStageFlags to, VkAccessFlags src, VkAccessFlags dst) {
+            VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, src, dst};
+            vkCmdPipelineBarrier(slot.cmd, from, to, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        };
+        if (!iblInit) {
+            VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib.image = iblMap.image;
+            ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kIblMips, 0, 1};
+            vkCmdPipelineBarrier(slot.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+            iblInit = true;
+        }
+        barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_ACCESS_SHADER_WRITE_BIT);
+        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, iblPipe);
+        vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &set, 0, nullptr);
+        vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 2, 1, &envSet, 0, nullptr);
+        for (uint32_t mip = 0; mip < kIblMips; ++mip) {
+            if (mip == 1) barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            pushConstants(mip, 0.0f);
+            vkCmdDispatch(slot.cmd, ((kIblWidth >> mip) + 7) / 8, ((kIblHeight >> mip) + 7) / 8, 1);
+        }
+        barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }
     graph.Execute(&ec, [&](const std::vector<rg::Transition>& t, void* u) { EmitTransitions(t, u, graph); });
 
     vkCmdWriteTimestamp(slot.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queries, 1);
@@ -2501,6 +2605,10 @@ void VulkanRaster::SetDebugLines(const float* vertices, uint32_t vertexCount) {
     m->debugLines.assign(vertices, vertices + static_cast<size_t>(vertexCount) * 6);
 }
 void VulkanRaster::SetTemporalAA(bool enabled) { m->taaEnabled = enabled; }
+void VulkanRaster::SetDecals(const Decal* decals, uint32_t count) {
+    m->decalList.assign(decals, decals + (decals ? count : 0));
+}
+
 void VulkanRaster::SetPost(const PostSettings& post) { m->post = post; }
 void VulkanRaster::SetShadows(bool enabled, const float* lightViewProj, int mapSize) {
     m->shadowsEnabled = enabled;
@@ -2732,6 +2840,7 @@ void VulkanRaster::SetLocalLights(const LocalLight*, uint32_t) {}
 void VulkanRaster::SetShadows(bool, const float*, int) {}
 void VulkanRaster::SetTemporalAA(bool) {}
 void VulkanRaster::SetPost(const PostSettings&) {}
+void VulkanRaster::SetDecals(const Decal*, uint32_t) {}
 void VulkanRaster::SetEnvironment(const EnvRenderSettings*, const envgeo::VegetationMeshes*) {}
 bool VulkanRaster::Available() const { return false; }
 bool VulkanRaster::RenderToImage(const std::vector<DrawCommand>&, const MeshLibrary&, const Camera&, const LightingSettings&, int, int, std::vector<uint8_t>&, bool) { return false; }

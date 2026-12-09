@@ -15,6 +15,7 @@ layout(location = 0) out vec4 outColor;
 
 layout(set = 1, binding = 0) uniform sampler2D textures[];
 layout(set = 0, binding = 5) uniform sampler2DShadow shadowMap;
+layout(set = 2, binding = 15) uniform sampler2D iblMap; // see raster_ibl.comp
 
 const float PI = 3.14159265359;
 
@@ -62,6 +63,21 @@ float ShadowFactor(vec3 N, vec3 L) {
     return sum / 9.0;
 }
 
+vec2 SkyUv(vec3 d) { return vec2(atan(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI); }
+
+void ApplyDecals(vec3 N, inout vec3 albedo, inout float roughness) {
+    vec3 dx = dFdx(vWorldPos), dy = dFdy(vWorldPos); // gradients taken outside the loop's non-uniform control flow
+    for (uint i = 0u; i < lightHead.z; ++i) {
+        vec3 p = (decals[i].worldToDecal * vec4(vWorldPos, 1.0)).xyz;
+        if (any(greaterThan(abs(p), vec3(0.5))) || dot(N, decals[i].axisRough.xyz) < 0.35) continue;
+        mat3 m = mat3(decals[i].worldToDecal);
+        vec4 t = textureGrad(textures[nonuniformEXT(decals[i].tex.x)], p.xz + 0.5, (m * dx).xz, (m * dy).xz);
+        float cover = clamp(t.a * decals[i].color.a, 0.0, 1.0);
+        albedo = mix(albedo, t.rgb * decals[i].color.rgb, cover);
+        if (decals[i].axisRough.w >= 0.0) roughness = mix(roughness, clamp(decals[i].axisRough.w, 0.04, 1.0), cover);
+    }
+}
+
 void main() {
     Instance inst = instances[vInstance];
     vec4 base = texture(textures[nonuniformEXT(inst.tex.x)], vUV);
@@ -84,6 +100,7 @@ void main() {
         N = PerturbNormal(N, vec3(nm.xy * inst.params.z, nm.z));
     }
     float roughness = clamp(inst.emissiveRough.a * mr.g, 0.04, 1.0);
+    if (lightHead.z > 0u) ApplyDecals(geoN, albedo, roughness);
     if (env.flags.x > 0.5) ApplyWeather(vWorldPos, geoN, albedo, roughness, metallic, N);
     vec3 V = normalize(frame.cameraFog.xyz - vWorldPos);
     vec3 L = normalize(frame.sunDirInt.xyz);
@@ -128,6 +145,14 @@ void main() {
     vec3 Fa = FresnelSchlick(NdotV, F0);
     vec3 R = reflect(-V, N);
     vec3 ambient = (1.0 - Fa) * (1.0 - metallic) * albedo * hemi + Fa * SkyColor(R) * ambientK * (1.0 - roughness * 0.85);
+    if (lightHead.w != 0u) { // image based lighting: prefiltered sky and irradiance, analytic split-sum BRDF (Karis)
+        vec4 r = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+        float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+        vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+        vec3 spec = F0 * ab.x + ab.y;
+        ambient = ((1.0 - spec) * (1.0 - metallic) * albedo * textureLod(iblMap, SkyUv(N), 3.0).rgb +
+                   spec * textureLod(iblMap, SkyUv(R), roughness * 3.0).rgb) * ambientK;
+    }
 
     vec3 color = direct + ambient + inst.emissiveRough.rgb * texture(textures[nonuniformEXT(inst.tex.w)], vUV).rgb;
     if (env.flags.x > 0.5) { outColor = vec4(color, 1.0); return; } // environment path: fog and tonemapping happen in the composite pass

@@ -955,6 +955,59 @@ void TestSunCascades(const std::filesystem::path& shaders) {
     CHECK(std::abs(Pixel(lit, W, W - 20, H - 10).r - Pixel(shadowed, W, W - 20, H - 10).r) < 8); // no acne on open ground
 }
 
+// Decals paint only what lies inside their box; image based lighting takes its colour from the sky and ground around.
+void TestDecalsAndIbl(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) return;
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    Camera cam;
+    cam.position = {0.0f, 6.0f, -6.0f};
+    cam.target = {0.0f, 0.0f, 0.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings light;
+    std::vector<DrawCommand> scene;
+    scene.push_back(MakeCommand(meshes.Find("plane"), {0, 0, 0}, {80, 1, 80}, {0.6f, 0.6f, 0.6f}));
+    constexpr int W = 320, H = 180;
+    std::vector<uint8_t> plain, painted;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, plain));
+    Decal decal;
+    decal.transform[0] = 2.0f;  // 2 x 1 x 2 m box at the origin
+    decal.transform[10] = 2.0f;
+    decal.color[0] = 0.9f; decal.color[1] = 0.05f; decal.color[2] = 0.05f;
+    raster.SetDecals(&decal, 1);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, painted));
+    CHECK(raster.Stats().decals == 1);
+    const Rgba in = Pixel(painted, W, W / 2, H / 2), out = Pixel(painted, W, 20, H / 2), before = Pixel(plain, W, 20, H / 2);
+    std::printf("  decal: inside %d,%d,%d outside %d,%d,%d\n", in.r, in.g, in.b, out.r, out.g, out.b);
+    CHECK(in.r > in.g * 2);
+    CHECK(std::abs(out.r - before.r) < 3 && std::abs(out.g - before.g) < 3);
+    raster.SetDecals(nullptr, 0);
+
+    // A mirror-like metal ball under a red sky over green ground: its upper part reflects red, its lower part green.
+    light.sunIntensity = 0.0f;
+    light.skyZenith = {1.0f, 0.0f, 0.0f};
+    light.skyHorizon = {0.8f, 0.0f, 0.0f};
+    light.groundColor = {0.0f, 0.8f, 0.0f};
+    light.ambientIntensity = 1.0f;
+    cam.position = {0.0f, 1.0f, -4.0f};
+    cam.target = {0.0f, 1.0f, 0.0f};
+    scene.clear();
+    scene.push_back(MakeCommand(meshes.Find("sphere"), {0, 1, 0}, {2, 2, 2}, {0.95f, 0.95f, 0.95f}, 1.0f, 0.05f));
+    PostSettings post;
+    post.ibl = true;
+    raster.SetPost(post);
+    std::vector<uint8_t> lit;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, lit));
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, lit)); // a second frame reuses the map
+    CHECK(raster.Stats().ibl);
+    const Rgba top = Pixel(lit, W, W / 2, H / 2 - 28), bottom = Pixel(lit, W, W / 2, H / 2 + 28);
+    std::printf("  ibl: ball top %d,%d,%d bottom %d,%d,%d\n", top.r, top.g, top.b, bottom.r, bottom.g, bottom.b);
+    CHECK(top.r > top.g + 60);
+    CHECK(bottom.g > bottom.r + 60);
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
@@ -965,6 +1018,7 @@ int main(int, char** argv) {
     TestLocalLights(shaders);
     TestTemporalAA(shaders);
     TestPost(shaders);
+    TestDecalsAndIbl(shaders);
     TestSunCascades(shaders);
     TestPathTracerHistory(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
