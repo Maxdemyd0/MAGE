@@ -36,8 +36,7 @@ void main() {
         Instance inst = instances[uint(pos.w) - 1u];
         movingHere = inst.misc.w > 0.5;
         if (movingHere) {
-            vec4 p4 = vec4(pos.xyz, 1.0);
-            prevP = vec3(dot(inst.motion0, p4), dot(inst.motion1, p4), dot(inst.motion2, p4));
+            prevP = pos.xyz + imageLoad(gMotion, px).xyz; // includes the limbs of skinned meshes
             prevN = normalize(vec3(dot(inst.motion0.xyz, normal), dot(inst.motion1.xyz, normal), dot(inst.motion2.xyz, normal)));
         }
     }

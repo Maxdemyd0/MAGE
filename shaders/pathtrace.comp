@@ -35,6 +35,8 @@ struct SurfaceHit {
     uint lightIndex;    // index into lights[] of the emitter this point belongs to
     bool water;         // water surface (delta dielectric interface)
     uint instance;      // index into instances[] (written to gPos.w for the temporal pass)
+    uint prim;          // triangle and barycentrics of the hit (previous skinned pose lookup)
+    vec2 bary;
     bool frontFace;     // the ray arrives from the outside (air side) of the surface
     vec3 sigmaA;        // water: absorption (1/m)
     vec3 sigmaS;        // water: scattering (1/m)
@@ -131,6 +133,8 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
     hit.ior = max(inst.misc.x, 1.0);
     hit.water = (inst.ids.z & INSTANCE_WATER) != 0u;
     hit.instance = instanceId;
+    hit.prim = prim;
+    hit.bary = bary;
     hit.sigmaA = vec3(0.0);
     hit.sigmaS = vec3(0.0);
     if (hit.water) { // a smooth dielectric interface: no texture, weather, light or checker handling
@@ -587,10 +591,25 @@ vec3 ClampLum(vec3 c, float maxLum) {
 
 // ---------------------------------------------------------------------------- main
 // Was this surface point not visible last frame (off screen, or something else at its old place)?
-bool Disoccluded(SurfaceHit h) {
+// Where this surface point was last frame. A rigid object moved by its instance transform; a skinned one also by its limbs, taken
+// from last frame's pose (same triangle, same barycentrics).
+vec3 PreviousPosition(SurfaceHit h) {
     Instance inst = instances[h.instance];
-    vec4 p4 = vec4(h.position, 1.0);
-    vec3 p = inst.misc.w > 0.5 ? vec3(dot(inst.motion0, p4), dot(inst.motion1, p4), dot(inst.motion2, p4)) : h.position;
+    if (inst.misc.w < 0.5) return h.position;
+    vec3 p = h.position;
+    if (Skinned(inst)) {
+        uint prevFirst = floatBitsToUint(inst.misc.z);
+        uint base = meshes[inst.ids.x].x + h.prim * 3u;
+        vec3 w = vec3(1.0 - h.bary.x - h.bary.y, h.bary.x, h.bary.y);
+        vec3 po = VertexPosition(inst, prevFirst + indices[base]) * w.x + VertexPosition(inst, prevFirst + indices[base + 1u]) * w.y +
+                  VertexPosition(inst, prevFirst + indices[base + 2u]) * w.z;
+        p = ToWorld(inst, po); // last frame's pose under this frame's object transform
+    }
+    vec4 p4 = vec4(p, 1.0);
+    return vec3(dot(inst.motion0, p4), dot(inst.motion1, p4), dot(inst.motion2, p4));
+}
+
+bool Disoccluded(SurfaceHit h, vec3 p) {
     vec4 clip = ubo.prevViewProj * vec4(p, 1.0);
     if (clip.w <= 0.0) return true;
     ivec2 q = ivec2((clip.xy / clip.w * 0.5 + 0.5) * vec2(ImageSize()));
@@ -720,8 +739,10 @@ void main() {
                     imageStore(gNormal[cur], px, vec4(h.normal, h.roughness));
                     imageStore(gPos[cur], px, vec4(h.position, float(h.instance + 1u) + (instances[h.instance].misc.w > 0.5 ? 0.25 : 0.0)));
                     imageStore(gGuide, px, vec4(h.normal, h.t));
+                    vec3 prevP = PreviousPosition(h);
+                    if (instances[h.instance].misc.w > 0.5) imageStore(gMotion, px, vec4(prevP - h.position, 0.0));
                     // Surfaces that were hidden last frame have no history to average with: give them more paths now.
-                    if ((ubo.params0.w & (FLAG_RESET | FLAG_STATIC)) == 0u && Disoccluded(h)) spp = max(spp, disoccludedSpp);
+                    if ((ubo.params0.w & (FLAG_RESET | FLAG_STATIC)) == 0u && Disoccluded(h, prevP)) spp = max(spp, disoccludedSpp);
                 }
             } else if (max(h.emission.r, max(h.emission.g, h.emission.b)) > 0.0) {
                 float w = 1.0;

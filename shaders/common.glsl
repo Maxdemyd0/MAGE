@@ -19,7 +19,7 @@ struct Instance {
     vec4 albedoMetallic;    // rgb base color, a metallic
     vec4 emissionRoughness; // rgb emitted radiance, a roughness
     vec4 layer;             // x checker scale (m), y clearcoat, z clearcoat roughness, w transmission
-    vec4 misc;              // x ior, y light selection probability (0 = not a light), zw -
+    vec4 misc;              // x ior, y light selection probability (0 = not a light), z first vertex of last frame's pose (uint bits, skinned), w moving
     uvec4 ids;              // x mesh index, y triangle count, z flags (INSTANCE_*), w first vertex
     vec4 row0, row1, row2;  // object -> world (rows of the 3x4 matrix)
     uvec4 textures;         // base color, metallic-roughness, normal, emissive (0 = none)
@@ -99,6 +99,7 @@ layout(set = 0, binding = 23) uniform sampler2D bloomTex[6];
 layout(set = 0, binding = 24) uniform sampler2D materialTex[1024];
 
 layout(std430, set = 0, binding = 25) readonly buffer SkinnedVertices { float skinnedVertices[]; };
+layout(set = 0, binding = 27, rgba16f) uniform image2D gMotion;      // xyz: where this frame's surface point was last frame, minus where it is (moving surfaces only)
 layout(std430, set = 0, binding = 26) readonly buffer EnvField { vec4 envField[]; }; // wet, puddle mm, snow mm, top height
 
 // Surface field (rain, puddles, snow) at a world position; w = top surface height (-1e9 outside).

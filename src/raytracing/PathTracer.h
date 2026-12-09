@@ -49,6 +49,9 @@ struct PathTracerSettings {
     int samplesPerPixel = 1;
     int disocclusionSamples = 2;       // paths per pixel for surfaces that were hidden last frame
     float renderScale = 1.0f;          // fraction of the output resolution that is traced
+    bool dynamicResolution = false;    // lower the traced resolution (down to minRenderScale) while the GPU time exceeds targetGpuMs
+    float targetGpuMs = 13.0f;         // path tracer GPU time that still leaves room for 60 traced frames per second
+    float minRenderScale = 0.5f;
     bool lightSampling = true;         // next-event estimation of emissive surfaces (+ MIS)
     bool spatialLightSelection = true; // pick emitters by power / distance / orientation (many-light scenes); false: by power only
     int lightSamples = 1;              // emitter samples per shading point with spatial selection (1..8; the cost grows with it)
@@ -90,6 +93,7 @@ struct PathTracerStats {
     std::string device;
     std::string error;
     uint32_t width = 0, height = 0;
+    float renderScale = 1.0f;          // traced / output resolution actually in use (dynamic resolution changes it)
     uint32_t instances = 0;
     uint32_t staticFrames = 0;         // consecutive traced frames with an unchanged scene + camera
     uint64_t cameraChanges = 0;        // accumulation restarts caused by camera movement
