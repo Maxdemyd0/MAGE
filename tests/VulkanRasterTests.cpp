@@ -912,6 +912,28 @@ void TestPathTracerHistory(const std::filesystem::path& shaders) {
     CHECK(trace(4));
     CHECK(tracer.Stats().hardResets == 3);
 
+    // Meshes added after startup are appended: first into the spare room of the geometry buffers, then past it (new buffers).
+    cam.position = {0.0f, 1.0f, -6.0f};
+    cam.target = {0.0f, 1.0f, 0.0f};
+    const MeshData ball = *meshes.GetData(meshes.Find("sphere"));
+    int added = 0;
+    for (const int upTo : {1, 120}) {
+        MeshHandle last = 0;
+        for (; added < upTo; ++added) last = meshes.Add("streamed" + std::to_string(added), ball);
+        scene.clear();
+        scene.push_back(MakeCommand(last, {0, 1, 0}, {3, 3, 3}, {0.1f, 0.1f, 0.1f}));
+        scene[0].material.emissive = {0.0f, 4.0f, 0.0f};
+        tracer.ResetAccumulation();
+        CHECK(trace(6));
+        const uint8_t* rgba = nullptr;
+        uint32_t w = 0, h = 0;
+        uint64_t sequence = 0;
+        CHECK(tracer.LatestFrame(rgba, w, h, sequence));
+        const uint8_t* centre = rgba + (static_cast<size_t>(h / 2) * w + w / 2) * 4;
+        std::printf("  streamed mesh %d: centre %d,%d,%d\n", added, centre[0], centre[1], centre[2]);
+        CHECK(centre[1] > centre[0] + 15 && centre[1] > centre[2] + 40); // tonemapped glow: still green, never sky or ground
+    }
+
     PathTracerSettings preset;
     preset.ApplyPreset(PathTracerPreset::Performance);
     CHECK(preset.renderScale < 1.0f && preset.lightSamples == 1);

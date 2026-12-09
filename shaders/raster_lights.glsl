@@ -23,7 +23,7 @@ struct LocalLight {
 };
 
 layout(std430, set = 2, binding = 8) readonly buffer LightData {
-    uvec4 lightHead;  // x light count, y sun cascades (layers 4.. of the shadow array), z decals, w image based lighting on
+    uvec4 lightHead;  // x light count, y sun cascades (layers 4.. of the shadow array), z decals, w bit 0 image based lighting, bit 1 depth only
     vec4 lightScreen; // width, height, near, far
     mat4 taaPrev;     // previous frame view-projection (unjittered, Vulkan clip) for the TAA resolve
     mat4 spotVP[6];   // view-projection (Vulkan clip) of the shadow layers: 4 spots, then the sun cascades

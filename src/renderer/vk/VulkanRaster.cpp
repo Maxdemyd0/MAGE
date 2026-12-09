@@ -1510,7 +1510,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     const uint32_t lightCount = static_cast<uint32_t>(localLights.size());
 
     // Image based lighting resources (created on first use).
-    const bool iblOn = post.ibl;
+    const bool iblOn = post.ibl && !ptOn;
     if (iblOn && !iblMap.image) {
         VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1664,7 +1664,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         reinterpret_cast<uint32_t*>(f)[0] = lightCount;
         reinterpret_cast<uint32_t*>(f)[1] = cascadeCount;
         reinterpret_cast<uint32_t*>(f)[2] = decalCount;
-        reinterpret_cast<uint32_t*>(f)[3] = iblOn ? 1u : 0u;
+        reinterpret_cast<uint32_t*>(f)[3] = (iblOn ? 1u : 0u) | (ptOn ? 2u : 0u);
         for (uint32_t i = 0; i < decalCount; ++i) {
             const Decal& d = decalList[i];
             glm::mat4 world;
@@ -1814,6 +1814,8 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
     std::memcpy(slot.envUbo.mapped, &eu, sizeof(eu));
 
     if (ptOn) { waterDraws.clear(); stats.waterBodies = 0; } // water is traced
+    // A traced frame only needs the raster depth (particle occlusion, debug lines): no shadow maps, shading or sky.
+    if (ptOn) { shadowLayers.clear(); vegShadowDraws.clear(); }
     // ---- descriptors --------------------------------------------------------------------------------------
     VkDescriptorSet set = slot.descriptors.Allocate(setLayout);
     if (!set) return false;
@@ -2058,7 +2060,7 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &shadowSet, 0, nullptr);
         vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1, &texSet, 0, nullptr);
         VkPipeline bound = VK_NULL_HANDLE;
-        for (uint32_t d = 0; d < drawCount; ++d) {
+        for (uint32_t d = 0; d < (ptOn ? 0u : drawCount); ++d) {
             if (shadowCounts[d] == 0) continue;
             VkPipeline p = draws[d].doubleSided ? shadowNone : shadowBack;
             if (p != bound) { vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); bound = p; }
@@ -2190,8 +2192,10 @@ bool VulkanRaster::Impl::RenderFrame(const std::vector<DrawCommand>& commands, c
             vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vegPipe);
             drawVegetation(vegDraws, false);
         }
-        vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, envOn ? envSkyPipe : skyPipeline);
-        vkCmdDraw(slot.cmd, 3, 1, 0, 0);
+        if (!ptOn) {
+            vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, envOn ? envSkyPipe : skyPipeline);
+            vkCmdDraw(slot.cmd, 3, 1, 0, 0);
+        }
         vkCmdEndRenderingKHR(slot.cmd);
     });
 

@@ -1,0 +1,10 @@
+RTX 4070 Ti SUPER, idle GPU, 2026-12-08, Release; --background --vulkan --city-hour 21.5 --resolution 1920x1080 --no-vsync --max-fps 0 --benchmark 30
+[--city-mode showcase --city-start 0]
+1858 frames in 30.0 s: avg 61.9 FPS | frame ms p50 16.05 p95 19.25 p99 20.25 max 28.87 | 1% low 46.8 FPS, 0.1% low 34.6 FPS | GPU (path tracer) avg 13.10 ms p99 16.65 ms, traced 73 FPS
+[--city-mode showcase --city-start 60]
+1808 frames in 30.0 s: avg 60.2 FPS | frame ms p50 16.42 p95 20.13 p99 21.21 max 22.88 | 1% low 45.9 FPS, 0.1% low 43.7 FPS | GPU (path tracer) avg 13.28 ms p99 16.62 ms, traced 68 FPS
+[--city-mode showcase --city-rain 1]
+1855 frames in 30.0 s: avg 61.8 FPS | frame ms p50 16.11 p95 19.30 p99 20.37 max 30.31 | 1% low 46.1 FPS, 0.1% low 33.0 FPS | GPU (path tracer) avg 13.13 ms p99 16.98 ms, traced 73 FPS
+[--city-mode drive]
+2393 frames in 30.0 s: avg 79.7 FPS | frame ms p50 12.47 p95 13.46 p99 14.36 max 15.92 | 1% low 67.8 FPS, 0.1% low 64.1 FPS | GPU (path tracer) avg 9.33 ms p99 10.86 ms, traced 80 FPS
+PT passes (MAGE_PT_PROFILE=1, showcase), ms: trace 10-13, temporal 0.37, a-trous 0.93, composite 0.19, TLAS 0.19, skinned BLAS 0.16, atmosphere/exposure/bloom/tonemap/readback 0.51

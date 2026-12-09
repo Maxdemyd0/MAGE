@@ -82,6 +82,7 @@ void main() {
     Instance inst = instances[vInstance];
     vec4 base = texture(textures[nonuniformEXT(inst.tex.x)], vUV);
     if (inst.params.w > 0.0 && base.a * inst.params.y < inst.params.w) discard;
+    if ((lightHead.w & 2u) != 0u) { outColor = vec4(0.0); return; } // path traced frame: only depth is used
     vec4 mr = texture(textures[nonuniformEXT(inst.tex.y)], vUV);
     vec3 albedo = inst.albedoMetal.rgb * base.rgb;
     float metallic = inst.albedoMetal.a * mr.b;
@@ -145,7 +146,7 @@ void main() {
     vec3 Fa = FresnelSchlick(NdotV, F0);
     vec3 R = reflect(-V, N);
     vec3 ambient = (1.0 - Fa) * (1.0 - metallic) * albedo * hemi + Fa * SkyColor(R) * ambientK * (1.0 - roughness * 0.85);
-    if (lightHead.w != 0u) { // image based lighting: prefiltered sky and irradiance, analytic split-sum BRDF (Karis)
+    if ((lightHead.w & 1u) != 0u) { // image based lighting: prefiltered sky and irradiance, analytic split-sum BRDF (Karis)
         vec4 r = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
         float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
         vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
