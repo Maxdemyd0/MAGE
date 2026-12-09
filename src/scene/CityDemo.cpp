@@ -3,6 +3,7 @@
 #include "scene/CityDemo.h"
 
 #include "renderer/EnvironmentRender.h"
+#include "audio/AudioEngine.h"
 
 #include "core/Engine.h"
 #include "core/Log.h"
@@ -231,6 +232,7 @@ void CityDemo::DestroyStatic(Engine& engine) {
     m_lenses.clear();
     m_emissiveStatic.clear();
     m_wetStatic.clear();
+    m_cityAudio.Shutdown(engine.GetAudio());
 }
 
 void CityDemo::SpawnStatic(Engine& engine) {
@@ -348,6 +350,7 @@ bool CityDemo::BuildCity(Engine& engine, const CityDesc& desc, const DistrictDes
     m_world->SetDespawnHook([this, ep](Registry&, Entity e, const CityAgentComponent&) { DetachAgent(*ep, e); });
     SpawnStatic(engine);
     SpawnSignals(engine);
+    if (m_cityAudio.Init(engine.GetAudio())) m_cityAudio.SetDowntown(engine.GetAudio(), district.downtownCenter, district.downtownRadius * 0.8f);
     if (m_options.vehicleLineup) SpawnLineup(engine);
     return true;
 }
@@ -1362,21 +1365,63 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
     SyncAgents(engine);
     SyncSignals(engine);
     SyncVehicleDamage(engine, dt);
+    SyncAudio(engine, dt);
+}
+
+CitySurface CityDemo::SurfaceAt(const glm::vec3& p) const {
+    const city::Vec2 q(p.x, p.z);
+    auto inside = [&](const std::vector<DistrictDesc::Rect>& rects) {
+        return std::any_of(rects.begin(), rects.end(), [&](const DistrictDesc::Rect& r) { return q.x >= r.min.x && q.x <= r.max.x && q.y >= r.min.y && q.y <= r.max.y; });
+    };
+    if (m_sim)
+        for (const city::Road& r : m_sim->Network().Roads()) {
+            const city::Vec2 ab = r.b - r.a;
+            const float t = std::clamp(glm::dot(q - r.a, ab) / std::max(1e-4f, glm::dot(ab, ab)), 0.0f, 1.0f);
+            if (glm::distance(q, r.a + ab * t) <= r.halfWidth) return CitySurface::Asphalt;
+        }
+    if (inside(m_district.parks)) return CitySurface::Grass;
+    if (inside(m_district.sand)) return CitySurface::Gravel;
+    return CitySurface::Concrete;
+}
+
+void CityDemo::SyncAudio(Engine& engine, float dt) {
+    AudioEngine& audio = engine.GetAudio();
+    if (!audio.Ready()) { m_world->TakeAudioEvents(); return; }
+    Registry& reg = engine.GetRegistry();
+    std::vector<CityVehicleSound> vehicles;
+    reg.Each<CityVehicleVisual, TransformComponent>([&](Entity e, CityVehicleVisual& v, TransformComponent& t) {
+        const CityAgentComponent* agent = reg.TryGet<CityAgentComponent>(e);
+        const AudioSourceComponent* source = reg.TryGet<AudioSourceComponent>(e);
+        if (!agent) return;
+        CityVehicleSound s;
+        s.id = agent->persistentId;
+        s.position = t.position + glm::vec3(0.0f, 0.4f, 0.0f);
+        s.velocity = t.rotation * glm::vec3(0.0f, 0.0f, v.speed);
+        s.speed = v.speed;
+        s.parked = v.parked;
+        s.engineEmitter = source ? source->emitter : 0;
+        vehicles.push_back(s);
+    });
+    const float rain = m_sim->GetWeather().rain;
+    m_cityAudio.Update(audio, audio.ListenerPosition(), vehicles, rain, dt);
     for (const CityAudioEvent& ev : m_world->TakeAudioEvents()) {
-        const glm::vec3 pos = ev.position;
-        if (glm::distance(engine.GetCamera().position, pos) > 24.0f) continue;
-        if (ev.kind == CityAudioEventKind::Footstep)
-            engine.GetAudio().Play("mage://footstep/concrete/0", 0.12f, 1.0f, false, &pos);
-        else if (ev.kind == CityAudioEventKind::Impact)
-            engine.GetAudio().Play("mage://impact/1", 0.35f, 1.0f, false, &pos);
+        if (ev.kind == CityAudioEventKind::Horn) m_cityAudio.Horn(audio, ev.position + glm::vec3(0, 0.8f, 0));
+        else if (ev.kind == CityAudioEventKind::Footstep) m_cityAudio.Footstep(audio, ev.position, SurfaceAt(ev.position), rain);
+        else if (ev.kind == CityAudioEventKind::Impact) {
+            const glm::vec3 pos = ev.position;
+            audio.Play("mage://impact/1", 0.35f, 1.0f, false, &pos);
+        }
     }
 }
 
 std::string CityDemo::SummaryLine() const {
     if (!m_world) return "City: not loaded";
     const CityWorldStats& s = m_world->Stats();
-    return std::format("City: {} vehicles + {} pedestrians loaded, {} spawned / {} despawned, sim step {:.2f} ms, {} static entities, clock {:.2f} h",
-                       s.vehicleEntities, s.pedEntities, s.spawned, s.despawned, m_sim->LastStep().totalUs / 1000.0, m_static.size(), m_sim->ClockHours());
+    const CityAudioStats& a = m_cityAudio.Stats();
+    return std::format("City: {} vehicles + {} pedestrians loaded, {} spawned / {} despawned, sim step {:.2f} ms, {} static entities, clock {:.2f} h; "
+                       "audio: {} tyre loops, {} footsteps, {} horns, {} brake squeals",
+                       s.vehicleEntities, s.pedEntities, s.spawned, s.despawned, m_sim->LastStep().totalUs / 1000.0, m_static.size(), m_sim->ClockHours(),
+                       a.tyreEmitters, a.footsteps, a.horns, a.squeals);
 }
 
 // ------------------------------------------------------------------------------------------------ UI

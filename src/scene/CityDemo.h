@@ -17,6 +17,7 @@
 #include "core/ECS.h"
 #include "core/Camera.h"
 #include "gameplay/GameplayDriver.h"
+#include "scene/CityAudio.h"
 
 #include <cstdio>
 #include <memory>
@@ -74,6 +75,7 @@ public:
     // Streetlights, headlights, brake lights, signals and lit windows as real local lights (Vulkan display only; the GL path ignores them).
     void SubmitLights(Engine& engine, Testbed& testbed);
     uint32_t LightsSubmitted() const { return m_lightsSubmitted; }
+    const CityAudioStats& AudioStatsCity() const { return m_cityAudio.Stats(); }
 
     bool OwnsCamera() const { return m_mode != Mode::Explore || m_editorCamera; }
     Mode GetMode() const { return m_mode; }
@@ -106,6 +108,8 @@ private:
     void DetachAgent(Engine& engine, Entity e);
     void SyncAgents(Engine& engine);
     void SyncSignals(Engine& engine);
+    void SyncAudio(Engine& engine, float dt);
+    CitySurface SurfaceAt(const glm::vec3& p) const;
     void SyncEnvironment(Engine& engine);
     bool AcquireTraffic(Engine& engine, size_t seat);
     bool PromoteVehicle(Engine& engine, Entity entity, size_t seat);
@@ -155,6 +159,8 @@ private:
     std::unordered_map<uint64_t, std::vector<Piece>> m_uploadCache;
     uint32_t m_uploadReuse = 0;
     size_t m_vehicleParts = 0;
+
+    CityAudio m_cityAudio;
 
     // Camera modes.
     GameplayDriver m_driver;
