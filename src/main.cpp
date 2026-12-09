@@ -61,6 +61,7 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <fstream>
 #include <windows.h>
 #include <psapi.h>
 #endif
@@ -105,6 +106,9 @@ int main(int argc, char** argv) {
     double citySoakRebuild = 600.0;
     bool cityClean = false, cityNoPost = false;
     bool cityNoLod = false;
+    std::string recordDirectory;             // --record-frames <dir>: hidden video capture (BMP frames + ffmpeg concat list)
+    double recordNext = 1.0, recordLast = 0.0;
+    int recordFrame = 0;
     float cityStart = 0.0f, cityPlayerX = 0.0f, cityPlayerZ = 0.0f;
     bool cityHasPlayer = false;
     std::string cityModeArg = "menu", cityFile;
@@ -171,6 +175,7 @@ int main(int argc, char** argv) {
         else if (arg == "--city-clean") cityClean = true;
         else if (arg == "--city-no-post") cityNoPost = true;
         else if (arg == "--city-no-lod") cityNoLod = true;
+        else if (arg == "--record-frames" && i + 1 < argc) recordDirectory = argv[++i];
         else if (arg == "--city-soak-rebuild" && i + 1 < argc) citySoakRebuild = std::atof(argv[++i]);
         else if (arg == "--city-player" && i + 2 < argc) { cityHasPlayer = true; cityPlayerX = static_cast<float>(std::atof(argv[i + 1])); cityPlayerZ = static_cast<float>(std::atof(argv[i + 2])); i += 2; }
         else if (arg == "--city-start" && i + 1 < argc) cityStart = static_cast<float>(std::atof(argv[++i]));
@@ -307,6 +312,11 @@ int main(int argc, char** argv) {
 
     bool showTuning = !cityMode;
     bool showEnvironment = openEnvPanel;   // F11
+    // Interactive play keeps the path tracer at a playable frame time by lowering its resolution; benchmarks, captures and timed runs
+    // stay at the resolution they ask for (MAGE_PT_DYNAMIC=0/1 overrides).
+    if (mage::PathTracer* pt = engine.GetRenderer().GetPathTracer(); pt && !config.background && benchSeconds <= 0.0 && quitAfterSeconds <= 0.0 &&
+                                                                  screenshotPath.empty() && !std::getenv("MAGE_PT_DYNAMIC"))
+        pt->settings.dynamicResolution = true;
     bool showPathTracer = true;
     double elapsed = 0.0;
     mage::Benchmark bench;
@@ -350,6 +360,20 @@ int main(int argc, char** argv) {
             const bool traced = pt && engine.GetRenderer().Stats().pathTraced;
             bench.Add(engine.GetFrameStats().frameMs, traced ? pt->Stats().gpuMs : 0.0); if (traced && pt->Stats().tracedFps > 0.0) benchLastTracedFps = pt->Stats().tracedFps;
         }
+        if (!recordDirectory.empty() && elapsed >= recordNext && !quitting) {
+            // 20 frames per second of wall clock; the list keeps the real spacing so that motion plays at the right speed
+            const std::filesystem::path dir(recordDirectory);
+            if (recordFrame == 0) std::filesystem::create_directories(dir);
+            const std::string name = std::format("frame_{:05}.bmp", recordFrame);
+            if (std::ofstream list(dir / "frames.txt", recordFrame == 0 ? std::ios::trunc : std::ios::app); list) {
+                if (recordFrame > 0) list << "duration " << (elapsed - recordLast) << "\n";
+                list << "file '" << name << "'\n";
+            }
+            engine.RequestScreenshot(dir / name);
+            recordLast = elapsed;
+            recordNext = std::max(recordNext + 0.05, elapsed + 0.01);
+            ++recordFrame;
+        }
         if (streamTest) soak.Update(engine, elapsed);
         if (envDemo) {
             demo.Update(engine, testbed, dt);
@@ -384,9 +408,9 @@ int main(int argc, char** argv) {
             }
             if (const auto* pt = engine.GetRenderer().GetPathTracer(); pt && engine.GetRenderer().Stats().pathTraced) {
                 const mage::PathTracerStats& p = pt->Stats();
-                mage::Log::Info("Path tracer: {}x{}, {} instances, {:.0f} traced FPS ({} frames), GPU {:.2f} ms, latency {:.1f} ms, "
+                mage::Log::Info("Path tracer: {}x{} (scale {:.1f}), {} instances, {:.0f} traced FPS ({} frames), GPU {:.2f} ms, latency {:.1f} ms, "
                                 "upload {:.2f} ms, static frames {}, restarts camera {} / scene {}",
-                                p.width, p.height, p.instances, p.tracedFps, p.framesCompleted, p.gpuMs, p.latencyMs, p.uploadMs,
+                                p.width, p.height, p.renderScale, p.instances, p.tracedFps, p.framesCompleted, p.gpuMs, p.latencyMs, p.uploadMs,
                                 p.staticFrames, p.cameraChanges, p.sceneChanges);
             }
             if (engine.EnvironmentEnabled()) {

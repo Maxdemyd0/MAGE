@@ -19,7 +19,7 @@ Tick on the final integrated build. Nothing here has been verified by the engine
 - [ ] Day, sunset, night and rain look acceptable (flat-colour procedural art - expect a stylised prototype).
 - [ ] Night streets show light pools from lamps and headlights (Vulkan path; the GL fallback has none).
 - [ ] Wet roads in rain look glossy rather than flat.
-- [ ] Watch `release/video/metropolis_cinematic_86s.mp4`: is it good enough to show an investor?
+- [ ] Watch `release/video/metropolis_showcase_88s.mp4`: is it good enough to show an investor?
 - [ ] Dark edges from ambient occlusion around windows are not distracting (compare with `--city-no-post`).
 - [ ] Car and pedestrian motion looks natural (no sliding, popping when streaming in).
 - [ ] Camera: no clipping through walls on foot; chase camera in the car feels right.
