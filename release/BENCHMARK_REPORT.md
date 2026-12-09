@@ -26,7 +26,27 @@ Population: 150 vehicles / 350 pedestrians **simulated** (above the required 100
 GPU memory is the whole card's usage including other applications (about 4.5 GB before launch). CPU cost beyond the simulation step was not broken down separately. Streaming stalls are covered by the soak.
 
 ## 60-minute soak
-Pending.
+Build: trial branch `trial/gameplay-merge-2` at d57d7cb (main up to 05eae02 plus the gameplay merge trial), Release, Vulkan, 1280x720 window, RTX 4070 Ti SUPER. Command: `MAGE_Runtime --city --city-soak --city-soak-csv ... --city-soak-rebuild 600 --quit-after 3620` (hidden). Data: `docs/m3/city_soak_integrated.csv` (10 s samples), stall log `docs/m3/city_soak_integrated_stalls.txt`, GPU memory `docs/m3/city_soak_integrated_gpu.csv`.
+
+Exercised in the loop: city load/unload (6 forced rebuilds, one per 600 s), geometry streaming around the moving camera/player, path-traced <-> raster switching (182 samples path traced, 180 raster), Explore / Showcase / Benchmark mode changes every 120 samples, weather (rain 0.7 at the end), vehicle entry/exit, carrying/knock-down interactions and cinematic showcase (gameplay soak driver), audio running throughout.
+
+Result: **ran 3621 s without a crash or hang.**
+
+| Metric | Value |
+| --- | --- |
+| FPS (10 s samples) | median 144, p5 113, p1 41, min 30 |
+| Worst single frame per 10 s window | median 20.6 ms, p95 36.7 ms, max 250 ms (first window, startup) |
+| Private memory | 1858 MB mean over minutes 1-10, 1922 MB mean over the last 10 min (+64 MB), peak 1965 MB; sawtooth of about 100 MB that follows the mode (Explore/Showcase/Benchmark) |
+| CRT heap live | 288.0 -> 289.6 MB (flat); heap blocks 63.5k -> 64.7k (flat, noise) |
+| Audio emitters | bounded (the emitter leak found earlier is fixed, see commit dd9ec6f) |
+| VRAM (nvidia-smi, whole GPU) | 4.4-7.0 GB, no upward trend (5.5 GB at the start of the window, 5.5 GB at the end) |
+| Stalls > 50 ms | 43 in total |
+
+Reading, without over-claiming:
+* The 43 MB growth of the earlier soak does not reproduce as a heap leak. Live heap and block counts are flat, so the remaining private-memory difference (+64 MB between the first and last ten minutes, on top of a 100 MB mode-dependent sawtooth) is not CRT heap: it is driver/Vulkan allocations or fragmentation that were not attributed. One hour is too short to call it flat; it is bounded in this run.
+* Stalls fall in three groups. (a) One 150-159 ms frame at each 600 s city rebuild + renderer switch (9 of them; `Environment` 5-7 ms, the rest is the rebuild itself, not further attributed). (b) A cluster of about 30 frames of 50-54 ms between 1801 s and 1861 s with FPS dropping to ~33, all inside `Render.Present` (the CPU waiting on the GPU), no agents or rebuild involved. The GPU was shared that hour: another session was working on the renderer and I was told it might use the GPU, but I have no record that it did, so the cause is **unproven**: either GPU contention or a path-tracing cost spike. (c) Isolated 60-125 ms frames (`Render.Present`, `Render.ImGui`, `Animation` 28.8 ms once at 881 s).
+* The three frame-rate dips of the old soak are therefore matched by (a) and (b) in kind (rebuild hitch and GPU-side waits), but a fix for (b) would need a rerun on a GPU with nothing else running.
+* Not covered: any run longer than one hour, other GPUs, Linux.
 
 ## Platforms and tests
 Clean builds on Windows: see `docs/MILESTONE3_REPORT.md`. Linux: container only (no real GPU). macOS: not attempted.
