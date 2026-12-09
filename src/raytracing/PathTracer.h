@@ -29,7 +29,20 @@ struct DrawCommand;
 struct LightingSettings;
 struct EnvRenderSettings;
 
+// Quality presets (MAGE_PT_PRESET=0..3, the Testbed combo, or PathTracerSettings::ApplyPreset).
+enum class PathTracerPreset { Performance, Balanced, Quality, Ultra };
+
 struct PathTracerSettings {
+    // Sets only what differs between presets; Balanced is the default.
+    void ApplyPreset(PathTracerPreset preset) {
+        const int p = static_cast<int>(preset);
+        renderScale = p == 0 ? 0.75f : 1.0f;
+        maxBounces = p == 0 ? 3 : 6;
+        lightSamples = p <= 1 ? 1 : p == 2 ? 2 : 4;
+        samplesPerPixel = p == 3 ? 2 : 1;
+        atrousIterations = p == 0 ? 5 : 6;
+    }
+
     // Light transport
     int maxBounces = 6;
     int samplesPerPixel = 1;
@@ -79,6 +92,11 @@ struct PathTracerStats {
     uint32_t staticFrames = 0;         // consecutive traced frames with an unchanged scene + camera
     uint64_t cameraChanges = 0;        // accumulation restarts caused by camera movement
     uint64_t sceneChanges = 0;         // ... by instances / materials / lights changing
+    // Frames that were not "still", by reason (a frame can count under several), and full history drops.
+    enum Change { kChangeCamera, kChangeInstanceCount, kChangeObjectMoved, kChangeMaterial, kChangeSun, kChangeSettings, kChangeWeather, kChangeKinds };
+    uint64_t stillBreaks[kChangeKinds] = {};
+    uint64_t hardResets = 0;
+    float motionMs = 0.0f;             // CPU time of matching instances to the previous frame (motion vectors)
     uint64_t framesCompleted = 0;      // path traced frames handed to OpenGL
     double tracedFps = 0.0;            // completed path traced frames per second
     double gpuMs = 0.0;                // GPU execution time of the last frame (timestamps)

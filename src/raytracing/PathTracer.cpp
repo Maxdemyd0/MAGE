@@ -81,8 +81,9 @@ struct GpuInstance {
     glm::vec4 row0, row1, row2;
     glm::uvec4 textures;  // base color, metallic-roughness, normal, emissive (0 = none)
     glm::vec4 surface;    // normal scale, alpha, alpha cutoff, -
+    glm::vec4 motion0, motion1, motion2; // rows of previousModel * inverse(model): this frame's world point -> last frame's
 };
-static_assert(sizeof(GpuInstance) == 160);
+static_assert(sizeof(GpuInstance) == 208);
 static_assert(sizeof(Vertex) == 32);
 
 struct GpuLight {
@@ -100,7 +101,7 @@ int EnvInt(const char* name, int fallback) {
     return v && *v ? std::atoi(v) : fallback;
 }
 
-constexpr uint32_t kFlagStatic = 1u, kFlagReset = 2u, kFlagAccumulate = 4u, kFlagAnimated = 8u;
+constexpr uint32_t kFlagStatic = 1u, kFlagReset = 2u, kFlagAccumulate = 4u, kFlagCameraStill = 16u;
 constexpr uint32_t kCameraAutoExposure = 1u, kCameraLightSampling = 2u, kCameraAerial = 4u;
 constexpr uint32_t kInstanceTransmissive = 1u, kInstanceEmissive = 2u, kInstanceMasked = 4u, kInstanceSkinned = 8u, kInstanceWater = 16u;
 constexpr VkBufferUsageFlags kSkinnedVertexUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
@@ -199,7 +200,6 @@ struct PathTracer::Impl {
     bool ownsContext = true;
     PathTracerStats stats;
     PathTracerStats::PassTimes profileSum;
-    uint64_t lastSkinnedHash = 0;
     int profileFrames = 0;
     bool ready = false;
     const EnvRenderSettings* environment = nullptr;
@@ -259,6 +259,11 @@ struct PathTracer::Impl {
     glm::vec3 baselineCamPos{0.0f}, baselineCamTarget{0.0f};
     float baselineFov = 0.0f, baselineAspect = 0.0f;
     std::vector<glm::mat4> currentModels;
+    std::vector<uint64_t> currentKeys;                 // per instance: what it is (mesh + base material, or the skinned id)
+    struct Tracked { uint64_t key; glm::mat4 model; };
+    std::vector<Tracked> previousObjects;              // last traced frame, for motion vectors
+    uint64_t baselineSunHash = 0, baselineWeatherHash = 0;
+    glm::vec3 lastCamPos{0.0f}, lastCamTarget{0.0f, 0.0f, 1.0f};
     std::vector<GpuInstance> instanceScratch;
     std::vector<GpuLight> lightScratch;
 
@@ -451,7 +456,7 @@ void PathTracer::Impl::SyncLibraries() {
         BuildGeometry(*meshLibrary);
         for (FrameSlot& slot : slots) WriteSceneDescriptors(slot);
     }
-    resetRequested = true;
+    // No history reset: streamed-in meshes only change the pixels they cover, which the per-pixel tests reject on their own.
 }
 
 bool PathTracer::Impl::BuildGeometry(const MeshLibrary& meshes) {
@@ -873,8 +878,83 @@ void PathTracer::Impl::Display(FrameSlot& slot) {
 PathTracer::PathTracer() : m(std::make_unique<Impl>()) {}
 PathTracer::~PathTracer() { Shutdown(); }
 
+namespace {
+// Finds each instance's transform of the previous traced frame (the draw list has no stable ids: an unchanged transform matches
+// exactly, a moved object takes the nearest unclaimed one of the same mesh and material within 3 m) and fills the motion rows.
+// misc.w = 1 marks instances that moved, are new or are skinned: their pixels never count as still.
+template <class State> void TrackMotion(State& s) {
+    const size_t n = s.instanceScratch.size();
+    std::vector<int> match(n, -1);
+    std::vector<uint8_t> used(s.previousObjects.size(), 0);
+    // The draw order is mostly stable: a cursor walks the previous list and resynchronizes over a few inserted or removed
+    // entries (visibility LOD), so hash maps are only built for what really moved.
+    size_t unmatched = 0, cursor = 0;
+    const size_t previousCount = s.previousObjects.size();
+    for (size_t i = 0; i < n; ++i) {
+        size_t found = previousCount;
+        for (size_t j = cursor; j < previousCount && j < cursor + 24; ++j)
+            if (!used[j] && s.previousObjects[j].key == s.currentKeys[i] && s.previousObjects[j].model == s.currentModels[i]) { found = j; break; }
+        if (found < previousCount) {
+            match[i] = static_cast<int>(found);
+            used[found] = 1;
+            cursor = found + 1;
+        } else if (cursor < previousCount && !used[cursor] && s.previousObjects[cursor].key == s.currentKeys[i] &&
+                   glm::distance(glm::vec3(s.previousObjects[cursor].model[3]), glm::vec3(s.currentModels[i][3])) < 1.5f) {
+            match[i] = static_cast<int>(cursor); // a moving object keeps its place in the draw order
+            used[cursor++] = 1;
+        } else
+            ++unmatched;
+    }
+    std::unordered_map<uint64_t, std::vector<int>> loose;
+    if (unmatched > 0) {
+        auto exactKey = [](uint64_t key, const glm::mat4& m) { Hasher h; h.Add(key); h.Add(m); return h.h; };
+        std::unordered_multimap<uint64_t, int> exact;
+        for (size_t i = 0; i < s.previousObjects.size(); ++i)
+            if (!used[i]) exact.emplace(exactKey(s.previousObjects[i].key, s.previousObjects[i].model), static_cast<int>(i));
+        for (size_t i = 0; i < n; ++i) {
+            if (match[i] >= 0) continue;
+            auto range = exact.equal_range(exactKey(s.currentKeys[i], s.currentModels[i]));
+            for (auto it = range.first; it != range.second; ++it)
+                if (!used[it->second]) { match[i] = it->second; used[it->second] = 1; break; }
+        }
+        for (size_t i = 0; i < s.previousObjects.size(); ++i)
+            if (!used[i]) loose[s.previousObjects[i].key].push_back(static_cast<int>(i));
+    }
+    for (size_t i = 0; i < n; ++i) {
+        GpuInstance& gi = s.instanceScratch[i];
+        glm::mat4 delta(1.0f);
+        bool moving = (gi.ids.z & kInstanceSkinned) != 0u;
+        int m = match[i];
+        if (m < 0) {
+            moving = true;
+            float best = 9.0f;
+            auto it = loose.find(s.currentKeys[i]);
+            if (it != loose.end())
+                for (int j : it->second) {
+                    if (used[j]) continue;
+                    const glm::vec3 d = glm::vec3(s.previousObjects[j].model[3]) - glm::vec3(s.currentModels[i][3]);
+                    const float d2 = glm::dot(d, d);
+                    if (d2 < best) { best = d2; m = j; }
+                }
+            if (m >= 0) used[m] = 1;
+        }
+        if (m >= 0 && s.previousObjects[m].model != s.currentModels[i]) {
+            delta = s.previousObjects[m].model * glm::inverse(s.currentModels[i]);
+            moving = true;
+        }
+        gi.misc.w = moving ? 1.0f : 0.0f;
+        gi.motion0 = glm::vec4(delta[0][0], delta[1][0], delta[2][0], delta[3][0]);
+        gi.motion1 = glm::vec4(delta[0][1], delta[1][1], delta[2][1], delta[3][1]);
+        gi.motion2 = glm::vec4(delta[0][2], delta[1][2], delta[2][2], delta[3][2]);
+    }
+    s.previousObjects.resize(n);
+    for (size_t i = 0; i < n; ++i) s.previousObjects[i] = {s.currentKeys[i], s.currentModels[i]};
+}
+} // namespace
+
 bool PathTracer::Init(const std::filesystem::path& shaderDirectory, const MeshLibrary& meshes, const TextureLibrary& textures,
                       vk::Context* shared) {
+    if (const int preset = EnvInt("MAGE_PT_PRESET", -1); preset >= 0 && preset <= 3) settings.ApplyPreset(static_cast<PathTracerPreset>(preset));
     m->meshLibrary = &meshes;
     m->textureLibrary = &textures;
     std::string error;
@@ -905,6 +985,11 @@ bool PathTracer::Init(const std::filesystem::path& shaderDirectory, const MeshLi
 
 void PathTracer::Shutdown() {
     if (!m->ctx->Valid()) return;
+    if (std::getenv("MAGE_PT_RESET_LOG")) {
+        const PathTracerStats& st = m->stats;
+        Log::Info("PT history summary: {} frames, {} hard resets; not still because of camera {}, instance count {}, object moved {}, material/emission {}, sun {}, settings {}, weather {}",
+                  m->frameIndex, st.hardResets, st.stillBreaks[0], st.stillBreaks[1], st.stillBreaks[2], st.stillBreaks[3], st.stillBreaks[4], st.stillBreaks[5], st.stillBreaks[6]);
+    }
     // MAGE_PT_DUMP=<file.bmp>: writes the last finished traced frame (what the player sees under the UI), also from hidden runs.
     if (const char* dump = std::getenv("MAGE_PT_DUMP")) {
         const uint8_t* rgba = nullptr;
@@ -919,6 +1004,7 @@ void PathTracer::Shutdown() {
             for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) { // rows are bottom-up already, like BMP
                 file[54 + i * 4] = rgba[i * 4 + 2]; file[55 + i * 4] = rgba[i * 4 + 1]; file[56 + i * 4] = rgba[i * 4]; file[57 + i * 4] = 255;
             }
+            Log::Info("PT dump camera {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}", m->lastCamPos.x, m->lastCamPos.y, m->lastCamPos.z, m->lastCamTarget.x, m->lastCamTarget.y, m->lastCamTarget.z);
             std::ofstream(dump, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
         }
     }
@@ -968,11 +1054,22 @@ bool PathTracer::LatestFrame(const uint8_t*& rgba, uint32_t& width, uint32_t& he
 }
 void PathTracer::SetEnvironment(const EnvRenderSettings* environment) { m->environment = environment; }
 
-uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Camera& camera, const LightingSettings& lighting,
+uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Camera& inputCamera, const LightingSettings& lighting,
                             int outputWidth, int outputHeight) {
     if (!m->ready || outputWidth <= 0 || outputHeight <= 0) return 0;
     Impl& s = *m;
     s.CollectFinished();
+    // Repeatable moving-camera test: MAGE_PT_DOLLY=<mm per traced frame> drives towards the target and arrives at the given camera
+    // on frame MAGE_PT_STOP_FRAME, after which nothing more is traced (so MAGE_PT_DUMP holds exactly that frame).
+    static const int dolly = EnvInt("MAGE_PT_DOLLY", 0), stopFrame = EnvInt("MAGE_PT_STOP_FRAME", 0);
+    if (stopFrame > 0 && s.frameIndex > static_cast<uint32_t>(stopFrame)) return s.Result();
+    Camera camera = inputCamera;
+    if (dolly != 0 && stopFrame > 0) {
+        const glm::vec3 offset = glm::normalize(camera.target - camera.position) *
+                                 (0.001f * static_cast<float>(dolly) * (static_cast<float>(s.frameIndex) - static_cast<float>(stopFrame)));
+        camera.position += offset;
+        camera.target += offset;
+    }
     s.SyncLibraries();
 
     // ---- Resolution ----------------------------------------------------------------------------
@@ -1009,6 +1106,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     auto alignScratch = [&](VkDeviceSize v) { return (v + s.ctx->scratchAlignment - 1) / s.ctx->scratchAlignment * s.ctx->scratchAlignment; };
     auto* vkInstances = static_cast<VkAccelerationStructureInstanceKHR*>(slot->instanceBuffer.mapped);
     s.currentModels.clear();
+    s.currentKeys.clear();
     s.instanceScratch.clear();
     s.lightScratch.clear();
     float lightTotal = 0.0f;
@@ -1114,10 +1212,18 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
             lightTotal += weight;
         }
         s.currentModels.push_back(c.model);
+        Hasher key;
+        if (c.skinned) key.Add(c.skinned->id);
+        else { key.Add(c.mesh); key.Add(mat.albedo); key.Add(mat.metallic); }
+        s.currentKeys.push_back(key.h);
         ++count;
     }
     s.stats.instances = count;
     if (count == 0) return s.Result();
+
+    const auto trackStart = Clock::now();
+    TrackMotion(s);
+    s.stats.motionMs = std::chrono::duration<float, std::milli>(Clock::now() - trackStart).count();
 
     // Sort the emitters along a Morton curve so groups of 16 consecutive lights are spatially coherent (two-level selection).
     if (s.lightScratch.size() > 1) {
@@ -1171,11 +1277,13 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     }
 
     Hasher materialHash;
+    // Quantized: imperceptible drifts (wetness easing, emitters fading with the clock) must not count as a changed scene.
+    const auto q = [](const glm::vec4& v) { return glm::round(v * 32.0f); };
     for (const GpuInstance& gi : s.instanceScratch) {
-        materialHash.Add(gi.albedoMetallic);
-        materialHash.Add(gi.emissionRoughness);
-        materialHash.Add(gi.layer);
-        materialHash.Add(gi.misc);
+        materialHash.Add(q(gi.albedoMetallic));
+        materialHash.Add(glm::vec4(glm::round(glm::log2(glm::vec3(gi.emissionRoughness) + 1.0f) * 16.0f), std::round(gi.emissionRoughness.a * 32.0f)));
+        materialHash.Add(q(gi.layer));
+        materialHash.Add(gi.misc.x);
         materialHash.Add(gi.ids);
         materialHash.Add(gi.textures);
         materialHash.Add(gi.surface);
@@ -1184,9 +1292,10 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     // ---- Static detection: compare against the snapshot taken when accumulation started ----------
     const float aspect = static_cast<float>(outputWidth) / static_cast<float>(outputHeight);
     const glm::mat4 viewProj = camera.Projection(aspect) * camera.View();
-    Hasher settingsHash;
+    // ---- What changed since the history started: every reason is named, counted and (MAGE_PT_RESET_LOG) logged ---------
+    Hasher sunHash, settingsHash, weatherHash;
     // The sun drifts continuously with the day clock: quantize (~1 degree), and ignore it once it is well below the horizon.
-    settingsHash.Add(lighting.sunDirection.y < -0.2f ? glm::vec3(0.0f) : glm::round(lighting.sunDirection * 57.0f));
+    sunHash.Add(lighting.sunDirection.y < -0.2f ? glm::vec3(0.0f) : glm::round(lighting.sunDirection * 57.0f));
     settingsHash.Add(settings.maxBounces);
     settingsHash.Add(settings.samplesPerPixel);
     settingsHash.Add(settings.lightSampling);
@@ -1194,45 +1303,74 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     settingsHash.Add(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples));
     settingsHash.Add(settings.fireflyClamp);
     settingsHash.Add(settings.sunAngularDiameterDeg);
-    settingsHash.Add(settings.sunIntensity);
+    settingsHash.Add(std::round(settings.sunIntensity * 20.0f)); // sun, haze and night sky drift with the weather: quantized
     settingsHash.Add(settings.rayleighScale);
-    settingsHash.Add(settings.hazeDensity);
+    settingsHash.Add(std::round(settings.hazeDensity * 0.5f));
     settingsHash.Add(settings.mieAnisotropy);
     settingsHash.Add(settings.ozoneScale);
     settingsHash.Add(settings.groundAlbedo);
     settingsHash.Add(settings.groundAltitudeKm);
-    settingsHash.Add(settings.nightSkyLuminance);
+    settingsHash.Add(std::round(settings.nightSkyLuminance * 100.0f));
     settingsHash.Add(settings.depthOfField);
     settingsHash.Add(settings.fStop);
     settingsHash.Add(settings.focusDistance);
     const EnvRenderSettings* env = s.environment;
-    if (env) { // weather changes restart accumulation (quantized so slow drifts do not every frame)
-        settingsHash.Add(std::round(env->cloudCover * 50.0f));
-        settingsHash.Add(std::round(env->cloudDarkness * 20.0f));
-        settingsHash.Add(std::round(env->lightning * 20.0f));
-        settingsHash.Add(static_cast<float>(env->fieldVersion / 50));
+    if (env) { // quantized so slow drifts do not count every frame
+        weatherHash.Add(std::round(env->cloudCover * 50.0f));
+        weatherHash.Add(std::round(env->cloudDarkness * 20.0f));
+        weatherHash.Add(std::round(env->lightning * 20.0f));
+        weatherHash.Add(static_cast<float>(env->fieldVersion / 50));
     }
 
     const float tol = std::max(settings.staticTolerance, 0.0f);
     const bool cameraStatic = glm::all(glm::lessThanEqual(glm::abs(camera.position - s.baselineCamPos), glm::vec3(tol))) &&
                               glm::all(glm::lessThanEqual(glm::abs(camera.target - s.baselineCamTarget), glm::vec3(tol))) &&
                               camera.fovDegrees == s.baselineFov && aspect == s.baselineAspect;
-    bool sceneStatic = count == s.baselineModels.size() && materialHash.h == s.baselineMaterialHash &&
-                       settingsHash.h == s.baselineSettingsHash;
-    for (uint32_t i = 0; sceneStatic && i < count; ++i) sceneStatic = NearlyEqual(s.currentModels[i], s.baselineModels[i], tol);
+    uint32_t changed = 0;
+    if (!cameraStatic) changed |= 1u << PathTracerStats::kChangeCamera;
+    if (count != s.baselineModels.size()) changed |= 1u << PathTracerStats::kChangeInstanceCount;
+    else
+        for (uint32_t i = 0; i < count; ++i)
+            if (!NearlyEqual(s.currentModels[i], s.baselineModels[i], tol)) { changed |= 1u << PathTracerStats::kChangeObjectMoved; break; }
+    if (materialHash.h != s.baselineMaterialHash) changed |= 1u << PathTracerStats::kChangeMaterial;
+    if (sunHash.h != s.baselineSunHash) changed |= 1u << PathTracerStats::kChangeSun;
+    if (settingsHash.h != s.baselineSettingsHash) changed |= 1u << PathTracerStats::kChangeSettings;
+    if (weatherHash.h != s.baselineWeatherHash) changed |= 1u << PathTracerStats::kChangeWeather;
 
-    const bool reset = s.resetRequested || s.frameIndex == 0;
-    // MAGE_PT_FORCE_MOVING=1 runs the moving-scene denoiser path on a still camera, to compare it against a converged reference.
+    // Hard resets (the whole history is dropped) happen only for these.
+    const char* resetReason = nullptr;
+    if (s.frameIndex == 0) resetReason = "first frame";
+    else if (s.resetRequested) resetReason = "requested (resize or ResetAccumulation)";
+    else {
+        const glm::vec3 now = glm::normalize(camera.target - camera.position), before = glm::normalize(s.lastCamTarget - s.lastCamPos);
+        if (glm::length(camera.position - s.lastCamPos) > 6.0f || glm::dot(now, before) < 0.7f) resetReason = "camera cut";
+    }
+    s.lastCamPos = camera.position;
+    s.lastCamTarget = camera.target;
+    const bool reset = resetReason != nullptr;
+    // "Still" (long unvalidated accumulation) needs nothing at all to have changed; otherwise pixels are validated one by one.
     const bool isStatic = !reset && EnvInt("MAGE_PT_FORCE_MOVING", 0) == 0 &&
-                          (EnvInt("MAGE_PT_FORCE_STATIC", 0) != 0 || (cameraStatic && sceneStatic)); // FORCE_STATIC: reference captures
+                          (EnvInt("MAGE_PT_FORCE_STATIC", 0) != 0 || changed == 0); // FORCE_STATIC: reference captures
+    static const int resetLog = EnvInt("MAGE_PT_RESET_LOG", 0);
+    if (reset) {
+        ++s.stats.hardResets;
+        if (resetLog > 0) Log::Info("PT history reset at frame {}: {}", s.frameIndex, resetReason);
+    }
     if (!isStatic) {
         if (!reset) {
+            std::string why;
+            static const char* names[PathTracerStats::kChangeKinds] = {"camera", "instance count", "object moved", "material/emission", "sun", "settings", "weather"};
+            for (int k = 0; k < PathTracerStats::kChangeKinds; ++k)
+                if (changed & (1u << k)) { ++s.stats.stillBreaks[k]; why += why.empty() ? names[k] : std::string(", ") + names[k]; }
             if (!cameraStatic) ++s.stats.cameraChanges;
-            if (!sceneStatic) ++s.stats.sceneChanges;
+            if (changed & ~1u) ++s.stats.sceneChanges;
+            if (resetLog > 1 && !why.empty()) Log::Info("PT frame {}: not still ({})", s.frameIndex, why);
         }
         s.baselineModels = s.currentModels;
         s.baselineMaterialHash = materialHash.h;
+        s.baselineSunHash = sunHash.h;
         s.baselineSettingsHash = settingsHash.h;
+        s.baselineWeatherHash = weatherHash.h;
         s.baselineCamPos = camera.position;
         s.baselineCamTarget = camera.target;
         s.baselineFov = camera.fovDegrees;
@@ -1260,9 +1398,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     ubo.camera = glm::vec4(settings.exposureCompensation, settings.manualEV100, std::clamp(settings.bloomIntensity, 0.0f, 1.0f), apertureRadius);
     const glm::vec3 nightTint(0.6f, 0.75f, 1.0f);
     ubo.night = glm::vec4(nightTint / Luminance(nightTint) * (settings.nightSkyLuminance / kRadianceToLuminance), settings.fireflyClamp);
-    const bool animated = skinnedHash.h != s.lastSkinnedHash; // poses are handled per pixel (temporal.comp), not by dropping all history
-    s.lastSkinnedHash = skinnedHash.h;
-    const uint32_t flags = (animated && EnvInt("MAGE_PT_FORCE_STATIC", 0) == 0 ? kFlagAnimated : 0u) | (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (EnvInt("MAGE_PT_ACCUMULATE", settings.accumulate ? 1 : 0) != 0 ? kFlagAccumulate : 0u) |
+    const uint32_t flags = (cameraStatic || EnvInt("MAGE_PT_FORCE_STATIC", 0) != 0 ? kFlagCameraStill : 0u) | (EnvInt("MAGE_PT_SHOW_HISTORY", 0) != 0 ? 32u : 0u) | (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (EnvInt("MAGE_PT_ACCUMULATE", settings.accumulate ? 1 : 0) != 0 ? kFlagAccumulate : 0u) |
                            (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples), 1, 8)) << 8) |
                            (EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0) != 0 ? 65536u : 0u);
     ubo.params0 = glm::uvec4(s.frameIndex, static_cast<uint32_t>(std::clamp(settings.maxBounces, 0, 16)),
