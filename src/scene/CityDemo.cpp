@@ -210,6 +210,8 @@ void CityDemo::DestroyStatic(Engine& engine) {
     m_lenses.clear();
     m_emissiveStatic.clear();
     m_wetStatic.clear();
+    m_detail.clear();
+    m_detailCursor = m_detailHidden = 0;
     m_cityAudio.Shutdown(engine.GetAudio());
 }
 
@@ -224,6 +226,25 @@ void CityDemo::CreateTextures(Engine& engine) {
         CityTextureImage img = MakeCityTexture(static_cast<CityTexture>(i));
         m_textures[i][0] = library.Add(base, img.size, img.size, std::move(img.baseColor), true);
         m_textures[i][1] = library.Add(normal, img.size, img.size, std::move(img.normal), false);
+    }
+}
+
+void CityDemo::UpdateDetailLod(Engine& engine) {
+    if (m_detail.empty()) return;
+    Registry& reg = engine.GetRegistry();
+    const glm::vec3 eye = engine.GetCamera().position;
+    // A bounded number per frame keeps the cost flat; the whole list is revisited within a few frames.
+    const size_t budget = std::min<size_t>(m_detail.size(), 192);
+    for (size_t n = 0; n < budget; ++n) {
+        const DetailItem& d = m_detail[m_detailCursor];
+        m_detailCursor = (m_detailCursor + 1) % m_detail.size();
+        MeshComponent* mc = reg.TryGet<MeshComponent>(d.entity);
+        if (!mc) continue;
+        const float distance = glm::distance(eye, glm::clamp(eye, d.min, d.max));
+        const bool visible = distance < (mc->visible ? d.range + 20.0f : d.range);   // hysteresis
+        if (visible == mc->visible) continue;
+        mc->visible = visible;
+        if (visible) --m_detailHidden; else ++m_detailHidden;
     }
 }
 
@@ -250,6 +271,9 @@ void CityDemo::SpawnStatic(Engine& engine) {
                 const Entity e = engine.SpawnPrimitive(d);
                 if (e == NullEntity) continue;
                 m_static.push_back(e);
+                const float range = m.material == MaterialClass::Marking ? 260.0f : m.material == MaterialClass::Wood ? 180.0f
+                                  : m.material == MaterialClass::Metal ? 240.0f : m.material == MaterialClass::Foliage ? 450.0f : 0.0f;
+                if (range > 0.0f && m_options.detailLod) m_detail.push_back({e, m.boundsMin, m.boundsMax, range});
                 if (p.texture >= 0)
                     if (MeshComponent* mc = reg.TryGet<MeshComponent>(e)) {
                         mc->baseColorTexture = m_textures[p.texture][0];
@@ -833,6 +857,7 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
     SyncEnvironment(engine);
     SyncAgents(engine);
     SyncSignals(engine);
+    UpdateDetailLod(engine);
     SyncAudio(engine, dt);
 }
 
@@ -883,9 +908,9 @@ std::string CityDemo::SummaryLine() const {
     const CityWorldStats& s = m_world->Stats();
     const CityAudioStats& a = m_cityAudio.Stats();
     return std::format("City: {} vehicles + {} pedestrians loaded, {} spawned / {} despawned, sim step {:.2f} ms, {} static entities, clock {:.2f} h; "
-                       "audio: {} tyre loops, {} footsteps, {} horns, {} brake squeals",
+                       "audio: {} tyre loops, {} footsteps, {} horns, {} brake squeals; detail LOD: {} of {} hidden",
                        s.vehicleEntities, s.pedEntities, s.spawned, s.despawned, m_sim->LastStep().totalUs / 1000.0, m_static.size(), m_sim->ClockHours(),
-                       a.tyreEmitters, a.footsteps, a.horns, a.squeals);
+                       a.tyreEmitters, a.footsteps, a.horns, a.squeals, m_detailHidden, m_detail.size());
 }
 
 // ------------------------------------------------------------------------------------------------ UI

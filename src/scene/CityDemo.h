@@ -47,6 +47,7 @@ public:
         float playerStartX = 0.0f, playerStartZ = 0.0f;
         bool soak = false;             // --city-soak: endless mode / weather / clock / renderer / rebuild cycling with memory logging
         std::string soakCsv;
+    bool detailLod = true;         // hide small static detail far from the camera (--city-no-lod)
     bool postEffects = true;       // bloom + ambient occlusion on the Vulkan display path (--city-no-post)
     bool hideStats = false;        // --city-clean: no statistics overlay (recordings)
     double soakRebuildSeconds = 600.0;   // --city-soak-rebuild <s>
@@ -93,6 +94,11 @@ private:
     bool BuildCity(Engine& engine, const city::CityDesc& desc, const city::DistrictDesc& district, bool keepCamera);
     void DestroyStatic(Engine& engine);
     void SpawnStatic(Engine& engine);
+    void UpdateDetailLod(Engine& engine);
+    // Static detail that can be hidden with distance. Meshes stay resident: this is visibility LOD, not asset streaming.
+    struct DetailItem { Entity entity = NullEntity; glm::vec3 min{0.0f}, max{0.0f}; float range = 0.0f; };
+    std::vector<DetailItem> m_detail;
+    size_t m_detailCursor = 0, m_detailHidden = 0;
     void CreateTextures(Engine& engine);
     void SpawnSignals(Engine& engine);
     void SpawnLineup(Engine& engine);
