@@ -87,7 +87,7 @@ bool PlayClip(AnimatorComponent& a, const Rig& rig, int clip, float fade, bool l
     }
     if (fade > 0.0f && std::isfinite(fade)) {
         // Interrupting a fade freezes the blended pose and fades from there, so nothing pops.
-        a.fromSnapshot = a.captureSnapshot = a.fadeTime < a.fadeDuration;
+        a.fromSnapshot = a.captureSnapshot = a.fadeTime < a.fadeDuration || a.blendWeight > 0.0f;
         a.prevClip = a.clip;
         a.prevTime = a.time;
         a.prevSpeed = a.playing ? a.speed : 0.0f;
@@ -99,6 +99,8 @@ bool PlayClip(AnimatorComponent& a, const Rig& rig, int clip, float fade, bool l
         a.prevClip = -1;
         a.fromSnapshot = a.captureSnapshot = false;
     }
+    a.blendClip = -1;
+    a.blendWeight = 0.0f;
     a.clip = clip;
     a.speed = speed;
     a.time = speed < 0.0f ? rig.clips[static_cast<size_t>(clip)].duration : 0.0f;
@@ -127,8 +129,13 @@ bool Advance(float& time, float duration, float delta, bool loop) {
 }
 
 bool SameInputs(const AnimatorComponent& a, const AnimatorComponent& b) {
-    return a.clip == b.clip && a.time == b.time && a.inPlace == b.inPlace && a.fadeTime == b.fadeTime && a.fadeDuration == b.fadeDuration &&
-           a.prevClip == b.prevClip && a.prevTime == b.prevTime && a.fromSnapshot == b.fromSnapshot;
+    return !a.physicalBones && !b.physicalBones && a.clip == b.clip && a.time == b.time && a.inPlace == b.inPlace && a.fadeTime == b.fadeTime && a.fadeDuration == b.fadeDuration &&
+           a.blendClip == b.blendClip && a.blendWeight == b.blendWeight &&
+           a.layerClip == b.layerClip && a.layerTime == b.layerTime && a.layerRoot == b.layerRoot &&
+           a.layerWeight == b.layerWeight && a.layerAdditive == b.layerAdditive &&
+           a.pelvisJoint == b.pelvisJoint && a.pelvisDrop == b.pelvisDrop && a.lookJoint == b.lookJoint && a.lookYaw == b.lookYaw && a.leanJoint == b.leanJoint && a.leanRoll == b.leanRoll &&
+           a.feet[0].weight == 0.0f && a.feet[1].weight == 0.0f && b.feet[0].weight == 0.0f && b.feet[1].weight == 0.0f &&
+           a.extractRootMotion == b.extractRootMotion && a.prevClip == b.prevClip && a.prevTime == b.prevTime && a.fromSnapshot == b.fromSnapshot;
 }
 
 } // namespace
@@ -136,6 +143,7 @@ bool SameInputs(const AnimatorComponent& a, const AnimatorComponent& b) {
 void AnimationSystem::Update(Registry& registry, const AssetManager& assets, const MeshLibrary& meshes, float dt) {
     ++m_frame;
     m_jobs.clear();
+    m_events.clear();
     registry.Each<AnimatorComponent, ModelComponent>([&](Entity e, AnimatorComponent& a, ModelComponent& mc) {
         const Model* model = assets.GetModel(mc.model);
         if (!model || model->rig.Empty()) return;
@@ -153,13 +161,23 @@ void AnimationSystem::Update(Registry& registry, const AssetManager& assets, con
         Instance& inst = *slot;
         inst.touched = m_frame;
         if (a.captureSnapshot) {
-            inst.snapshot = inst.pose;
+            inst.snapshot = inst.basePose.empty() ? inst.pose : inst.basePose;
             a.captureSnapshot = false;
         }
         if (a.clip >= static_cast<int>(rig.clips.size())) a.clip = -1;
         if (a.prevClip >= static_cast<int>(rig.clips.size())) a.prevClip = -1;
-        if (a.clip >= 0 && a.playing)
-            a.playing = Advance(a.time, rig.clips[static_cast<size_t>(a.clip)].duration, dt * a.speed, a.loop);
+        a.rootMotionDelta = glm::vec3(0.0f);
+        if (a.clip >= 0 && a.playing) {
+            const auto& clip = rig.clips[static_cast<size_t>(a.clip)];
+            const float from = a.time, to = from + dt * a.speed;
+            for (const auto& marker : clip.markers)
+                if (CrossedAnimationMarker(marker.seconds, from, to, clip.duration, a.loop))
+                    m_events.push_back({e, a.clip, marker.name});
+            if (a.extractRootMotion) a.rootMotionDelta = RootMotionDelta(rig, clip, from, to, a.loop);
+            a.playing = Advance(a.time, clip.duration, dt * a.speed, a.loop);
+        }
+        if (a.layerClip >= 0 && a.layerClip < static_cast<int>(rig.clips.size()) && a.layerWeight > 0.0f)
+            Advance(a.layerTime, rig.clips[static_cast<size_t>(a.layerClip)].duration, dt, true);
         if (a.fadeTime < a.fadeDuration) {
             a.fadeTime += dt;
             if (a.prevClip >= 0 && !a.fromSnapshot)
@@ -171,6 +189,7 @@ void AnimationSystem::Update(Registry& registry, const AssetManager& assets, con
             }
         }
         if (!mc.visible || (inst.valid && SameInputs(inst.evaluated, a))) return;
+        if (inst.valid && !a.fromSnapshot && a.fadeDuration <= 0.0f && (m_frame + e) % std::max(1u, a.evaluateEvery) != 0) return;
         m_jobs.push_back({&inst, model, a});
     });
     // Entities that were destroyed or lost their animator.
@@ -183,8 +202,15 @@ void AnimationSystem::Evaluate(const Job& job, const MeshLibrary& meshes) {
     Instance& inst = *job.instance;
     const Rig& rig = job.model->rig;
     const AnimatorComponent& a = job.animator;
-    if (a.clip >= 0) SamplePose(rig, rig.clips[static_cast<size_t>(a.clip)], a.time, a.inPlace, inst.pose);
+    if (a.clip >= 0) SamplePose(rig, rig.clips[static_cast<size_t>(a.clip)], a.time, a.inPlace || a.extractRootMotion, inst.pose);
     else inst.pose = rig.RestPose();
+    if (a.clip >= 0 && a.blendClip >= 0 && a.blendClip < static_cast<int>(rig.clips.size()) && a.blendWeight > 0.0f) {
+        const auto& primary = rig.clips[static_cast<size_t>(a.clip)];
+        const auto& secondary = rig.clips[static_cast<size_t>(a.blendClip)];
+        const float phase = primary.duration > 0.0f ? a.time / primary.duration : 0.0f;
+        SamplePose(rig, secondary, phase * secondary.duration, a.inPlace || a.extractRootMotion, inst.overlay);
+        BlendPoses(inst.pose, inst.overlay, std::clamp(a.blendWeight, 0.0f, 1.0f), inst.pose);
+    }
     if (a.fadeTime < a.fadeDuration) {
         const float t = a.fadeTime / a.fadeDuration;
         const Pose* from = &inst.snapshot;
@@ -195,7 +221,43 @@ void AnimationSystem::Evaluate(const Job& job, const MeshLibrary& meshes) {
         }
         BlendPoses(*from, inst.pose, t * t * (3.0f - 2.0f * t), inst.pose);
     }
-    ComputeGlobals(rig, inst.pose, inst.globals);
+    inst.basePose = inst.pose;
+    if (a.layerClip >= 0 && a.layerClip < static_cast<int>(rig.clips.size()) && a.layerWeight > 0.0f) {
+        SamplePose(rig, rig.clips[static_cast<size_t>(a.layerClip)], a.layerTime, true, inst.overlay);
+        ApplyPoseLayer(rig, inst.pose, inst.overlay, std::clamp(a.layerWeight, 0.0f, 1.0f), a.layerRoot, a.layerAdditive);
+    }
+    const auto offsetJoint = [&](int node, float angle, glm::vec3 axis) {
+        if (node >= 0 && node < static_cast<int>(inst.pose.size()) && std::isfinite(angle))
+            inst.pose[node].rotation = glm::normalize(inst.pose[node].rotation * glm::angleAxis(angle, axis));
+    };
+    offsetJoint(a.lookJoint, a.lookYaw, {0,1,0});
+    offsetJoint(a.leanJoint, a.leanRoll, {0,0,1});
+    if (a.pelvisJoint >= 0 && a.pelvisJoint < static_cast<int>(inst.pose.size()) && a.pelvisDrop > 0.0f) {
+        glm::mat4 parent(1.0f);
+        for (int n = rig.nodes[a.pelvisJoint].parent; n >= 0; n = rig.nodes[n].parent)
+            parent = inst.pose[n].Matrix() * parent;
+        const glm::mat3 basis(parent);
+        if (std::abs(glm::determinant(basis)) > 1e-12f)
+            inst.pose[a.pelvisJoint].translation += glm::inverse(basis) * glm::vec3(0, -a.pelvisDrop, 0);
+    }
+    for (const auto& foot : a.feet)
+        if (foot.weight > 0.0f) SolveFootIK(rig, inst.pose, foot.hip, foot.knee, foot.foot, foot.position, foot.normal, foot.weight);
+    if (a.physicalBones && a.physicalWeight > 0.0f) {
+        inst.globals.resize(inst.pose.size());
+        for (size_t i = 0; i < inst.pose.size(); ++i) {
+            const int parentIndex = rig.nodes[i].parent;
+            const glm::mat4 parent = parentIndex >= 0 ? inst.globals[parentIndex] : glm::mat4(1.0f);
+            for (const auto& bone : *a.physicalBones) {
+                if (bone.node != static_cast<int>(i)) continue;
+                const auto target = JointPose::FromMatrix(glm::inverse(parent) * bone.model);
+                auto& joint = inst.pose[i];
+                joint.translation = glm::mix(joint.translation, target.translation, a.physicalWeight);
+                joint.rotation = glm::slerp(joint.rotation, target.rotation, a.physicalWeight);
+                break;
+            }
+            inst.globals[i] = parent * inst.pose[i].Matrix();
+        }
+    } else ComputeGlobals(rig, inst.pose, inst.globals);
     bool first = true;
     for (size_t i = 0; i < job.model->parts.size(); ++i) {
         const Model::Part& part = job.model->parts[i];

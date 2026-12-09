@@ -54,11 +54,17 @@ struct AnimationTrack {
     AnimationKeys<glm::quat> rotation;
 };
 
+struct AnimationMarker {
+    float seconds = 0.0f;
+    std::string name;
+};
+
 struct AnimationClip {
     std::string name;
     float duration = 0.0f;
     int motionNode = -1; // topmost node whose translation moves (usually the hips)
     std::vector<AnimationTrack> tracks;
+    std::vector<AnimationMarker> markers;
 };
 
 struct Rig {
@@ -77,6 +83,13 @@ struct Rig {
 MAGE_API void SamplePose(const Rig& rig, const AnimationClip& clip, float time, bool inPlace, Pose& out);
 MAGE_API void BlendPoses(const Pose& a, const Pose& b, float t, Pose& out); // out may alias a or b
 MAGE_API void ComputeGlobals(const Rig& rig, const Pose& pose, std::vector<glm::mat4>& out);
+
+// Horizontal model-space displacement. A looping end time may span several cycles.
+MAGE_API glm::vec3 RootMotionDelta(const Rig& rig, const AnimationClip& clip, float from, float to, bool loop);
+MAGE_API bool CrossedAnimationMarker(float marker, float from, float to, float duration, bool loop);
+MAGE_API void ApplyPoseLayer(const Rig& rig, Pose& base, const Pose& layer, float weight, int subtree, bool additive);
+MAGE_API bool SolveFootIK(const Rig& rig, Pose& pose, int hip, int knee, int foot,
+                          glm::vec3 target, glm::vec3 groundNormal, float weight);
 
 // Skins into model space. 'bind' and 'influences' have one entry per vertex.
 MAGE_API void SkinMesh(const Skin& skin, const std::vector<glm::mat4>& globals, const std::vector<Vertex>& bind,

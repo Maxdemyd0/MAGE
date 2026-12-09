@@ -19,6 +19,7 @@ public:
     static constexpr const char* kVehicleScript = "GameScripts.TestVehicleScript";
     static constexpr const char* kPlayerScript = "GameScripts.PlayerScript";
     static constexpr const char* kPedestrianScript = "GameScripts.PedestrianScript";
+    bool nativePlayer = false; // city supplies GameplayDriver and owns its input
     bool startOnFoot = false; // set before Build
     bool environmentDemo = false; // the world comes from the demo sectors: no test ground, ramps or props
     int pedestrians = 0;      // spawned around the plaza once its navigation mesh is ready

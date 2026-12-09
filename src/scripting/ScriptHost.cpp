@@ -210,6 +210,38 @@ void Native_SetCharacterOptions(uint32_t entity, float jumpSpeed, float knockdow
         if (autoAnimate >= 0) c->autoAnimate = autoAnimate != 0;
     }
 }
+int32_t Native_Crouch(uint32_t entity, int32_t request) {
+    auto* c = s_engine->GetRegistry().TryGet<CharacterComponent>(entity);
+    if (!c) return 0;
+    if (request >= 0) c->crouchRequested = request != 0;
+    return c->crouched ? 1 : 0;
+}
+void Native_GetGamepadStick(int32_t right, float* x, float* y) {
+    const glm::vec2 stick = s_engine->GetInput().GamepadStick(right != 0);
+    *x = stick.x;
+    *y = stick.y;
+}
+int32_t Native_IsGamepadButton(int32_t button, int32_t pressed) {
+    return pressed ? s_engine->GetInput().IsGamepadPressed(button) : s_engine->GetInput().IsGamepadDown(button);
+}
+int32_t Native_ApplyImpulse(uint32_t entity, const NVec3* impulse) {
+    const auto* body = s_engine->GetRegistry().TryGet<RigidBodyComponent>(entity);
+    if (!impulse || !body || body->motion != BodyMotion::Dynamic) return 0;
+    const auto v = ToGlm(*impulse);
+    if (glm::any(glm::isnan(v)) || glm::any(glm::isinf(v))) return 0;
+    s_engine->GetPhysics().AddImpulse(body->body, v);
+    return 1;
+}
+int32_t Native_DriverState(uint32_t entity, uint32_t* vehicle) {
+    const auto* c = s_engine->GetRegistry().TryGet<CharacterComponent>(entity);
+    *vehicle = c ? c->interactionVehicle : NullEntity;
+    return c ? static_cast<int32_t>(c->driverPhase) : 0;
+}
+float Native_CameraFov(float degrees) {
+    auto& camera = s_engine->GetCamera();
+    if (degrees > 0.0f) camera.fovDegrees = std::clamp(degrees, 30.0f, 105.0f);
+    return camera.fovDegrees;
+}
 void Native_KnockDown(uint32_t entity, const NVec3* velocity, float seconds) {
     s_engine->KnockDown(entity, velocity ? ToGlm(*velocity) : glm::vec3(0.0f), seconds);
 }
@@ -495,6 +527,12 @@ bool ScriptHost::Init(Engine& engine, const std::filesystem::path& scriptDirecto
     bindings.SetSurface = &Native_SetSurface;
     bindings.AttachSound = &Native_AttachSound;
     bindings.SetListener = &Native_SetListener;
+    bindings.Crouch = &Native_Crouch;
+    bindings.GetGamepadStick = &Native_GetGamepadStick;
+    bindings.IsGamepadButton = &Native_IsGamepadButton;
+    bindings.ApplyImpulse = &Native_ApplyImpulse;
+    bindings.CameraFov = &Native_CameraFov;
+    bindings.DriverState = &Native_DriverState;
 
     m_callbacks = {};
     const int32_t initResult = managedInit(&bindings, &m_callbacks);
@@ -507,6 +545,14 @@ bool ScriptHost::Init(Engine& engine, const std::filesystem::path& scriptDirecto
     Log::Info(".NET scripting ready (hostfxr: {})", Narrow(hostfxrPath));
     return true;
 #endif
+}
+
+void ScriptHost::CollisionEnter(Entity entity, Entity other, float approachSpeed) {
+    if (m_ready && m_instanceCount > 0 && m_callbacks.OnCollisionEnter) m_callbacks.OnCollisionEnter(entity, other, approachSpeed);
+}
+
+void ScriptHost::AnimationMarker(Entity entity, const char* marker) {
+    if (m_ready && m_instanceCount > 0 && m_callbacks.OnAnimationMarker) m_callbacks.OnAnimationMarker(entity, marker);
 }
 
 void ScriptHost::Shutdown() {

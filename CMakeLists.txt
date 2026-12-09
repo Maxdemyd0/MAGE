@@ -75,6 +75,8 @@ set(MAGE_ENGINE_SOURCES
     src/streaming/SectorStreamer.h  src/streaming/SectorStreamer.cpp
     src/scripting/InteropTypes.h
     src/scripting/ScriptHost.h      src/scripting/ScriptHost.cpp
+    src/gameplay/GameplayDriver.h   src/gameplay/GameplayDriver.cpp
+    src/scene/GameplayGround.h      src/scene/GameplayGround.cpp
     src/scene/Testbed.h             src/scene/Testbed.cpp
     src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
     src/scene/CityDemo.h            src/scene/CityDemo.cpp  src/scene/CityDemoEditor.cpp
@@ -205,6 +207,20 @@ if(BUILD_TESTING)
     add_test(NAME animation COMMAND MAGE_AnimationTests)
     mage_add_executable(MAGE_CharacterTests tests/CharacterTests.cpp)
     add_test(NAME character COMMAND MAGE_CharacterTests)
+    mage_add_executable(MAGE_GameplayTests tests/GameplayTests.cpp)
+    add_test(NAME gameplay COMMAND MAGE_GameplayTests)
+    add_test(NAME gameplay_city_gl COMMAND MAGE_Runtime --city-gameplay-check --city-vehicles 28 --city-peds 30 --gl --raster --background --no-scripts --quit-after 45)
+    set_tests_properties(gameplay_city_gl PROPERTIES WORKING_DIRECTORY "${MAGE_BIN_DIR}" TIMEOUT 120)
+    if(MAGE_HAS_VULKAN_RT)
+        add_test(NAME gameplay_city_vk COMMAND MAGE_Runtime --city-gameplay-check --city-vehicles 28 --city-peds 30 --vulkan --raster --background --no-scripts --quit-after 45)
+        set_tests_properties(gameplay_city_vk PROPERTIES WORKING_DIRECTORY "${MAGE_BIN_DIR}" TIMEOUT 120)
+    endif()
+    add_test(NAME gameplay_runtime COMMAND MAGE_Runtime --gameplay-check --gl --raster --background --no-scripts --quit-after 35)
+    set_tests_properties(gameplay_runtime PROPERTIES WORKING_DIRECTORY "${MAGE_BIN_DIR}" TIMEOUT 90)
+    if(MAGE_HAS_DOTNET)
+        add_test(NAME gameplay_csharp COMMAND MAGE_Runtime --gameplay-check --gl --raster --background --quit-after 35)
+        set_tests_properties(gameplay_csharp PROPERTIES WORKING_DIRECTORY "${MAGE_BIN_DIR}" TIMEOUT 90)
+    endif()
     mage_add_executable(MAGE_NavTests tests/NavTests.cpp)
     add_test(NAME navigation COMMAND MAGE_NavTests)
     mage_add_executable(MAGE_AudioTests tests/AudioTests.cpp)
@@ -218,13 +234,13 @@ if(BUILD_TESTING)
     # The real runtime through the Vulkan display path (falls back to OpenGL on machines without Vulkan); writes a scene screenshot.
     add_test(NAME vulkan_display_smoke COMMAND MAGE_Runtime --vulkan --raster --background --no-scripts --no-streaming --quit-after 4
              --screenshot ${CMAKE_BINARY_DIR}/vulkan_display_smoke.bmp)
-    set_tests_properties(vulkan_display_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
+    set_tests_properties(vulkan_display_smoke PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "Screenshot saved")
     add_test(NAME vulkan_editor_smoke COMMAND MAGE_Editor --vulkan --background --quit-after 4 --screenshot ${CMAKE_BINARY_DIR}/vulkan_editor_smoke.bmp)
-    set_tests_properties(vulkan_editor_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
+    set_tests_properties(vulkan_editor_smoke PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "Screenshot saved")
     # Path tracing (when the GPU has ray queries) shown through the Vulkan display path.
     add_test(NAME vulkan_pt_smoke COMMAND MAGE_Runtime --vulkan --background --no-scripts --no-streaming --weather rain --quit-after 5
              --screenshot ${CMAKE_BINARY_DIR}/vulkan_pt_smoke.bmp)
-    set_tests_properties(vulkan_pt_smoke PROPERTIES PASS_REGULAR_EXPRESSION "Screenshot saved")
+    set_tests_properties(vulkan_pt_smoke PROPERTIES TIMEOUT 75 PASS_REGULAR_EXPRESSION "Screenshot saved")
 endif()
 
 # -----------------------------------------------------------------------------

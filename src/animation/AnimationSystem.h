@@ -31,7 +31,7 @@ public:
         AABB bounds;
 
         // Internal evaluation state.
-        Pose from, snapshot;
+        Pose from, snapshot, overlay, basePose;
         AnimatorComponent evaluated; // inputs of the current pose, to skip unchanged work
         bool valid = false;
         uint64_t touched = 0;
@@ -42,6 +42,8 @@ public:
     AnimationSystem(const AnimationSystem&) = delete;
     AnimationSystem& operator=(const AnimationSystem&) = delete;
 
+    struct Event { Entity entity; int clip; std::string marker; };
+    const std::vector<Event>& Events() const { return m_events; }
     void Update(Registry& registry, const AssetManager& assets, const MeshLibrary& meshes, float dt);
     const Instance* Get(Entity e) const; // null if the entity is not animated (yet)
     size_t Count() const { return m_instances.size(); }
@@ -58,6 +60,7 @@ private:
     std::unique_ptr<Workers> m_workers;
     std::unordered_map<Entity, std::unique_ptr<Instance>> m_instances;
     std::vector<Job> m_jobs;
+    std::vector<Event> m_events;
     uint64_t m_frame = 0;
     uint64_t m_nextGeometryId = 1;
 };

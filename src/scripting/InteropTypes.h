@@ -11,7 +11,7 @@
 
 namespace mage::interop {
 
-inline constexpr uint32_t kInteropVersion = 6;
+inline constexpr uint32_t kInteropVersion = 7;
 
 struct NVec3 { float x, y, z; };
 struct NQuat { float x, y, z, w; };
@@ -178,6 +178,12 @@ struct NativeBindings {
     FnSetSurface SetSurface;
     FnAttachSound AttachSound;
     FnSetListener SetListener;
+    int32_t (*Crouch)(uint32_t entity, int32_t request);
+    void (*GetGamepadStick)(int32_t right, float* x, float* y);
+    int32_t (*IsGamepadButton)(int32_t button, int32_t pressed);
+    int32_t (*ApplyImpulse)(uint32_t entity, const NVec3* impulse);
+    float (*CameraFov)(float degrees);
+    int32_t (*DriverState)(uint32_t entity, uint32_t* vehicle);
 };
 
 // ---- Managed entry points filled in by C# ScriptEngine.Initialize ----
@@ -187,6 +193,8 @@ struct ManagedCallbacks {
     void (*OnUpdate)(float dt);
     void (*OnFixedUpdate)(float fixedDt);
     void (*Shutdown)();
+    void (*OnCollisionEnter)(uint32_t entity, uint32_t other, float approachSpeed);
+    void (*OnAnimationMarker)(uint32_t entity, const char* marker);
 };
 
 // int Mage.Interop.ScriptEngine.Initialize(NativeBindings*, ManagedCallbacks*)
@@ -200,7 +208,7 @@ static_assert(sizeof(NCharacterState) == 40);
 static_assert(sizeof(NEnvState) == 72);
 static_assert(sizeof(NSurfaceSample) == 32);
 static_assert(sizeof(NWaterSample) == 24);
-static_assert(sizeof(NativeBindings) == 8 + 52 * sizeof(void*));
-static_assert(sizeof(ManagedCallbacks) == 5 * sizeof(void*));
+static_assert(sizeof(NativeBindings) == 8 + 58 * sizeof(void*));
+static_assert(sizeof(ManagedCallbacks) == 7 * sizeof(void*));
 
 } // namespace mage::interop

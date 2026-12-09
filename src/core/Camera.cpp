@@ -115,18 +115,24 @@ void ThirdPersonCameraController::Update(Camera& camera, const Input& input, con
         m_idleMouse = 0.0f;
         m_initialized = true;
     }
-    if (captured || (allowMouse && input.IsMouseDown(GLFW_MOUSE_BUTTON_RIGHT))) {
-        m_yaw = WrapAngle(m_yaw - input.MouseDelta().x * sensitivity);
-        m_pitch = std::clamp(m_pitch + input.MouseDelta().y * sensitivity, -0.9f, 1.3f);
+    const glm::vec2 stick = allowMouse ? input.GamepadStick(true) : glm::vec2(0.0f);
+    const bool mouse = allowMouse && (captured || input.IsMouseDown(GLFW_MOUSE_BUTTON_RIGHT));
+    if (glm::dot(stick, stick) > 0.0f || (mouse && glm::dot(input.MouseDelta(), input.MouseDelta()) > 0.0f)) {
+        m_yaw = WrapAngle(m_yaw - stick.x * dt * 2.7f);
+        m_pitch = std::clamp(m_pitch - stick.y * dt * 2.2f, -0.9f, 1.3f);
+        if (mouse) {
+            m_yaw = WrapAngle(m_yaw - input.MouseDelta().x * sensitivity);
+            m_pitch = std::clamp(m_pitch + input.MouseDelta().y * sensitivity, -0.9f, 1.3f);
+        }
         m_idleMouse = 0.0f;
-    } else {
-        m_idleMouse += dt;
-    }
+    } else m_idleMouse += dt;
     if (allowMouse && input.ScrollDelta() != 0.0f) distance = std::clamp(distance - input.ScrollDelta() * 0.4f, 1.5f, 12.0f);
 
     // Without mouse input, swing behind sideways movement (not when walking towards the camera).
     const glm::vec2 v(velocity.x, velocity.z);
-    if (m_idleMouse > 1.0f && glm::length(v) > 0.5f) {
+    if (m_idleMouse > 1.0f && !firstPerson && recenterOnHeading) {
+        m_yaw = WrapAngle(m_yaw + WrapAngle(heading - m_yaw) * Damp(2.0f, dt));
+    } else if (m_idleMouse > 1.0f && !firstPerson && glm::length(v) > 0.5f) {
         const float off = WrapAngle(std::atan2(v.x, v.y) - m_yaw);
         if (std::abs(off) < 2.6f) m_yaw = WrapAngle(m_yaw + off * Damp(0.9f, dt));
     }
@@ -140,8 +146,11 @@ void ThirdPersonCameraController::Update(Camera& camera, const Input& input, con
     const glm::vec3 forward(std::cos(m_pitch) * std::sin(m_yaw), -std::sin(m_pitch), std::cos(m_pitch) * std::cos(m_yaw));
     const glm::vec3 right(-std::cos(m_yaw), 0.0f, std::sin(m_yaw));
     auto clear = [&](const glm::vec3& from, const glm::vec3& dir, float d) { return clearance ? clearance(from, dir, d) : d; };
-    const glm::vec3 aim = m_pivot + right * clear(m_pivot, right, shoulder);
-    const float allowed = clear(aim, -forward, distance);
+    const float desiredFov = baseFov + speedFov * std::clamp(glm::length(v) / std::max(speedForFullFov, 0.1f), 0.0f, 1.0f);
+    if (controlFov) camera.fovDegrees += (desiredFov - camera.fovDegrees) * Damp(4.0f, dt);
+    const float offset = firstPerson ? 0.0f : shoulder;
+    const glm::vec3 aim = m_pivot + right * clear(m_pivot, right, offset);
+    const float allowed = firstPerson ? 0.0f : clear(aim, -forward, distance);
     // Snap in (never show the inside of a wall), ease out.
     m_current = allowed < m_current ? allowed : m_current + (allowed - m_current) * Damp(6.0f, dt);
     camera.position = aim - forward * m_current;
