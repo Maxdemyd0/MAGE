@@ -472,6 +472,11 @@ void CityDemo::AttachAgent(Engine& engine, Entity e, const CityAgentComponent& a
 }
 
 void CityDemo::DetachAgent(Engine& engine, Entity e) {
+    // CityWorld destroys the entity straight from the registry, so the engine never sees it: release the engine sound here.
+    if (AudioSourceComponent* sound = engine.GetRegistry().TryGet<AudioSourceComponent>(e); sound && sound->emitter) {
+        engine.GetAudio().DestroyEmitter(sound->emitter);
+        sound->emitter = 0;
+    }
     if (auto* parts = engine.GetRegistry().TryGet<CityPartsComponent>(e))
     {
         for (const auto& p : parts->parts) engine.DestroyEntity(p.entity);
@@ -661,9 +666,24 @@ void CityDemo::SubmitLights(Engine& engine, Testbed& testbed) {
 
 void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
     m_soakTime += dt;
+    const double frameMs = engine.GetFrameStats().frameMs;
+    m_soakWorstMs = std::max(m_soakWorstMs, frameMs);
+    if (frameMs > 33.4) ++m_soakSlowFrames;
+    const uint64_t spawned = m_world ? static_cast<uint64_t>(m_world->Stats().spawned) : 0;
+    if (frameMs > 50.0 && m_soakTime > 5.0) {
+        ++m_soakStalls;
+        std::string sections;
+        for (const auto& s : engine.GetProfiler().Samples())
+            if (s.lastMs > 3.0) sections += std::format(" {}={:.1f}", s.name, s.lastMs);
+        Log::Warn("[CityStall {:7.1f} s] frame {:.1f} ms, mode {}, {:.1f} s after mode change, {:.1f} s after rebuild, {:.1f} s after renderer switch, {} agents spawned this frame |{}",
+                  m_soakTime, frameMs, static_cast<int>(m_mode), m_soakTime - m_soakModeAt, m_soakTime - m_soakRebuildAt, m_soakTime - m_soakPtAt,
+                  spawned - std::min(spawned, m_soakSpawned), sections.empty() ? " no profiled section over 3 ms (outside engine sections: driver, OS or present)" : sections);
+    }
+    m_soakSpawned = spawned;
     // mode cycle: showcase -> benchmark route -> explore (the autodrive keys drive the car there) every 60 s
     if (m_soakTime >= m_soakNextMode) {
         m_soakNextMode += 60.0;
+        m_soakModeAt = m_soakTime;
         m_soakModeIndex = (m_soakModeIndex + 1) % 3;
         SetMode(engine, testbed, m_soakModeIndex == 0 ? Mode::Showcase : m_soakModeIndex == 1 ? Mode::Benchmark : Mode::Explore);
     }
@@ -680,12 +700,13 @@ void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
     if (m_soakTime >= m_soakNextPt) {
         m_soakNextPt += 60.0;
         Renderer& r = engine.GetRenderer();
-        if (r.PathTracingAvailable()) { r.pathTracing = !r.pathTracing; ++m_soakPtToggles; }
+        if (r.PathTracingAvailable()) { r.pathTracing = !r.pathTracing; ++m_soakPtToggles; m_soakPtAt = m_soakTime; }
     }
     if (m_soakTime >= m_soakNextRebuild) {
         m_soakNextRebuild += m_options.soakRebuildSeconds;
         m_editorNeedsApply = true;   // full city rebuild (geometry, entities, sim) every 10 minutes
         ++m_soakRebuilds;
+        m_soakRebuildAt = m_soakTime;
     }
     if (m_soakTime >= m_soakNextLog) {
         m_soakNextLog += 10.0;
@@ -698,14 +719,16 @@ void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
                   cs.vehicleEntities, cs.pedEntities, m_lightsSubmitted, fs.fps, static_cast<int>(m_mode), m_soakRain, m_soakRebuilds, m_soakPtToggles, pt ? "path traced" : "raster");
         if (!m_options.soakCsv.empty() && !m_soakCsv) {
             m_soakCsv = std::fopen(m_options.soakCsv.c_str(), "w");
-            if (m_soakCsv) std::fprintf(m_soakCsv, "seconds,private_mb,heap_live_mb,heap_blocks,heap_committed_mb,entities,vehicles,peds,lights,fps,mode,rain,rebuilds,renderer\n");
+            if (m_soakCsv) std::fprintf(m_soakCsv, "seconds,private_mb,heap_live_mb,heap_blocks,heap_committed_mb,entities,vehicles,peds,lights,fps,mode,rain,rebuilds,renderer,worst_frame_ms,frames_over_33ms,stalls_over_50ms\n");
         }
         if (m_soakCsv) {
-            std::fprintf(m_soakCsv, "%.0f,%.2f,%.2f,%zu,%.2f,%zu,%d,%d,%u,%.0f,%d,%.1f,%d,%s\n", m_soakTime, mem.privateBytes / 1048576.0, mem.heapAllocated / 1048576.0, mem.heapBlocks,
+            std::fprintf(m_soakCsv, "%.0f,%.2f,%.2f,%zu,%.2f,%zu,%d,%d,%u,%.0f,%d,%.1f,%d,%s,%.1f,%d,%d\n", m_soakTime, mem.privateBytes / 1048576.0, mem.heapAllocated / 1048576.0, mem.heapBlocks,
                          mem.heapCommitted / 1048576.0, engine.GetRegistry().AliveCount(), cs.vehicleEntities, cs.pedEntities, m_lightsSubmitted, fs.fps, static_cast<int>(m_mode), m_soakRain,
-                         m_soakRebuilds, pt ? "pt" : "raster");
+                         m_soakRebuilds, pt ? "pt" : "raster", m_soakWorstMs, m_soakSlowFrames, m_soakStalls);
             std::fflush(m_soakCsv);
         }
+        m_soakWorstMs = 0.0;
+        m_soakSlowFrames = 0;
     }
 }
 

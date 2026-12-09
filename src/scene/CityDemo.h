@@ -146,6 +146,10 @@ private:
     double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 60.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;
     int m_soakModeIndex = 0, m_soakRebuilds = 0, m_soakPtToggles = 0;
     float m_soakRain = 0.0f;
+    // stall attribution (soak only): frames over 50 ms are logged with what had just happened
+    double m_soakModeAt = 0.0, m_soakRebuildAt = -100.0, m_soakPtAt = -100.0, m_soakWorstMs = 0.0;
+    int m_soakSlowFrames = 0, m_soakStalls = 0;
+    uint64_t m_soakSpawned = 0;
     std::FILE* m_soakCsv = nullptr;
     std::vector<ModelAsset> m_vehicleModels, m_pedModels;
     std::vector<bool> m_vehicleModelBuilt, m_pedModelBuilt;
