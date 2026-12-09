@@ -81,6 +81,7 @@
 int main(int argc, char** argv) {
     mage::EngineConfig config;
     config.title = "MAGE v1 Runtime - Vehicle Testbed";
+    config.vulkanDisplay = true; // the runtime presents through Vulkan (falls back to OpenGL by itself); --gl forces OpenGL
     double quitAfterSeconds = 0.0;
     float sunElevation = -1000.0f; // --sun-elevation <deg>: time of day for tests / screenshots
     int pedestrians = 0;                     // --pedestrians <n>
@@ -159,7 +160,7 @@ int main(int argc, char** argv) {
             i += 6;
         }
         else if (arg == "--open-env-panel") openEnvPanel = true;
-        else if (arg == "--overlay-grass") overlayGrass = true;
+        else if (arg == "--overlay-grass") { overlayGrass = true; config.vulkanDisplay = false; } // the grass overlay is OpenGL only
         else if (arg == "--benchmark" && i + 1 < argc) { benchSeconds = std::atof(argv[++i]); quitAfterSeconds = benchSeconds + 3.0; }
         else if (arg == "--bench-csv" && i + 1 < argc) benchCsv = argv[++i];
         else if (arg == "--bench-label" && i + 1 < argc) benchLabel = argv[++i];

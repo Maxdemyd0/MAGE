@@ -34,7 +34,7 @@ struct SurfaceHit {
     float lightFactor;  // area pdf per unit of light selection probability: 1 / (triangles * triangle area)
     uint lightIndex;    // index into lights[] of the emitter this point belongs to
     bool water;         // water surface (delta dielectric interface)
-    bool animated;      // skinned mesh (marked in gPos.w for the temporal pass)
+    uint instance;      // index into instances[] (written to gPos.w for the temporal pass)
     bool frontFace;     // the ray arrives from the outside (air side) of the surface
     vec3 sigmaA;        // water: absorption (1/m)
     vec3 sigmaS;        // water: scattering (1/m)
@@ -130,7 +130,7 @@ bool TraceClosest(vec3 origin, vec3 dir, out SurfaceHit hit) {
     hit.transmission = inst.layer.w;
     hit.ior = max(inst.misc.x, 1.0);
     hit.water = (inst.ids.z & INSTANCE_WATER) != 0u;
-    hit.animated = Skinned(inst);
+    hit.instance = instanceId;
     hit.sigmaA = vec3(0.0);
     hit.sigmaS = vec3(0.0);
     if (hit.water) { // a smooth dielectric interface: no texture, weather, light or checker handling
@@ -586,6 +586,20 @@ vec3 ClampLum(vec3 c, float maxLum) {
 }
 
 // ---------------------------------------------------------------------------- main
+// Was this surface point not visible last frame (off screen, or something else at its old place)?
+bool Disoccluded(SurfaceHit h) {
+    Instance inst = instances[h.instance];
+    vec4 p4 = vec4(h.position, 1.0);
+    vec3 p = inst.misc.w > 0.5 ? vec3(dot(inst.motion0, p4), dot(inst.motion1, p4), dot(inst.motion2, p4)) : h.position;
+    vec4 clip = ubo.prevViewProj * vec4(p, 1.0);
+    if (clip.w <= 0.0) return true;
+    ivec2 q = ivec2((clip.xy / clip.w * 0.5 + 0.5) * vec2(ImageSize()));
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ImageSize()))) return true;
+    vec4 old = imageLoad(gPos[PreviousIndex()], q);
+    float dist = length(p - ubo.cameraPos.xyz);
+    return old.w <= 0.0 || length(old.xyz - p) > 0.03 * dist + 0.2;
+}
+
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = ImageSize();
@@ -593,7 +607,8 @@ void main() {
 
     uint rng = InitRng(px, ubo.params0.x);
     uint maxBounces = ubo.params0.y;
-    uint spp = max(ubo.params0.z, 1u);
+    uint spp = max(ubo.params0.z & 0xffu, 1u);
+    uint disoccludedSpp = ubo.params0.z >> 8; // paths for pixels that have no history to average with
     float clampLum = ubo.night.w;
     uint cur = CurrentIndex();
 
@@ -650,7 +665,7 @@ void main() {
                     imageStore(gAlbedo, px, vec4(1.0));
                     imageStore(gEmission, px, vec4(0.0));
                     imageStore(gNormal[cur], px, vec4(-dir, 1.0));
-                    imageStore(gPos[cur], px, vec4(origin + dir * pd, 1.0));
+                    imageStore(gPos[cur], px, vec4(origin + dir * pd, 0.5)); // a hit without an instance
                     imageStore(gGuide, px, vec4(-dir, pd));
                 }
                 if (tS < d) {
@@ -703,8 +718,10 @@ void main() {
                     imageStore(gAlbedo, px, vec4(firstAlbedo, 1.0));
                     imageStore(gEmission, px, vec4(h.emission, 0.0));
                     imageStore(gNormal[cur], px, vec4(h.normal, h.roughness));
-                    imageStore(gPos[cur], px, vec4(h.position, h.animated ? 2.0 : 1.0));
+                    imageStore(gPos[cur], px, vec4(h.position, float(h.instance + 1u) + (instances[h.instance].misc.w > 0.5 ? 0.25 : 0.0)));
                     imageStore(gGuide, px, vec4(h.normal, h.t));
+                    // Surfaces that were hidden last frame have no history to average with: give them more paths now.
+                    if ((ubo.params0.w & (FLAG_RESET | FLAG_STATIC)) == 0u && Disoccluded(h)) spp = max(spp, disoccludedSpp);
                 }
             } else if (max(h.emission.r, max(h.emission.g, h.emission.b)) > 0.0) {
                 float w = 1.0;

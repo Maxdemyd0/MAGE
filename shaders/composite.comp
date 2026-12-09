@@ -54,5 +54,11 @@ void main() {
                                                   dist * 0.001, false, true, false);
         color = color * ap.transmittance + ap.luminance;
     }
+    // MAGE_PT_SHOW_HISTORY: red = no history (young pixel), green = long history.
+    if ((ubo.params0.w & 32u) != 0u) {
+        float h = clamp(imageLoad(historyMoments[cur], px).z / 32.0, 0.0, 1.0);
+        color = guide.w < 0.0 ? vec3(0.0) : mix(vec3(0.02, 0.0, 0.0), vec3(0.0, 0.01, 0.0), h);
+        color *= 0.5;
+    }
     imageStore(hdrColor, px, vec4(color, 1.0));
 }

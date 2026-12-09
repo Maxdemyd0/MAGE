@@ -12,7 +12,9 @@ fonts, audio or scans are used or referenced.
 | Palms, broadleaf street trees, park planting | `src/city/CityGeometry.cpp` (procedural) | LGPL-3.0-or-later |
 | Vehicle models (sedan, hatchback, SUV, van, taxi; separate wheels, light parts) | `BuildVehicleModel` (procedural) | LGPL-3.0-or-later |
 | Pedestrian models (7-part articulated figure, variant outfits) and walk pose | `BuildPedestrianModel`, `ComputePedPose` (procedural) | LGPL-3.0-or-later |
-| Sounds referenced by agents (`mage://engine_loop`, `mage://footstep/*`) | Procedural built-in sound bank (`src/audio/SoundBank.cpp`) | LGPL-3.0-or-later |
+| City sounds (engine, tyres, footsteps, ambience, impacts) | Procedural built-in sound bank (`src/audio/SoundBank.cpp`) | LGPL-3.0-or-later |
+| Horn and brake squeal | Synthesized in `src/scene/CityAudio.cpp` | LGPL-3.0-or-later |
+| City textures and normal maps (asphalt, paving, brick, render, wood, sand) | Generated in `src/scene/CityTextures.cpp` | LGPL-3.0-or-later |
 
 Placeholder status: there are no placeholder cube buildings; every building is generated with facade
 windows, parapet/roof detail and an entrance or storefront. These are nevertheless **low-poly

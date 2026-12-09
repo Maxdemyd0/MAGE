@@ -27,16 +27,30 @@ void main() {
     vec3 normal = imageLoad(gNormal[cur], px).xyz;
     float lum = Luminance(illum);
 
-    // Skinned characters animate even in an otherwise still scene: their pixels (and the ones they just left) take the moving path,
-    // and the rest of the image keeps accumulating, with a bounded history so their shadows cannot linger.
-    bool animatedScene = (flags & FLAG_ANIMATED) != 0u;
-    if (animatedScene && (pos.w > 1.5 || imageLoad(gPos[prev], px).w > 1.5)) isStatic = false;
-    float maxHistory = animatedScene ? min(ubo.params1.y, 64.0) : ubo.params1.y;
+    // Per pixel: which surface is this, did it move (object motion), and may the history texel be reused as it is.
+    bool sceneStill = isStatic;
+    vec3 prevP = pos.xyz;       // where this surface point was last frame
+    vec3 prevN = normal;
+    bool movingHere = false;
+    if (pos.w >= 1.0) {
+        Instance inst = instances[uint(pos.w) - 1u];
+        movingHere = inst.misc.w > 0.5;
+        if (movingHere) {
+            vec4 p4 = vec4(pos.xyz, 1.0);
+            prevP = vec3(dot(inst.motion0, p4), dot(inst.motion1, p4), dot(inst.motion2, p4));
+            prevN = normalize(vec3(dot(inst.motion0.xyz, normal), dot(inst.motion1.xyz, normal), dot(inst.motion2.xyz, normal)));
+        }
+    }
+    float prevW = imageLoad(gPos[prev], px).w;
+    bool movedAway = prevW >= 1.0 && fract(prevW) > 0.1; // something that moves covered this pixel last frame
+    isStatic = sceneStill || ((flags & FLAG_CAMERA_STILL) != 0u && !movingHere && !movedAway);
+    // Lighting may change anywhere while anything moves: only a fully still scene keeps a long history.
+    float maxHistory = sceneStill ? ubo.params1.y : min(ubo.params1.y, 32.0);
 
     // Firefly control while the history is short-lived: only a sample far outside its 8 neighbours (same surface orientation) is
     // scaled down. The bound is loose on purpose: with many dark samples a tight clamp removes real light and shifts the exposure.
     // Not applied while static, where accumulation converges without bias.
-    if (!isStatic && pos.w > 0.0) {
+    if (!sceneStill && pos.w > 0.0) {
         float top1 = 0.0, total = 0.0;
         int n = 0;
         for (int dy = -1; dy <= 1; ++dy)
@@ -67,12 +81,12 @@ void main() {
             hm = imageLoad(historyMoments[prev], px);
             hw = 1.0;
         } else if (pos.w > 0.0) {
-            vec4 clip = ubo.prevViewProj * vec4(pos.xyz, 1.0);
+            vec4 clip = ubo.prevViewProj * vec4(prevP, 1.0);
             if (clip.w > 0.0) {
                 vec2 at = (clip.xy / clip.w * 0.5 + 0.5) * vec2(size) - 0.5;
                 ivec2 base = ivec2(floor(at));
                 vec2 f = at - vec2(base);
-                float dist = length(pos.xyz - ubo.cameraPos.xyz);
+                float dist = length(prevP - ubo.cameraPos.xyz);
                 float rough = imageLoad(gNormal[cur], px).a;
                 for (int i = 0; i < 4; ++i) {
                     ivec2 o = ivec2(i & 1, i >> 1);
@@ -81,9 +95,9 @@ void main() {
                     vec4 prevPos = imageLoad(gPos[prev], q);
                     vec4 prevNr = imageLoad(gNormal[prev], q);
                     // distance to the current surface's tangent plane (tolerant on grazing floors) and a loose in-plane bound
-                    vec3 d = prevPos.xyz - pos.xyz;
-                    if (prevPos.w <= 0.0 || abs(dot(d, normal)) > 0.004 * dist + 0.02 || length(d) > 0.03 * dist + 0.2) continue;
-                    if (dot(prevNr.xyz, normal) <= 0.9 || abs(prevNr.a - rough) > 0.15) continue;
+                    vec3 d = prevPos.xyz - prevP;
+                    if (prevPos.w <= 0.0 || abs(dot(d, prevN)) > 0.004 * dist + 0.02 || length(d) > 0.03 * dist + 0.2) continue;
+                    if (dot(prevNr.xyz, prevN) <= 0.9 || abs(prevNr.a - rough) > 0.15) continue;
                     float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
                     if (w <= 1e-4) continue;
                     vec4 c = imageLoad(historyColor[prev], q), m = imageLoad(historyMoments[prev], q);

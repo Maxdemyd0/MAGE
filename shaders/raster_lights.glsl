@@ -15,10 +15,10 @@ struct LocalLight {
 };
 
 layout(std430, set = 2, binding = 8) readonly buffer LightData {
-    uvec4 lightHead;  // x light count
+    uvec4 lightHead;  // x light count, y sun cascades (layers 4.. of the shadow array)
     vec4 lightScreen; // width, height, near, far
     mat4 taaPrev;     // previous frame view-projection (unjittered, Vulkan clip) for the TAA resolve
-    mat4 spotVP[4];   // light view-projection (Vulkan clip) of the spot shadow layers
+    mat4 spotVP[6];   // view-projection (Vulkan clip) of the shadow layers: 4 spots, then the sun cascades
     LocalLight lights[];
 };
 layout(set = 2, binding = 10) uniform sampler2DArrayShadow spotShadowMap;
@@ -60,6 +60,25 @@ float SpotShadow(int layer, vec3 P, float ndl) {
         for (int y = -1; y <= 1; ++y)
             sum += texture(spotShadowMap, vec4(p.xy + vec2(x, y) * texel, float(layer), p.z - bias));
     return sum / 9.0;
+}
+
+// Sun visibility from the sharpest cascade that contains P; returns -1 beyond the cascades (use the large sun map there).
+float SunCascadeShadow(vec3 P, vec3 N, float ndl) {
+    float texel = 1.0 / float(textureSize(spotShadowMap, 0).x);
+    for (uint c = 0u; c < lightHead.y; ++c) {
+        int layer = 4 + int(c);
+        float worldTexel = (c == 0u ? 28.0 : 80.0) * texel;
+        vec4 lp = spotVP[layer] * vec4(P + N * (worldTexel * 1.5), 1.0);
+        vec3 p = vec3(lp.xy * 0.5 + 0.5, lp.z);
+        if (p.z > 1.0 || p.z < 0.0 || any(lessThan(p.xy, vec2(2.0 * texel))) || any(greaterThan(p.xy, vec2(1.0 - 2.0 * texel)))) continue;
+        float bias = (0.02 + 0.06 * (1.0 - ndl) + worldTexel * 0.5) / 500.0; // metres over the 500 m depth range
+        float sum = 0.0;
+        for (int x = -1; x <= 1; ++x)
+            for (int y = -1; y <= 1; ++y)
+                sum += texture(spotShadowMap, vec4(p.xy + vec2(x, y) * texel, float(layer), p.z - bias));
+        return sum / 9.0;
+    }
+    return -1.0;
 }
 
 #endif

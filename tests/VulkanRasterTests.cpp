@@ -11,6 +11,8 @@
 #include "renderer/vk/RenderGraph.h"
 #include "renderer/vk/VulkanRaster.h"
 
+#include <chrono>
+#include <thread>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -851,6 +853,108 @@ void TestPost(const std::filesystem::path& shaders) {
     Dump("post_ssao_off", aoOff, W, H);
 }
 
+// What drops the path tracer's history and what does not: only the first frame, an explicit request and a camera cut.
+// Moving, appearing or re-materialled objects are named and counted but keep the history (rejected per pixel).
+void TestPathTracerHistory(const std::filesystem::path& shaders) {
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    TextureLibrary textures;
+    textures.CreateDefaults(); // the tracer needs the white texture of slot 0
+    PathTracer tracer;
+    if (!tracer.Init(shaders, meshes, textures)) {
+        std::printf("SKIPPED path tracer tests: no ray query device\n");
+        return;
+    }
+    tracer.SetCpuOutput(true);
+    Camera cam;
+    cam.position = {0.0f, 3.0f, -9.0f};
+    cam.target = {0.0f, 1.0f, 0.0f};
+    LightingSettings light;
+    std::vector<DrawCommand> scene;
+    scene.push_back(MakeCommand(meshes.Find("plane"), {0, 0, 0}, {40, 1, 40}, {0.5f, 0.5f, 0.5f}));
+    scene.push_back(MakeCommand(meshes.Find("cube"), {0, 1, 0}, {2, 2, 2}, {0.9f, 0.1f, 0.1f}));
+    auto trace = [&](int frames) {
+        const uint8_t* rgba = nullptr;
+        uint32_t w = 0, h = 0;
+        uint64_t sequence = 0, start = 0;
+        if (tracer.LatestFrame(rgba, w, h, sequence)) start = sequence;
+        for (int i = 0; i < 4000; ++i) {
+            tracer.Render(scene, cam, light, 160, 90);
+            if (tracer.LatestFrame(rgba, w, h, sequence) && sequence >= start + static_cast<uint64_t>(frames)) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    CHECK(trace(10));
+    PathTracerStats st = tracer.Stats();
+    CHECK(st.hardResets == 1);
+    CHECK(st.staticFrames > 4);
+    const uint64_t movedBefore = st.stillBreaks[PathTracerStats::kChangeObjectMoved];
+    scene[1].model = glm::translate(glm::mat4(1.0f), glm::vec3(0.3f, 0.0f, 0.0f)) * scene[1].model;
+    CHECK(trace(4));
+    st = tracer.Stats();
+    CHECK(st.stillBreaks[PathTracerStats::kChangeObjectMoved] > movedBefore);
+    CHECK(st.hardResets == 1);
+    scene.push_back(MakeCommand(meshes.Find("sphere"), {3, 1, 0}, {2, 2, 2}, {0.2f, 0.7f, 0.2f}));
+    CHECK(trace(4));
+    CHECK(tracer.Stats().stillBreaks[PathTracerStats::kChangeInstanceCount] >= 1);
+    scene[1].material.emissive = glm::vec3(2.0f);
+    CHECK(trace(4));
+    CHECK(tracer.Stats().stillBreaks[PathTracerStats::kChangeMaterial] >= 1);
+    cam.position.x += 0.2f;
+    CHECK(trace(4));
+    CHECK(tracer.Stats().stillBreaks[PathTracerStats::kChangeCamera] >= 1);
+    CHECK(tracer.Stats().hardResets == 1);
+    cam.position.x += 25.0f; // a cut
+    CHECK(trace(4));
+    CHECK(tracer.Stats().hardResets == 2);
+    tracer.ResetAccumulation();
+    CHECK(trace(4));
+    CHECK(tracer.Stats().hardResets == 3);
+
+    PathTracerSettings preset;
+    preset.ApplyPreset(PathTracerPreset::Performance);
+    CHECK(preset.renderScale < 1.0f && preset.lightSamples == 1);
+    preset.ApplyPreset(PathTracerPreset::Ultra);
+    CHECK(preset.renderScale == 1.0f && preset.lightSamples > 1 && preset.samplesPerPixel > 1);
+    tracer.Shutdown();
+}
+
+// The sun cascades follow the camera: they shadow the ground even when the large sun map covers somewhere else entirely.
+void TestSunCascades(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) return;
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    Camera cam;
+    cam.position = {0.0f, 9.0f, -7.0f};
+    cam.target = {0.0f, 0.0f, 0.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings light;
+    light.sunDirection = glm::normalize(glm::vec3(0.6f, 0.8f, 0.0f));
+    std::vector<DrawCommand> scene;
+    scene.push_back(MakeCommand(meshes.Find("plane"), {0, 0, 0}, {80, 1, 80}, {0.6f, 0.6f, 0.6f}));
+    scene.push_back(MakeCommand(meshes.Find("cube"), {0, 3.0f, 0}, {2, 0.4f, 2}, {0.8f, 0.8f, 0.8f})); // a slab in the air
+    constexpr int W = 320, H = 180;
+    const glm::mat4 elsewhere = glm::ortho(-5.0f, 5.0f, -5.0f, 5.0f, 0.1f, 50.0f) *
+                                glm::lookAt(glm::vec3(500.0f, 30.0f, 500.0f), glm::vec3(500.0f, 0.0f, 500.0f), glm::vec3(0, 0, 1));
+    // the slab's shadow on the ground, 2.25 m towards -x of it
+    const glm::vec4 clip = cam.Projection(static_cast<float>(W) / H) * cam.View() * glm::vec4(-2.25f, 0.0f, 0.0f, 1.0f);
+    const int x = static_cast<int>((clip.x / clip.w * 0.5f + 0.5f) * W), y = static_cast<int>((0.5f - clip.y / clip.w * 0.5f) * H);
+    std::vector<uint8_t> lit, shadowed;
+    raster.SetShadows(false, &elsewhere[0][0], 1024);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, lit));
+    CHECK(raster.Stats().sunCascades == 0);
+    raster.SetShadows(true, &elsewhere[0][0], 1024);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, shadowed));
+    CHECK(raster.Stats().sunCascades == 2);
+    const Rgba a = Pixel(lit, W, x, y), b = Pixel(shadowed, W, x, y);
+    std::printf("  sun cascade: ground %d without shadows, %d in the slab's shadow\n", a.r, b.r);
+    CHECK(b.r + 30 < a.r);
+    CHECK(std::abs(Pixel(lit, W, W - 20, H - 10).r - Pixel(shadowed, W, W - 20, H - 10).r) < 8); // no acne on open ground
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
@@ -861,6 +965,8 @@ int main(int, char** argv) {
     TestLocalLights(shaders);
     TestTemporalAA(shaders);
     TestPost(shaders);
+    TestSunCascades(shaders);
+    TestPathTracerHistory(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

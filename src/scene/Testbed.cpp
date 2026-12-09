@@ -453,6 +453,8 @@ void Testbed::DrawPathTracerWindow(Engine& engine, bool* open) {
     if (ImGui::CollapsingHeader("Denoiser (SVGF-style)")) {
         ImGui::Checkbox("Temporal accumulation", &s.accumulate);
         ImGui::SameLine();
+        static int preset = 1;
+        if (ImGui::Combo("Quality preset", &preset, "Performance\0Balanced\0Quality\0Ultra\0")) s.ApplyPreset(static_cast<PathTracerPreset>(preset));
         ImGui::Checkbox("Spatial denoise", &s.denoise);
         ImGui::SliderInt("A-trous iterations", &s.atrousIterations, 0, 8);
         ImGui::SliderFloat("Color sigma", &s.colorSigma, 0.5f, 16.0f);

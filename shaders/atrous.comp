@@ -40,6 +40,10 @@ void main() {
     vec4 gx = imageLoad(gGuide, px1), gy = imageLoad(gGuide, py1);
     vec2 dz = vec2(gx.w >= 0.0 ? gx.w - guide.w : 0.0, gy.w >= 0.0 ? gy.w - guide.w : 0.0);
 
+    // Just-disoccluded pixels have only a sample or two: when those and their neighbours all happen to miss the lights, the variance
+    // reads as zero and the luminance stop would keep them black. Until the history has grown, rely on the geometry tests instead.
+    float young = clamp((imageLoad(historyMoments[CurrentIndex()], px).z - 1.0) / 15.0, 0.02, 1.0);
+
     const float kernel[2] = float[2](0.5, 0.25);
     vec3 sumColor = center.rgb * 0.25;
     float sumVariance = center.a * 0.0625;
@@ -56,7 +60,7 @@ void main() {
             float wN = pow(max(dot(guide.xyz, gq.xyz), 0.0), 64.0);
             float expected = abs(dot(dz, vec2(dx, dy))) * float(step);
             float wZ = exp(-abs(guide.w - gq.w) / (expected + guide.w * 0.002 + 1e-3));
-            float wL = exp(-abs(lum - Luminance(sq.rgb)) / sigmaL);
+            float wL = exp(-abs(lum - Luminance(sq.rgb)) / sigmaL * young);
             float w = kernel[abs(dx)] * kernel[abs(dy)] * wN * wZ * wL;
 
             sumColor += sq.rgb * w;
