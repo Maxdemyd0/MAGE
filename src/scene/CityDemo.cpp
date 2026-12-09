@@ -556,6 +556,7 @@ void CityDemo::SyncEnvironment(Engine& engine) {
     // Atmosphere (Vulkan display only; the GL path ignores it): contact shading always, more glow after dark and in rain.
     PostSettings post = engine.GetRenderer().Post();
     post.ssao = m_options.postEffects;
+    post.ibl = m_options.postEffects;     // sky-based ambient and reflections (Vulkan raster)
     post.aoRadius = 0.5f;
     post.aoIntensity = 0.55f;   // the default 1.0 left dark halos around window frames at close range
     post.bloom = m_options.postEffects;
