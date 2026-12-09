@@ -213,6 +213,10 @@ struct PathTracer::Impl {
     vk::Buffer vertices, indices, meshTable;
     std::vector<vk::AccelerationStructure> blas;
     // Geometry buffers are appended to (they keep headroom), so meshes streamed in later cost only their own acceleration structures.
+    float dynScale = 1.0f;       // dynamic resolution: current scale, smoothed GPU time, frames since the last change
+    double dynAvgMs = 0.0;
+    uint32_t dynFrames = 0;
+    std::unordered_map<uint64_t, std::vector<Vertex>> lastPose; // each skinned mesh as it was in the previous traced frame
     size_t vertexFloats = 0, vertexCapacity = 0, indexCount = 0, indexCapacity = 0, tableCapacity = 0;
     std::vector<uint32_t> meshTriangles;
     std::vector<glm::uvec4> meshRanges; // firstIndex, vertexOffset, indexCount
@@ -221,7 +225,7 @@ struct PathTracer::Impl {
 
     // Render targets shared by both frame slots (ordered on the single queue).
     struct Targets {
-        vk::Image noisy, albedo, emission, guide, output, hdr;
+        vk::Image noisy, albedo, emission, guide, output, hdr, motion;
         vk::Image normal[2], position[2], historyColor[2], historyMoments[2], filter[2];
         vk::Image bloom[kBloomLevels];
     } targets;
@@ -312,6 +316,7 @@ bool PathTracer::Impl::CreatePipelines(const std::filesystem::path& shaderDir) {
     add(24, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, TextureLibrary::kMaxTextures);
     add(25, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     add(26, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    add(27, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
 
     VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     lci.bindingCount = static_cast<uint32_t>(bindings.size());
@@ -355,7 +360,7 @@ bool PathTracer::Impl::CreatePipelines(const std::filesystem::path& shaderDir) {
     const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kFramesInFlight},
                                           {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 * kFramesInFlight},
                                           {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                          {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, (16 + 3 + kBloomLevels) * kFramesInFlight},
+                                          {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, (17 + 3 + kBloomLevels) * kFramesInFlight},
                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (1 + 3 + kBloomLevels + TextureLibrary::kMaxTextures) * kFramesInFlight}};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.maxSets = kFramesInFlight;
@@ -693,7 +698,7 @@ void PathTracer::Impl::WriteSceneDescriptors(FrameSlot& slot) {
 }
 
 void PathTracer::Impl::DestroyTargets() {
-    for (vk::Image* img : {&targets.noisy, &targets.albedo, &targets.emission, &targets.guide, &targets.output, &targets.hdr})
+    for (vk::Image* img : {&targets.noisy, &targets.albedo, &targets.emission, &targets.guide, &targets.output, &targets.hdr, &targets.motion})
         ctx->DestroyImage(*img);
     for (int i = 0; i < 2; ++i)
         for (vk::Image* img : {&targets.normal[i], &targets.position[i], &targets.historyColor[i], &targets.historyMoments[i], &targets.filter[i]})
@@ -713,6 +718,7 @@ void PathTracer::Impl::RecreateTargets(uint32_t w, uint32_t h) {
     targets.guide = ctx->CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
     targets.output = ctx->CreateImage(w, h, VK_FORMAT_R8G8B8A8_UNORM);
     targets.hdr = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
+    targets.motion = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
     for (int i = 0; i < 2; ++i) {
         targets.normal[i] = ctx->CreateImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT);
         targets.position[i] = ctx->CreateImage(w, h, VK_FORMAT_R32G32B32A32_SFLOAT);
@@ -728,7 +734,7 @@ void PathTracer::Impl::RecreateTargets(uint32_t w, uint32_t h) {
     // UNDEFINED -> GENERAL and clear everything to zero.
     VkCommandBuffer c = ctx->BeginOneShot();
     std::vector<VkImage> all = {targets.noisy.image, targets.albedo.image, targets.emission.image, targets.guide.image,
-                                targets.output.image, targets.hdr.image};
+                                targets.output.image, targets.hdr.image, targets.motion.image};
     for (int i = 0; i < 2; ++i)
         for (const vk::Image* img : {&targets.normal[i], &targets.position[i], &targets.historyColor[i], &targets.historyMoments[i], &targets.filter[i]})
             all.push_back(img->image);
@@ -759,9 +765,9 @@ void PathTracer::Impl::WriteImageDescriptors(VkDescriptorSet set) {
     auto storage = [](const vk::Image& img) { return VkDescriptorImageInfo{VK_NULL_HANDLE, img.view, VK_IMAGE_LAYOUT_GENERAL}; };
     auto sampled = [this](const vk::Image& img) { return VkDescriptorImageInfo{sampler, img.view, VK_IMAGE_LAYOUT_GENERAL}; };
 
-    const VkDescriptorImageInfo singles[6] = {storage(targets.noisy), storage(targets.albedo), storage(targets.emission),
-                                              storage(targets.output), storage(targets.guide), storage(targets.hdr)};
-    const uint32_t singleBindings[6] = {6, 7, 8, 14, 15, 18};
+    const VkDescriptorImageInfo singles[7] = {storage(targets.noisy), storage(targets.albedo), storage(targets.emission),
+                                              storage(targets.output), storage(targets.guide), storage(targets.hdr), storage(targets.motion)};
+    const uint32_t singleBindings[7] = {6, 7, 8, 14, 15, 18, 27};
     const VkDescriptorImageInfo pairs[5][2] = {{storage(targets.normal[0]), storage(targets.normal[1])},
                                                {storage(targets.position[0]), storage(targets.position[1])},
                                                {storage(targets.historyColor[0]), storage(targets.historyColor[1])},
@@ -784,7 +790,7 @@ void PathTracer::Impl::WriteImageDescriptors(VkDescriptorSet set) {
         w.pImageInfo = infos;
         writes.push_back(w);
     };
-    for (int i = 0; i < 6; ++i) write(singleBindings[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &singles[i]);
+    for (int i = 0; i < 7; ++i) write(singleBindings[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &singles[i]);
     for (int i = 0; i < 5; ++i) write(static_cast<uint32_t>(9 + i), 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pairs[i]);
     write(19, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hdrSampled);
     write(20, 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lutStorage);
@@ -814,6 +820,7 @@ void PathTracer::Impl::CollectFinished() {
                                             VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             const double toMs = ctx->timestampPeriodNs * 1e-6;
             stats.gpuMs = static_cast<double>(timestamps[n - 1] - timestamps[0]) * toMs;
+            dynAvgMs = dynAvgMs <= 0.0 ? stats.gpuMs : dynAvgMs + (stats.gpuMs - dynAvgMs) * 0.05;
             PathTracerStats::PassTimes t;
             for (uint32_t i = 1; i < n; ++i) {
                 const double ms = static_cast<double>(timestamps[i] - timestamps[i - 1]) * toMs;
@@ -980,6 +987,7 @@ template <class State> void TrackMotion(State& s) {
 
 bool PathTracer::Init(const std::filesystem::path& shaderDirectory, const MeshLibrary& meshes, const TextureLibrary& textures,
                       vk::Context* shared) {
+    if (const int dyn = EnvInt("MAGE_PT_DYNAMIC", -1); dyn >= 0) settings.dynamicResolution = dyn != 0;
     if (const int preset = EnvInt("MAGE_PT_PRESET", -1); preset >= 0 && preset <= 3) settings.ApplyPreset(static_cast<PathTracerPreset>(preset));
     m->meshLibrary = &meshes;
     m->textureLibrary = &textures;
@@ -1100,7 +1108,30 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
 
     // ---- Resolution ----------------------------------------------------------------------------
     const char* scaleEnv = std::getenv("MAGE_PT_RENDER_SCALE"); // diagnostics
-    const float scale = std::clamp(scaleEnv && *scaleEnv ? static_cast<float>(std::atof(scaleEnv)) : settings.renderScale, 0.25f, 1.0f);
+    float scale = std::clamp(scaleEnv && *scaleEnv ? static_cast<float>(std::atof(scaleEnv)) : settings.renderScale, 0.25f, 1.0f);
+    if (settings.dynamicResolution && !(scaleEnv && *scaleEnv)) {
+        // Cost grows with the number of traced pixels: after a pause since the last change, step down in tenths while over budget, and
+        // step back up only when the predicted cost at the larger size still fits (no oscillation). Each step restarts the history.
+        const float lowest = std::clamp(settings.minRenderScale, 0.25f, 1.0f);
+        s.dynScale = std::clamp(s.dynScale, lowest, 1.0f);
+        if (++s.dynFrames > 90 && s.dynAvgMs > 0.0) {
+            const float current = std::min(scale, s.dynScale);
+            const double budget = settings.targetGpuMs;
+            float next = s.dynScale;
+            if (s.dynAvgMs > budget * 1.04 && s.dynScale > lowest) next = std::max(lowest, std::round((s.dynScale - 0.1f) * 10.0f) / 10.0f);
+            else if (s.dynScale < 1.0f) {
+                const float up = std::min(1.0f, std::round((s.dynScale + 0.1f) * 10.0f) / 10.0f);
+                if (s.dynAvgMs * (up * up) / (current * current) < budget * 0.93) next = up;
+            }
+            if (next != s.dynScale) {
+                s.dynAvgMs *= (next * next) / (current * current);
+                s.dynScale = next;
+                s.dynFrames = 0;
+            }
+        }
+        scale = std::min(scale, s.dynScale);
+    }
+    s.stats.renderScale = scale;
     const uint32_t w = std::max(1u, static_cast<uint32_t>(std::lround(outputWidth * scale)));
     const uint32_t h = std::max(1u, static_cast<uint32_t>(std::lround(outputHeight * scale)));
     if (w != s.width || h != s.height) s.RecreateTargets(w, h);
@@ -1120,9 +1151,9 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     // Skinned meshes: copy this frame's vertices and queue a BLAS build for everything that moved.
     size_t skinnedCount = 0;
     for (const DrawCommand& c : commands) if (c.skinned) skinnedCount += c.skinned->vertices->size();
-    if (skinnedCount * sizeof(Vertex) > slot->skinnedVertices.size) {
+    if (skinnedCount * 2 * sizeof(Vertex) > slot->skinnedVertices.size) { // this frame's vertices, then last frame's
         s.ctx->DestroyBuffer(slot->skinnedVertices);
-        slot->skinnedVertices = s.ctx->CreateBuffer(skinnedCount * sizeof(Vertex) * 3 / 2, kSkinnedVertexUsage, vk::MemoryKind::Upload);
+        slot->skinnedVertices = s.ctx->CreateBuffer(skinnedCount * 2 * sizeof(Vertex) * 3 / 2, kSkinnedVertexUsage, vk::MemoryKind::Upload);
         s.WriteSceneDescriptors(*slot);
     }
     struct SkinnedBuild { FrameSlot::SkinnedBlas* blas; VkAccelerationStructureGeometryKHR geometry; };
@@ -1131,6 +1162,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     VkDeviceSize skinnedScratch = 0;
     auto alignScratch = [&](VkDeviceSize v) { return (v + s.ctx->scratchAlignment - 1) / s.ctx->scratchAlignment * s.ctx->scratchAlignment; };
     auto* vkInstances = static_cast<VkAccelerationStructureInstanceKHR*>(slot->instanceBuffer.mapped);
+    if (s.lastPose.size() > 2048) s.lastPose.clear(); // despawned meshes: start over (one frame without limb motion)
     s.currentModels.clear();
     s.currentKeys.clear();
     s.instanceScratch.clear();
@@ -1142,11 +1174,21 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
         if (c.mesh >= s.blas.size() || !s.blas[c.mesh].handle) continue;
         VkDeviceAddress blasAddress = s.blas[c.mesh].address;
         uint32_t vertexOffset = s.meshRanges[c.mesh].y;
+        uint32_t prevVertexOffset = vertexOffset;
         if (c.skinned) {
             const std::vector<Vertex>& verts = *c.skinned->vertices;
             vertexOffset = skinnedOffset;
             std::memcpy(static_cast<Vertex*>(slot->skinnedVertices.mapped) + skinnedOffset, verts.data(), verts.size() * sizeof(Vertex));
             skinnedOffset += static_cast<uint32_t>(verts.size());
+            {   // last frame's pose goes after all of this frame's vertices: per pixel motion of the limbs
+                std::vector<Vertex>& old = s.lastPose[c.skinned->id];
+                prevVertexOffset = static_cast<uint32_t>(skinnedCount) + vertexOffset;
+                std::memcpy(static_cast<Vertex*>(slot->skinnedVertices.mapped) + prevVertexOffset, old.size() == verts.size() ? old.data() : verts.data(),
+                            verts.size() * sizeof(Vertex));
+                old = verts;
+                static const bool noLimbMotion = EnvInt("MAGE_PT_NO_SKIN_MOTION", 0) != 0; // diagnostic: instance motion only
+                if (noLimbMotion) prevVertexOffset = vertexOffset;
+            }
 
             FrameSlot::SkinnedBlas& b = slot->skinned[c.skinned->id];
             VkAccelerationStructureGeometryKHR g{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
@@ -1219,6 +1261,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
             gi.layer = glm::vec4(glm::max(mat.scatter, glm::vec3(0.0f)) * (0.25f + 4.0f * std::clamp(mat.turbidity, 0.0f, 1.0f)), 0.0f);
         }
         gi.misc = glm::vec4(mat.ior, 0.0f, 0.0f, 0.0f);
+        std::memcpy(&gi.misc.z, &prevVertexOffset, sizeof(float));
         gi.ids = glm::uvec4(c.mesh, s.meshTriangles[c.mesh], (transmissive ? kInstanceTransmissive : 0u) | (emitted > 0.0f ? kInstanceEmissive : 0u) | (masked ? kInstanceMasked : 0u) | (water ? kInstanceWater : 0u) | (c.skinned ? kInstanceSkinned : 0u), vertexOffset);
         gi.row0 = glm::vec4(c.model[0][0], c.model[1][0], c.model[2][0], c.model[3][0]);
         gi.row1 = glm::vec4(c.model[0][1], c.model[1][1], c.model[2][1], c.model[3][1]);

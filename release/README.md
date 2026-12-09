@@ -11,7 +11,7 @@ A playable, living coastal city built on the MAGE engine: simulated traffic and 
 | [TECHNOLOGY_OVERVIEW.md](TECHNOLOGY_OVERVIEW.md) | investor summary |
 | [CEO_MANUAL_CHECKLIST.md](CEO_MANUAL_CHECKLIST.md) | audio, gamepad and visual-quality checks that need a human |
 | [ATTRIBUTION.md](ATTRIBUTION.md) | asset provenance (all procedural / original) |
-| `video/` | 86 s real-time cinematic (screen recording of the showcase) |
+| `video/` | 87 s Cinematic Showcase captured from the running engine (Vulkan raster build, main without gameplay) |
 | `screenshots/` | captures produced by the running engine (not mock-ups) |
 
 Detailed engineering notes: `docs/M3_INTEGRATION_REPORT.md`, `docs/M3_TRACKER.md`. Art provenance: `assets/city/ATTRIBUTION.md` (all procedural / original).

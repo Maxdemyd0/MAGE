@@ -934,6 +934,34 @@ void TestPathTracerHistory(const std::filesystem::path& shaders) {
         CHECK(centre[1] > centre[0] + 15 && centre[1] > centre[2] + 40); // tonemapped glow: still green, never sky or ground
     }
 
+    // A deforming mesh keeps being traced while its pose changes every frame (last frame's pose rides along for per pixel motion).
+    {
+        const MeshHandle cube = meshes.Find("cube");
+        std::vector<Vertex> pose = meshes.GetData(cube)->vertices;
+        SkinnedGeometry skin;
+        skin.id = 11;
+        skin.vertices = &pose;
+        skin.bounds = meshes.Get(cube)->bounds;
+        scene.clear();
+        scene.push_back(MakeCommand(cube, {0, 1, 0}, {2, 2, 2}, {0.9f, 0.1f, 0.1f}));
+        scene[0].skinned = &skin;
+        scene[0].material.emissive = {3.0f, 0.0f, 0.0f};
+        cam.position = {0.0f, 1.0f, -6.0f};
+        cam.target = {0.0f, 1.0f, 0.0f};
+        for (int i = 0; i < 12; ++i) {
+            for (Vertex& v : pose) v.position.y += (v.position.x > 0.0f ? 1.0f : -1.0f) * 0.01f; // the limbs swing
+            skin.version = static_cast<uint64_t>(i + 1);
+            CHECK(trace(1));
+        }
+        const uint8_t* rgba = nullptr;
+        uint32_t w = 0, h = 0;
+        uint64_t sequence = 0;
+        CHECK(tracer.LatestFrame(rgba, w, h, sequence));
+        const uint8_t* centre = rgba + (static_cast<size_t>(h / 2) * w + w / 2) * 4;
+        CHECK(centre[0] > centre[1] + 40 && centre[0] > centre[2] + 40);
+        CHECK(tracer.Stats().error.empty());
+    }
+
     PathTracerSettings preset;
     preset.ApplyPreset(PathTracerPreset::Performance);
     CHECK(preset.renderScale < 1.0f && preset.lightSamples == 1);

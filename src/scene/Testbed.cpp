@@ -445,6 +445,8 @@ void Testbed::DrawPathTracerWindow(Engine& engine, bool* open) {
         ImGui::SliderInt("Max bounces", &s.maxBounces, 0, 16);
         ImGui::SliderInt("Samples / pixel / frame", &s.samplesPerPixel, 1, 16);
         ImGui::SliderFloat("Render scale", &s.renderScale, 0.25f, 1.0f, "%.2f");
+        ImGui::Checkbox("Dynamic resolution (hold the GPU time target)", &s.dynamicResolution);
+        if (s.dynamicResolution) ImGui::SliderFloat("Target GPU ms", &s.targetGpuMs, 6.0f, 33.0f, "%.1f");
         ImGui::Checkbox("Emissive light sampling (NEE + MIS)", &s.lightSampling);
         ImGui::Checkbox("Pick emitters by distance / orientation", &s.spatialLightSelection);
         ImGui::SliderInt("Light samples / shading point", &s.lightSamples, 1, 8);
