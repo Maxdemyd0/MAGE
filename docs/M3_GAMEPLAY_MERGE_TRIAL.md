@@ -30,3 +30,25 @@ Physical gamepad input, audible output and subjective feel (CEO manual checklist
 
 ## Decision needed
 Approve (or reject) merging `m3/gameplay` into main. Nothing has been merged.
+
+## Second trial, 2026-12-08 (`trial/gameplay-merge-2`, worktree `D:/Main/Coding/MAGE_trial`)
+
+The earlier 21/21 result is superseded. **Nothing here is merged into main; the merge still needs CEO approval.**
+
+- `e3f4505` main `2654904` + `m3/gameplay` `64cd7e6` (conflicts only in three `release/` documents): Release 21/21, Debug 21/21 (the first Debug build failed on a parallel DLL-copy race and passed on rebuild).
+- `77c8315` adds an on-foot check in Metropolis and visible vehicle damage feedback.
+- `ec6de0c` merges the city audio (`eda7155`) into the trial: conflicts in `CityDemo.cpp/.h`, resolved by keeping the surface-aware footsteps and the gameplay impact sound. **Release 23/23, Debug 23/23.**
+- Not yet in the trial: main commits after `eda7155` (textures, detail LOD, editor mouse test, and later work). Merge main into the trial again before approval.
+
+Checked in Metropolis by automated runs with injected input (ctest `gameplay_city_gl`, `gameplay_city_vk`, `gameplay_city_scripted`):
+
+| Requirement | Check | Note |
+| --- | --- | --- |
+| Movement, crouch, jump | player moves > 2 m, crouches and slows, stands, leaves the ground | |
+| Cameras | first person within 0.6 m horizontally, third person returns | feel not judged |
+| Vehicle control, entry/exit | accelerate, brake, safe exit | |
+| Ownership transfer | AI to player, player back to AI, passenger boarding, duplicate seat refused | |
+| Physical interaction | crate picked up and dropped; ragdoll and recovery | |
+| Scripting | C# probe: impulse, FOV, input, collision callback | `gameplay_city_scripted` only |
+| Damage feedback | darker bodywork, smoke above 35 %, HUD percentage | damage value is injected; no mesh deformation |
+| Rigged pedestrians | from `m3/gameplay` (capped near the camera) | animation quality not judged |
