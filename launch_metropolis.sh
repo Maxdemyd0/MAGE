@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # MAGE - Project Metropolis launcher (Linux). Looks for MAGE_Runtime next to this script or in build/bin[/Release].
 # Extra arguments are passed through, e.g.  ./launch_metropolis.sh --city-mode showcase --city-hour 19
-# Status: this script has NOT been run on Linux (the project has only been built and tested on Windows for the city demo).
+# Status: only exercised in a software-rendered Ubuntu container (OpenGL fallback); never on a real Linux GPU.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 EXE=""
 for p in "$HERE/MAGE_Runtime" "$HERE/bin/MAGE_Runtime" "$HERE/build/bin/MAGE_Runtime" "$HERE/build/bin/Release/MAGE_Runtime"; do
