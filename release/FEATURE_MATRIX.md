@@ -19,16 +19,16 @@ Status words: **Done** = implemented and exercised by running it; **Partial** = 
 | Player on foot + drivable car, traffic reacts to player | Done / Partial | headless tests for the reaction; autowalk enter-car run is timing dependent |
 | Camera: third person, showcase paths, camera collision on foot | Done | screenshots. Car chase camera has no collision |
 | Menu, Cinematic Showcase, Benchmark | Done | run |
-| City Editor (validated model + in-engine window, live rebuild) | Partial | model: 131 checks; rebuild: `--city-edit-test`; mouse interaction **unverified** |
+| City Editor (validated model + in-engine window, live rebuild) | Done; panel widgets not driven automatically | model tests; `--city-edit-test`; viewport mouse picking/drag/split/delete through a synthetic pointer (ctest `city_editor_mouse`) |
 | Vulkan display path | Done (renderer session) | GL vs Vulkan captures within 1/255 mean difference |
 | Path tracer with the city | Not verified (soak never toggled it) | - |
 | One-click launchers | Windows done; Linux script exercised only in a software-rendered container (Vulkan failed, OpenGL fallback worked) | Windows run exit 0 on the final main build; Docker test `tools/docker/test-launcher.sh` |
 | 60-minute soak | Done, no crash; slow residual private-memory growth (+43 MB / 50 min after warm-up) | `docs/m3/city_soak_60min.csv`, `tools/analyze_soak.py` |
-| Gameplay layer (characters, vehicle entry/exit, AI<->player ownership, cameras, interactions) | **Not in main**; trial merge builds, 21/21 tests, city gameplay check PASS | `docs/M3_GAMEPLAY_MERGE_TRIAL.md`; awaiting CEO approval |
+| Gameplay layer (characters, vehicle entry/exit, AI<->player ownership, cameras, interactions) | **Not in main**; trial merge 23/23 Release and Debug, city gameplay checks pass | `docs/M3_GAMEPLAY_MERGE_TRIAL.md`; awaiting CEO approval |
 | Real-time cinematic (86 s) | Done (screen recording of the live showcase) | `release/video/` |
-| Audio from city events | Not done (components/events only) | - |
-| Pedestrian rigged animation, ragdoll, vehicle damage | Not done | - |
-| Geometry chunk streaming (all static entities stay loaded) | Not done | fine for one district |
-| Textures / baked lighting / authored art | Not done (procedural, flat colour) | - |
+| Audio from city events (engines, braking, tyres dry/wet, horns, footsteps by surface, traffic bed, downtown reverb, occlusion, virtualization) | Done, **not listened to** | ctest `city_audio` (offline render); samples and checklist in `docs/m3/city_audio/` |
+| Pedestrian rigged animation, ragdoll, vehicle damage | **Not in main**; in the trial merge (rigged near the camera; damage is cosmetic) | `docs/M3_GAMEPLAY_MERGE_TRIAL.md` |
+| Geometry LOD / streaming | Partial: distance-based visibility LOD for small static detail; agents stream by distance; static meshes stay resident | `--city-no-lod` to compare |
+| Textures | Done: original procedural base-colour + normal textures (asphalt, paving, brick, render, wood, sand). No baked lighting, no authored art | screenshots |
 | Linux | Partial: builds, 5 city suites pass, launcher runs via OpenGL fallback (software GL container); no real GPU | `tools/docker/test-launcher.sh` |
 | macOS | Not verified | - |

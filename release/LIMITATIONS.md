@@ -1,12 +1,12 @@
 # Project Metropolis - known limitations
 
-1. **Art**: everything is procedural, low-poly, flat per-triangle colour (5 bits per channel), no textures, no baked lighting. Looks like a stylised prototype, not shipped-game art. Some shop awnings look like floating slabs from some angles.
+1. **Art**: everything is procedural and low-poly, with generated tiling textures; no baked lighting and no hand-authored art. Looks like a stylised prototype, not shipped-game art. Some shop awnings look like floating slabs from some angles.
 2. **Lights**: real local lights need the Vulkan display path; on OpenGL the lamps/headlights are emissive geometry only. Hard cap 256 lights per frame.
-3. **Editor**: the window builds and the model is tested (131 checks) and the live rebuild is exercised, but mouse picking / dragging / road placement was never driven automatically; treat as unverified.
+3. **Editor**: viewport mouse editing is tested with a synthetic pointer; the ImGui panel widgets and real-mouse feel were not tested.
 4. **Physics**: AI agents are sim-driven; their kinematic bodies are teleported each frame, so hitting an AI car transfers no momentum. No ragdoll. Water has no collider (walking into the sea is possible). Kerbs are visual only.
-5. **Audio**: city events exist but the audio engine is not driven by them.
+5. **Audio**: driven by city events and tested as signals, but **never listened to** by engineering. No voices, no per-vehicle engine timbres, tyre noise only dry/wet.
 6. **Pedestrians** use a 7-part articulated figure, not the engine's rigged character path.
-7. **Streaming**: entity streaming only. All ~2080 static entities exist for the session; not suited to a large city yet.
+7. **Streaming**: distance-based visibility LOD and agent streaming only. Static meshes stay in memory for the session; not suited to a large city.
 8. **Memory**: the 60-minute soak still shows slow private-memory growth after warm-up (+43 MB in 50 minutes, decelerating, not flat). The per-rebuild mesh leak was fixed. See BENCHMARK_REPORT.md. No claim of "no leak".
 9. **Platforms**: only Windows was run on real hardware. On Linux the project builds in an Ubuntu 24.04 container, the headless city suites pass and the launcher falls back to OpenGL under software rendering; display/GPU tests and real-GPU Linux were not verified. macOS not attempted.
 10. **Chase camera** in the car has no collision test.
