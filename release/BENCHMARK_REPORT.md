@@ -3,7 +3,7 @@
 Hardware: RTX 4070 Ti SUPER (display GPU), Windows 11. One machine; no other GPU or OS measured.
 Build: clean Release of the **integrated trial** (main `eeb32e1` + gameplay branch, trial `d6fb14c`; stress rows after the crash fix `05eae02`, trial `d57d7cb`). Gameplay is not merged into main.
 Method: hidden window, vsync off, no frame cap, 3 s warm-up then 40 s on the fixed benchmark camera route (half street level, half aerial), idle GPU. Raw data: `docs/m3/city_bench_integrated.csv`.
-Population: 150 vehicles / 350 pedestrians simulated, which keeps at least 100 vehicles and 100-180 pedestrians loaded and drawn (rain keeps pedestrians indoors). Stress: 450 / 1050 requested (about 285 vehicles and 320 pedestrians loaded at the end of the run).
+Population: 150 vehicles / 350 pedestrians **simulated** (above the required 100 / 200). Only agents near the camera are loaded and drawn: 105-108 vehicles and 102-181 pedestrians in the day/night/rain runs, so **200 pedestrians were never all on screen** (rain also keeps them indoors). Stress: 450 / 1050 requested (about 285 vehicles and 320 pedestrians loaded at the end of the run).
 
 ## 2560x1440, Vulkan raster
 | Scene | avg FPS | frame ms p50 / p95 / p99 | 1 % low | loaded veh / peds | sim step | process private | GPU memory (whole card, peak) |
