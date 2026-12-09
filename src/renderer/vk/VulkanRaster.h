@@ -44,6 +44,15 @@ struct LocalLight {
     bool castShadow = false;         // spots only; the strongest MaxShadowLights spots in view get a shadow map
 };
 
+// A projected material decal (road paint, stains, posters). 'transform' (column-major) places the unit box -0.5..0.5 in the
+// world: it is projected along the box's Y axis onto surfaces facing +Y of the box, with UVs from its X and Z axes.
+struct Decal {
+    float transform[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float color[4] = {1, 1, 1, 1};   // tint and opacity
+    uint32_t texture = 0;            // TextureHandle; its alpha is the coverage (0 = plain colour)
+    float roughness = -1.0f;         // < 0 keeps the surface's roughness
+};
+
 // Post processing of the scene before the final tonemap (raster path; path traced frames have their own).
 struct PostSettings {
     bool bloom = false;
@@ -54,6 +63,7 @@ struct PostSettings {
     bool ssao = false;               // screen-space ambient occlusion (multiplies the HDR colour)
     float aoRadius = 0.7f;           // metres
     float aoIntensity = 1.0f;
+    bool ibl = false;                // image based ambient lighting from the sky (replaces the hemisphere approximation)
 };
 
 struct VulkanRasterStats {
@@ -75,6 +85,8 @@ struct VulkanRasterStats {
     float exposure = 1.0f;           // auto exposure multiplier (state before the current frame)
     float averageLuminance = 0.0f;   // average scene luminance the exposure was derived from
     uint32_t bloomLevels = 0;
+    bool ibl = false;
+    uint32_t decals = 0;
     uint32_t localLights = 0, shadowedLights = 0;   // submitted this frame / with a shadow map
     // Environment path (weather, sky, vegetation, water, particles, fog composite).
     bool environment = false;
@@ -116,6 +128,8 @@ public:
     // only: objects that move on their own are cleaned up by the clamp. Off by default; ignored for path traced frames.
     void SetTemporalAA(bool enabled);
     void SetPost(const PostSettings& post);
+    // Decals for the next frames (replaces the list; at most 64). Raster only: path traced frames do not show them.
+    void SetDecals(const Decal* decals, uint32_t count);
     void SetShadows(bool enabled, const float* lightViewProj, int mapSize = 2048);
     // Environment for the next frames (null = off): procedural sky, weather on materials, instanced vegetation with wind,
     // Gerstner water (refraction, screen-space reflections), GPU rain / snow / emitters, ray-marched fog with light shafts

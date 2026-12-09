@@ -212,6 +212,8 @@ struct PathTracer::Impl {
     size_t builtMeshes = 0;
     vk::Buffer vertices, indices, meshTable;
     std::vector<vk::AccelerationStructure> blas;
+    // Geometry buffers are appended to (they keep headroom), so meshes streamed in later cost only their own acceleration structures.
+    size_t vertexFloats = 0, vertexCapacity = 0, indexCount = 0, indexCapacity = 0, tableCapacity = 0;
     std::vector<uint32_t> meshTriangles;
     std::vector<glm::uvec4> meshRanges; // firstIndex, vertexOffset, indexCount
     std::vector<glm::vec3> meshExtents;
@@ -383,6 +385,8 @@ void PathTracer::Impl::DestroyGeometry() {
     meshExtents.clear();
     meshCenters.clear();
     for (vk::Buffer* b : {&vertices, &indices, &meshTable}) ctx->DestroyBuffer(*b);
+    builtMeshes = 0;
+    vertexFloats = vertexCapacity = indexCount = indexCapacity = tableCapacity = 0;
 }
 
 // Uploads textures added since the last call. The GPU must be idle.
@@ -452,7 +456,7 @@ void PathTracer::Impl::SyncLibraries() {
     WaitIdle();
     if (newTextures) UploadTextures();
     if (newMeshes) {
-        DestroyGeometry();
+        if (meshLibrary->All().size() < builtMeshes) DestroyGeometry(); // the library was replaced, not appended to
         BuildGeometry(*meshLibrary);
         for (FrameSlot& slot : slots) WriteSceneDescriptors(slot);
     }
@@ -461,38 +465,60 @@ void PathTracer::Impl::SyncLibraries() {
 
 bool PathTracer::Impl::BuildGeometry(const MeshLibrary& meshes) {
     const size_t meshCount = meshes.All().size();
+    const size_t first = builtMeshes; // meshes below this already have their acceleration structure
+
+    size_t totalFloats = vertexFloats, totalIndices = indexCount;
+    for (MeshHandle h = static_cast<MeshHandle>(first); h < meshCount; ++h)
+        if (const MeshData* d = meshes.GetData(h)) {
+            totalFloats += d->vertices.size() * 8;
+            totalIndices += d->indices.size();
+        }
+    if (totalIndices == 0) {
+        stats.error = "no mesh data for acceleration structures";
+        return false;
+    }
+    // Out of room: new, larger buffers and every mesh's data written again (the structures already built stay valid).
+    size_t writeFrom = first;
+    if (totalFloats > vertexCapacity || totalIndices > indexCapacity || meshCount > tableCapacity) {
+        for (vk::Buffer* b : {&vertices, &indices, &meshTable}) ctx->DestroyBuffer(*b);
+        vertexCapacity = totalFloats + totalFloats / 4 + 65536;
+        indexCapacity = totalIndices + totalIndices / 4 + 16384;
+        tableCapacity = meshCount + meshCount / 4 + 256;
+        const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+        vertices = ctx->CreateBuffer(vertexCapacity * 4, geomUsage, vk::MemoryKind::Upload);
+        indices = ctx->CreateBuffer(indexCapacity * 4, geomUsage, vk::MemoryKind::Upload);
+        meshTable = ctx->CreateBuffer(tableCapacity * sizeof(glm::uvec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
+        writeFrom = 0;
+        vertexFloats = indexCount = 0;
+    }
+
     std::vector<float> vertexData;
     std::vector<uint32_t> indexData;
-    std::vector<glm::uvec4> table;
-    for (MeshHandle h = 0; h < meshCount; ++h) {
+    meshRanges.resize(meshCount);
+    for (MeshHandle h = static_cast<MeshHandle>(writeFrom); h < meshCount; ++h) {
         const MeshData* d = meshes.GetData(h);
-        table.emplace_back(static_cast<uint32_t>(indexData.size()), static_cast<uint32_t>(vertexData.size() / 8),
-                           d ? static_cast<uint32_t>(d->indices.size()) : 0u, 0u);
-        meshTriangles.push_back(d ? static_cast<uint32_t>(d->indices.size() / 3) : 0u);
-        const Mesh* mesh = meshes.Get(h);
-        meshExtents.push_back(mesh ? mesh->bounds.max - mesh->bounds.min : glm::vec3(1.0f));
-        meshCenters.push_back(mesh ? (mesh->bounds.max + mesh->bounds.min) * 0.5f : glm::vec3(0.0f));
+        meshRanges[h] = glm::uvec4(static_cast<uint32_t>(indexCount + indexData.size()), static_cast<uint32_t>((vertexFloats + vertexData.size()) / 8),
+                                   d ? static_cast<uint32_t>(d->indices.size()) : 0u, 0u);
+        if (h >= first) {
+            meshTriangles.push_back(d ? static_cast<uint32_t>(d->indices.size() / 3) : 0u);
+            const Mesh* mesh = meshes.Get(h);
+            meshExtents.push_back(mesh ? mesh->bounds.max - mesh->bounds.min : glm::vec3(1.0f));
+            meshCenters.push_back(mesh ? (mesh->bounds.max + mesh->bounds.min) * 0.5f : glm::vec3(0.0f));
+        }
         if (!d) continue;
         for (const Vertex& v : d->vertices)
             vertexData.insert(vertexData.end(), {v.position.x, v.position.y, v.position.z, v.normal.x, v.normal.y, v.normal.z, v.uv.x, v.uv.y});
         indexData.insert(indexData.end(), d->indices.begin(), d->indices.end());
     }
-    if (indexData.empty()) {
-        stats.error = "no mesh data for acceleration structures";
-        return false;
-    }
+    std::memcpy(static_cast<float*>(vertices.mapped) + vertexFloats, vertexData.data(), vertexData.size() * 4);
+    std::memcpy(static_cast<uint32_t*>(indices.mapped) + indexCount, indexData.data(), indexData.size() * 4);
+    std::memcpy(static_cast<glm::uvec4*>(meshTable.mapped) + writeFrom, meshRanges.data() + writeFrom, (meshCount - writeFrom) * sizeof(glm::uvec4));
+    vertexFloats += vertexData.size();
+    indexCount += indexData.size();
 
-    const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    vertices = ctx->CreateBuffer(vertexData.size() * 4, geomUsage, vk::MemoryKind::Upload);
-    indices = ctx->CreateBuffer(indexData.size() * 4, geomUsage, vk::MemoryKind::Upload);
-    meshTable = ctx->CreateBuffer(table.size() * sizeof(glm::uvec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, vk::MemoryKind::Upload);
-    std::memcpy(vertices.mapped, vertexData.data(), vertexData.size() * 4);
-    std::memcpy(indices.mapped, indexData.data(), indexData.size() * 4);
-    std::memcpy(meshTable.mapped, table.data(), table.size() * sizeof(glm::uvec4));
-
-    meshRanges = table;
+    const std::vector<glm::uvec4>& table = meshRanges;
     blas.resize(meshCount);
-    for (MeshHandle h = 0; h < meshCount; ++h) {
+    for (MeshHandle h = static_cast<MeshHandle>(first); h < meshCount; ++h) {
         const glm::uvec4& t = table[h];
         if (t.z == 0) continue;
         const MeshData* d = meshes.GetData(h);
@@ -542,7 +568,7 @@ bool PathTracer::Impl::BuildGeometry(const MeshLibrary& meshes) {
         as.address = vkGetAccelerationStructureDeviceAddressKHR(ctx->device, &ai);
     }
     builtMeshes = meshCount;
-    Log::Info("Path tracer: built {} BLAS ({} triangles)", meshCount, indexData.size() / 3);
+    Log::Info("Path tracer: built {} BLAS, {} meshes in total ({} triangles)", meshCount - first, meshCount, indexCount / 3);
     return true;
 }
 

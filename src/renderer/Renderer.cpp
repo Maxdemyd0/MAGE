@@ -354,7 +354,10 @@ void Renderer::PrepareVulkanFrame() {
     const glm::mat4 lightVP = ComputeLightViewProjection();
     m_vkRaster->SetShadows(lighting.shadows, &lightVP[0][0], m_shadowSize);
     m_vkRaster->SetTemporalAA(m_temporalAA);
-    m_vkRaster->SetPost(m_post);
+    PostSettings post = m_post;
+    if (const char* ibl = std::getenv("MAGE_VK_IBL")) post.ibl = *ibl == '1'; // before / after captures
+    m_vkRaster->SetPost(post);
+    m_vkRaster->SetDecals(m_decals.data(), static_cast<uint32_t>(m_decals.size()));
     m_vkRaster->SetLocalLights(m_localLights.data(), static_cast<uint32_t>(m_localLights.size()));
     static_assert(sizeof(LineVertex) == 24);
     m_vkRaster->SetDebugLines(m_lines.empty() ? nullptr : &m_lines[0].position.x, static_cast<uint32_t>(m_lines.size()));
@@ -621,6 +624,7 @@ void Renderer::BeginFrame(const Camera& camera, int width, int height) {
     m_commands.clear();
     m_lines.clear();
     m_localLights.clear();
+    m_decals.clear();
     const RenderStats previous = m_stats;
     m_stats = RenderStats{};
     if (m_vulkanDisplay) { // the UI is built before the Vulkan frame is recorded: it shows the last frame's numbers

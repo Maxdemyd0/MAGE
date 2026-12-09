@@ -7,6 +7,14 @@
 const uint CLUSTER_X = 16u, CLUSTER_Y = 9u, CLUSTER_Z = 24u, CLUSTER_MAX = 64u;
 const uint CLUSTER_STRIDE = CLUSTER_MAX + 1u;
 
+// Projected material decal: the unit box (-0.5..0.5) of decal space, projected along its Y axis onto surfaces facing it.
+struct Decal {
+    mat4 worldToDecal;
+    vec4 color;       // rgb tint, a opacity (times the texture's alpha)
+    vec4 axisRough;   // xyz decal up axis (world), w roughness override (< 0 keeps the surface's)
+    uvec4 tex;        // x base colour texture (0 = white)
+};
+
 struct LocalLight {
     vec4 posRadius;   // xyz position, w radius (influence range)
     vec4 colorInt;    // rgb colour * intensity
@@ -15,10 +23,11 @@ struct LocalLight {
 };
 
 layout(std430, set = 2, binding = 8) readonly buffer LightData {
-    uvec4 lightHead;  // x light count, y sun cascades (layers 4.. of the shadow array)
+    uvec4 lightHead;  // x light count, y sun cascades (layers 4.. of the shadow array), z decals, w bit 0 image based lighting, bit 1 depth only
     vec4 lightScreen; // width, height, near, far
     mat4 taaPrev;     // previous frame view-projection (unjittered, Vulkan clip) for the TAA resolve
     mat4 spotVP[6];   // view-projection (Vulkan clip) of the shadow layers: 4 spots, then the sun cascades
+    Decal decals[64];
     LocalLight lights[];
 };
 layout(set = 2, binding = 10) uniform sampler2DArrayShadow spotShadowMap;

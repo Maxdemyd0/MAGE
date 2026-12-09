@@ -912,6 +912,28 @@ void TestPathTracerHistory(const std::filesystem::path& shaders) {
     CHECK(trace(4));
     CHECK(tracer.Stats().hardResets == 3);
 
+    // Meshes added after startup are appended: first into the spare room of the geometry buffers, then past it (new buffers).
+    cam.position = {0.0f, 1.0f, -6.0f};
+    cam.target = {0.0f, 1.0f, 0.0f};
+    const MeshData ball = *meshes.GetData(meshes.Find("sphere"));
+    int added = 0;
+    for (const int upTo : {1, 120}) {
+        MeshHandle last = 0;
+        for (; added < upTo; ++added) last = meshes.Add("streamed" + std::to_string(added), ball);
+        scene.clear();
+        scene.push_back(MakeCommand(last, {0, 1, 0}, {3, 3, 3}, {0.1f, 0.1f, 0.1f}));
+        scene[0].material.emissive = {0.0f, 4.0f, 0.0f};
+        tracer.ResetAccumulation();
+        CHECK(trace(6));
+        const uint8_t* rgba = nullptr;
+        uint32_t w = 0, h = 0;
+        uint64_t sequence = 0;
+        CHECK(tracer.LatestFrame(rgba, w, h, sequence));
+        const uint8_t* centre = rgba + (static_cast<size_t>(h / 2) * w + w / 2) * 4;
+        std::printf("  streamed mesh %d: centre %d,%d,%d\n", added, centre[0], centre[1], centre[2]);
+        CHECK(centre[1] > centre[0] + 15 && centre[1] > centre[2] + 40); // tonemapped glow: still green, never sky or ground
+    }
+
     PathTracerSettings preset;
     preset.ApplyPreset(PathTracerPreset::Performance);
     CHECK(preset.renderScale < 1.0f && preset.lightSamples == 1);
@@ -955,6 +977,59 @@ void TestSunCascades(const std::filesystem::path& shaders) {
     CHECK(std::abs(Pixel(lit, W, W - 20, H - 10).r - Pixel(shadowed, W, W - 20, H - 10).r) < 8); // no acne on open ground
 }
 
+// Decals paint only what lies inside their box; image based lighting takes its colour from the sky and ground around.
+void TestDecalsAndIbl(const std::filesystem::path& shaders) {
+    VulkanRaster raster;
+    std::string error;
+    if (!raster.Init(shaders, nullptr, &error)) return;
+    MeshLibrary meshes;
+    meshes.CreateDefaultPrimitives();
+    Camera cam;
+    cam.position = {0.0f, 6.0f, -6.0f};
+    cam.target = {0.0f, 0.0f, 0.0f};
+    cam.fovDegrees = 60.0f;
+    LightingSettings light;
+    std::vector<DrawCommand> scene;
+    scene.push_back(MakeCommand(meshes.Find("plane"), {0, 0, 0}, {80, 1, 80}, {0.6f, 0.6f, 0.6f}));
+    constexpr int W = 320, H = 180;
+    std::vector<uint8_t> plain, painted;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, plain));
+    Decal decal;
+    decal.transform[0] = 2.0f;  // 2 x 1 x 2 m box at the origin
+    decal.transform[10] = 2.0f;
+    decal.color[0] = 0.9f; decal.color[1] = 0.05f; decal.color[2] = 0.05f;
+    raster.SetDecals(&decal, 1);
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, painted));
+    CHECK(raster.Stats().decals == 1);
+    const Rgba in = Pixel(painted, W, W / 2, H / 2), out = Pixel(painted, W, 20, H / 2), before = Pixel(plain, W, 20, H / 2);
+    std::printf("  decal: inside %d,%d,%d outside %d,%d,%d\n", in.r, in.g, in.b, out.r, out.g, out.b);
+    CHECK(in.r > in.g * 2);
+    CHECK(std::abs(out.r - before.r) < 3 && std::abs(out.g - before.g) < 3);
+    raster.SetDecals(nullptr, 0);
+
+    // A mirror-like metal ball under a red sky over green ground: its upper part reflects red, its lower part green.
+    light.sunIntensity = 0.0f;
+    light.skyZenith = {1.0f, 0.0f, 0.0f};
+    light.skyHorizon = {0.8f, 0.0f, 0.0f};
+    light.groundColor = {0.0f, 0.8f, 0.0f};
+    light.ambientIntensity = 1.0f;
+    cam.position = {0.0f, 1.0f, -4.0f};
+    cam.target = {0.0f, 1.0f, 0.0f};
+    scene.clear();
+    scene.push_back(MakeCommand(meshes.Find("sphere"), {0, 1, 0}, {2, 2, 2}, {0.95f, 0.95f, 0.95f}, 1.0f, 0.05f));
+    PostSettings post;
+    post.ibl = true;
+    raster.SetPost(post);
+    std::vector<uint8_t> lit;
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, lit));
+    CHECK(raster.RenderToImage(scene, meshes, cam, light, W, H, lit)); // a second frame reuses the map
+    CHECK(raster.Stats().ibl);
+    const Rgba top = Pixel(lit, W, W / 2, H / 2 - 28), bottom = Pixel(lit, W, W / 2, H / 2 + 28);
+    std::printf("  ibl: ball top %d,%d,%d bottom %d,%d,%d\n", top.r, top.g, top.b, bottom.r, bottom.g, bottom.b);
+    CHECK(top.r > top.g + 60);
+    CHECK(bottom.g > bottom.r + 60);
+}
+
 int main(int, char** argv) {
     const std::filesystem::path shaders = std::filesystem::absolute(argv[0]).parent_path() / "shaders";
     TestRenderGraph();
@@ -965,6 +1040,7 @@ int main(int, char** argv) {
     TestLocalLights(shaders);
     TestTemporalAA(shaders);
     TestPost(shaders);
+    TestDecalsAndIbl(shaders);
     TestSunCascades(shaders);
     TestPathTracerHistory(shaders);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
