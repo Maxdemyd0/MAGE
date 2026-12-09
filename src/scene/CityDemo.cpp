@@ -3,6 +3,8 @@
 #include "scene/CityDemo.h"
 
 #include "audio/AudioEngine.h"
+#include "renderer/Texture.h"
+#include "scene/CityTextures.h"
 
 #include "core/Engine.h"
 #include "core/Log.h"
@@ -40,6 +42,18 @@ struct CityPartsComponent {
 };
 
 struct MaterialParams { float metallic, roughness, clearcoat; bool shadows; };
+// Which procedural texture a surface gets (-1: none). Warm walls are brick, the rest render/panels.
+int TextureFor(MaterialClass material, const glm::vec3& colour) {
+    switch (material) {
+    case MaterialClass::Asphalt: return static_cast<int>(CityTexture::Asphalt);
+    case MaterialClass::Concrete: return static_cast<int>(CityTexture::Pavement);
+    case MaterialClass::Paint: return static_cast<int>(colour.r > colour.b * 1.35f && colour.r < 0.75f ? CityTexture::Brick : CityTexture::Plaster);
+    case MaterialClass::Wood: return static_cast<int>(CityTexture::Wood);
+    case MaterialClass::Sand: return static_cast<int>(CityTexture::Sand);
+    default: return -1;
+    }
+}
+
 MaterialParams ParamsFor(MaterialClass c) {
     switch (c) {
         case MaterialClass::Asphalt: return {0.0f, 0.93f, 0.0f, false};
@@ -159,6 +173,8 @@ std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData
     for (auto& [key, g] : ordered) {
         MeshData md;
         std::unordered_map<uint32_t, uint32_t> remap;
+        const int texture = TextureFor(mesh.material, g->sum / static_cast<float>(g->n));
+        const float uvMetres = texture < 0 ? 1.0f : MakeCityTexture(static_cast<CityTexture>(texture), 8).metres;
         for (uint32_t t : g->tris)
             for (int k = 0; k < 3; ++k) {
                 const uint32_t src = mesh.indices[t + k];
@@ -166,7 +182,7 @@ std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData
                 if (it == remap.end()) {
                     const CityVertex& v = mesh.vertices[src];
                     it = remap.emplace(src, static_cast<uint32_t>(md.vertices.size())).first;
-                    md.vertices.push_back({v.pos, v.normal, v.uv});
+                    md.vertices.push_back({v.pos, v.normal, v.uv / uvMetres});
                 }
                 md.indices.push_back(it->second);
             }
@@ -174,6 +190,7 @@ std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData
         p.mesh = engine.GetRenderer().Meshes().Add(std::format("{}_{}", name, m_uploadCounter++), md);
         const glm::vec3 mean = g->sum / static_cast<float>(g->n);
         p.material = mesh.material;
+        p.texture = texture;
         if (mesh.material == MaterialClass::Emissive) {
             p.albedo = glm::vec3(0.02f);
             p.emissive = mean * kEmissiveScale;
@@ -196,7 +213,22 @@ void CityDemo::DestroyStatic(Engine& engine) {
     m_cityAudio.Shutdown(engine.GetAudio());
 }
 
+void CityDemo::CreateTextures(Engine& engine) {
+    TextureLibrary& library = engine.GetRenderer().Textures();
+    const char* names[] = {"asphalt", "pavement", "brick", "plaster", "wood", "sand"};
+    for (int i = 0; i < static_cast<int>(CityTexture::Count); ++i) {
+        const std::string base = std::format("city://{}", names[i]), normal = base + "_n";
+        m_textures[i][0] = library.Find(base, true);
+        m_textures[i][1] = library.Find(normal, false);
+        if (m_textures[i][0] && m_textures[i][1]) continue;
+        CityTextureImage img = MakeCityTexture(static_cast<CityTexture>(i));
+        m_textures[i][0] = library.Add(base, img.size, img.size, std::move(img.baseColor), true);
+        m_textures[i][1] = library.Add(normal, img.size, img.size, std::move(img.normal), false);
+    }
+}
+
 void CityDemo::SpawnStatic(Engine& engine) {
+    CreateTextures(engine);
     Registry& reg = engine.GetRegistry();
     size_t pieces = 0;
     for (const CityChunk& chunk : m_geometry.chunks) {
@@ -218,6 +250,11 @@ void CityDemo::SpawnStatic(Engine& engine) {
                 const Entity e = engine.SpawnPrimitive(d);
                 if (e == NullEntity) continue;
                 m_static.push_back(e);
+                if (p.texture >= 0)
+                    if (MeshComponent* mc = reg.TryGet<MeshComponent>(e)) {
+                        mc->baseColorTexture = m_textures[p.texture][0];
+                        mc->normalTexture = m_textures[p.texture][1];
+                    }
                 if (m.material == MaterialClass::Emissive) m_emissiveStatic.push_back({e, p.emissive});
                 if (m.material == MaterialClass::Asphalt || m.material == MaterialClass::Marking ||
                     m.material == MaterialClass::Sand || m.material == MaterialClass::Concrete)

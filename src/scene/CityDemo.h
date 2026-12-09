@@ -86,13 +86,14 @@ public:
     size_t StaticEntityCount() const { return m_static.size(); }
 
 private:
-    struct Piece { uint32_t mesh = 0; glm::vec3 albedo{0.8f}; glm::vec3 emissive{0.0f}; city::MaterialClass material = city::MaterialClass::Paint; };
+    struct Piece { uint32_t mesh = 0; glm::vec3 albedo{0.8f}; glm::vec3 emissive{0.0f}; city::MaterialClass material = city::MaterialClass::Paint; int texture = -1; };
     struct PartAsset { std::string name; glm::vec3 pivot{0.0f}; std::vector<Piece> pieces; };
     struct ModelAsset { std::vector<PartAsset> parts; float height = 1.5f, length = 4.5f; };
 
     bool BuildCity(Engine& engine, const city::CityDesc& desc, const city::DistrictDesc& district, bool keepCamera);
     void DestroyStatic(Engine& engine);
     void SpawnStatic(Engine& engine);
+    void CreateTextures(Engine& engine);
     void SpawnSignals(Engine& engine);
     void SpawnLineup(Engine& engine);
     void SoakTick(Engine& engine, Testbed& testbed, float dt);
@@ -143,6 +144,7 @@ private:
     size_t m_vehicleParts = 0;
 
     CityAudio m_cityAudio;
+    uint32_t m_textures[6][2] = {};     // city PBR textures: base colour, normal
 
     // Camera modes.
     city::ShowcaseSequence m_showcase;

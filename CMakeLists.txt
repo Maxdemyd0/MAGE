@@ -79,6 +79,7 @@ set(MAGE_ENGINE_SOURCES
     src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
     src/scene/CityDemo.h            src/scene/CityDemo.cpp  src/scene/CityDemoEditor.cpp
     src/scene/CityAudio.h           src/scene/CityAudio.cpp
+    src/scene/CityTextures.h        src/scene/CityTextures.cpp
     src/city/CityWorld.h            src/city/CityWorld.cpp
     src/scene/SoakTest.h            src/scene/SoakTest.cpp
     src/scene/Benchmark.h           src/scene/Benchmark.cpp
