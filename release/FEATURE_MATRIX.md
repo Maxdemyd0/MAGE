@@ -21,9 +21,9 @@ Status words: **Done** = implemented and exercised by running it; **Partial** = 
 | Menu, Cinematic Showcase, Benchmark | Done | run |
 | City Editor (validated model + in-engine window, live rebuild) | Done; panel widgets not driven automatically | model tests; `--city-edit-test`; viewport mouse picking/drag/split/delete through a synthetic pointer (ctest `city_editor_mouse`) |
 | Vulkan display path | Done (renderer session) | GL vs Vulkan captures within 1/255 mean difference |
-| Path tracer with the city | Not verified (soak never toggled it) | - |
+| Path tracer with the city | Runs in the city; toggled with raster for an hour in the integrated soak without a crash. 1080p path traced reaches 42-59 FPS (46-55 traced FPS in day/night/rain), below the 60 FPS goal; image quality below acceptance (docs/M3_TRACKER.md) | `docs/m3/city_soak_integrated.csv`, `BENCHMARK_REPORT.md` |
 | One-click launchers | Windows done; Linux script exercised only in a software-rendered container (Vulkan failed, OpenGL fallback worked) | Windows run exit 0 on the final main build; Docker test `tools/docker/test-launcher.sh` |
-| 60-minute soak | Done, no crash; slow residual private-memory growth (+43 MB / 50 min after warm-up) | `docs/m3/city_soak_60min.csv`, `tools/analyze_soak.py` |
+| 60-minute soak | Done twice. Integrated soak (gameplay trial, 3621 s): no crash, heap flat, private +64 MB over the hour on a mode-dependent sawtooth, 43 stalls over 50 ms (cause of one 60 s cluster unproven) | `docs/m3/city_soak_integrated.csv`, `docs/m3/city_soak_60min.csv` |
 | Gameplay layer (characters, vehicle entry/exit, AI<->player ownership, cameras, interactions) | **Not in main**; trial merge 23/23 Release and Debug, city gameplay checks pass | `docs/M3_GAMEPLAY_MERGE_TRIAL.md`; awaiting CEO approval |
 | Real-time cinematic (86 s) | Done (screen recording of the live showcase) | `release/video/` |
 | Audio from city events (engines, braking, tyres dry/wet, horns, footsteps by surface, traffic bed, downtown reverb, occlusion, virtualization) | Done, **not listened to** | ctest `city_audio` (offline render); samples and checklist in `docs/m3/city_audio/` |
