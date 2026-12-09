@@ -49,6 +49,7 @@ public:
         float playerStartX = 0.0f, playerStartZ = 0.0f;
         bool soak = false;             // --city-soak: endless mode / weather / clock / renderer / rebuild cycling with memory logging
         std::string soakCsv;
+    bool detailLod = true;         // hide small static detail far from the camera (--city-no-lod)
     bool postEffects = true;       // bloom + ambient occlusion on the Vulkan display path (--city-no-post)
     bool hideStats = false;        // --city-clean: no statistics overlay (recordings)
     double soakRebuildSeconds = 600.0;   // --city-soak-rebuild <s>
@@ -82,6 +83,7 @@ public:
     void SetMode(Engine& engine, Testbed& testbed, Mode mode);
     bool WantsQuit() const { return m_quit; }
     bool BenchmarkMode() const { return m_mode == Mode::Benchmark; }
+    bool EditorCheckPassed() const { return m_editorCheckPassed; }
     std::string SummaryLine() const;
 
     // Environment (time / weather) for scripted screenshots.
@@ -92,13 +94,19 @@ public:
     size_t StaticEntityCount() const { return m_static.size(); }
 
 private:
-    struct Piece { uint32_t mesh = 0; glm::vec3 albedo{0.8f}; glm::vec3 emissive{0.0f}; city::MaterialClass material = city::MaterialClass::Paint; };
+    struct Piece { uint32_t mesh = 0; glm::vec3 albedo{0.8f}; glm::vec3 emissive{0.0f}; city::MaterialClass material = city::MaterialClass::Paint; int texture = -1; };
     struct PartAsset { std::string name; glm::vec3 pivot{0.0f}; std::vector<Piece> pieces; };
     struct ModelAsset { std::vector<PartAsset> parts; float height = 1.5f, length = 4.5f; };
 
     bool BuildCity(Engine& engine, const city::CityDesc& desc, const city::DistrictDesc& district, bool keepCamera);
     void DestroyStatic(Engine& engine);
     void SpawnStatic(Engine& engine);
+    void UpdateDetailLod(Engine& engine);
+    // Static detail that can be hidden with distance. Meshes stay resident: this is visibility LOD, not asset streaming.
+    struct DetailItem { Entity entity = NullEntity; glm::vec3 min{0.0f}, max{0.0f}; float range = 0.0f; };
+    std::vector<DetailItem> m_detail;
+    size_t m_detailCursor = 0, m_detailHidden = 0;
+    void CreateTextures(Engine& engine);
     void SpawnSignals(Engine& engine);
     void SpawnLineup(Engine& engine);
     void SoakTick(Engine& engine, Testbed& testbed, float dt);
@@ -130,6 +138,10 @@ private:
     void DrawEditor(Engine& engine, Testbed& testbed);
     void ApplyEditedCity(Engine& engine, Testbed& testbed);
     bool GroundRay(Engine& engine, glm::vec2 mouse, glm::vec2& out) const;
+    // Viewport mouse editing, separated from Input so that the self-test can drive it with a synthetic pointer.
+    struct EditorPointer { glm::vec2 position{0.0f}; bool leftDown = false, leftPressed = false, rightPressed = false; };
+    void HandleEditorPointer(Engine& engine, const EditorPointer& pointer);
+    bool CheckEditorMouse(Engine& engine);
 
     Options m_options;
     Mode m_mode = Mode::Menu;
@@ -152,6 +164,16 @@ private:
     double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 60.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;
     int m_soakModeIndex = 0, m_soakRebuilds = 0, m_soakPtToggles = 0;
     float m_soakRain = 0.0f;
+    // stall attribution (soak only): frames over 50 ms are logged with what had just happened
+    double m_soakModeAt = 0.0, m_soakRebuildAt = -100.0, m_soakPtAt = -100.0, m_soakWorstMs = 0.0;
+    int m_soakSlowFrames = 0, m_soakStalls = 0;
+    uint64_t m_soakSpawned = 0;
+    void SoakGameplay(Engine& engine);      // enter / drive / exit a traffic car, knock-downs and crouching during the soak
+    double m_soakNextAction = 5.0;
+    int m_soakEntries = 0, m_soakExits = 0, m_soakKnockdowns = 0, m_soakRefused = 0;
+    Entity m_soakCar = NullEntity;
+    bool m_soakDrove = false;
+    int m_soakDrives = 0;
     std::FILE* m_soakCsv = nullptr;
     std::vector<ModelAsset> m_vehicleModels, m_pedModels;
     std::vector<bool> m_vehicleModelBuilt, m_pedModelBuilt;
@@ -161,6 +183,7 @@ private:
     size_t m_vehicleParts = 0;
 
     CityAudio m_cityAudio;
+    uint32_t m_textures[6][2] = {};     // city PBR textures: base colour, normal
 
     // Camera modes.
     GameplayDriver m_driver;
@@ -203,6 +226,7 @@ private:
     float m_editorSpeed = 11.1f;
     bool m_dragging = false;
     int m_selfTestStage = 0;
+    bool m_editorCheckPassed = false;
     double m_selfTestTime = 0.0;
     bool m_editorCamera = false;
     glm::vec2 m_editorCamXZ{210.0f, 200.0f};

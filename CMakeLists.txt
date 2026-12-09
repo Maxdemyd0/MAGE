@@ -81,6 +81,7 @@ set(MAGE_ENGINE_SOURCES
     src/scene/EnvironmentDemo.h     src/scene/EnvironmentDemo.cpp
     src/scene/CityDemo.h            src/scene/CityDemo.cpp  src/scene/CityDemoEditor.cpp
     src/scene/CityAudio.h           src/scene/CityAudio.cpp
+    src/scene/CityTextures.h        src/scene/CityTextures.cpp
     src/city/CityWorld.h            src/city/CityWorld.cpp
     src/scene/SoakTest.h            src/scene/SoakTest.cpp
     src/scene/Benchmark.h           src/scene/Benchmark.cpp
@@ -228,6 +229,8 @@ if(BUILD_TESTING)
     add_test(NAME navigation COMMAND MAGE_NavTests)
     mage_add_executable(MAGE_CityAudioTests tests/CityAudioTests.cpp)
     add_test(NAME city_audio COMMAND MAGE_CityAudioTests)
+    add_test(NAME city_editor_mouse COMMAND MAGE_Runtime --city --city-mode explore --city-editor --city-edit-test --gl --raster --background --no-scripts --quit-after 14)
+    set_tests_properties(city_editor_mouse PROPERTIES WORKING_DIRECTORY "${MAGE_BIN_DIR}" TIMEOUT 120)
     mage_add_executable(MAGE_AudioTests tests/AudioTests.cpp)
     add_test(NAME audio COMMAND MAGE_AudioTests)
     mage_add_executable(MAGE_AudioSignalTests tests/AudioSignalTests.cpp)

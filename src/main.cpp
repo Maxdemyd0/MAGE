@@ -109,6 +109,7 @@ int main(int argc, char** argv) {
     std::string citySoakCsv, cityRecordDirectory;
     double citySoakRebuild = 600.0;
     bool cityClean = false, cityNoPost = false;
+    bool cityNoLod = false;
     float cityStart = 0.0f, cityPlayerX = 0.0f, cityPlayerZ = 0.0f;
     bool cityHasPlayer = false;
     std::string cityModeArg = "menu", cityFile, cityShowcase;
@@ -179,6 +180,7 @@ int main(int argc, char** argv) {
         else if (arg == "--city-soak-csv" && i + 1 < argc) citySoakCsv = argv[++i];
         else if (arg == "--city-clean") cityClean = true;
         else if (arg == "--city-no-post") cityNoPost = true;
+        else if (arg == "--city-no-lod") cityNoLod = true;
         else if (arg == "--city-soak-rebuild" && i + 1 < argc) citySoakRebuild = std::atof(argv[++i]);
         else if (arg == "--city-player" && i + 2 < argc) { cityHasPlayer = true; cityPlayerX = static_cast<float>(std::atof(argv[i + 1])); cityPlayerZ = static_cast<float>(std::atof(argv[i + 2])); i += 2; }
         else if (arg == "--city-start" && i + 1 < argc) cityStart = static_cast<float>(std::atof(argv[++i]));
@@ -280,7 +282,8 @@ int main(int argc, char** argv) {
         co.soakRebuildSeconds = citySoakRebuild;
         co.hideStats = cityClean;
         co.postEffects = !cityNoPost;
-        if (citySoak) { co.mode = mage::CityDemo::Mode::Showcase; autodrive = true; }
+        co.detailLod = !cityNoLod;
+        if (citySoak) { co.mode = mage::CityDemo::Mode::Showcase; autodrive = false; }   // CityDemo::SoakGameplay drives
         co.hasPlayerStart = cityHasPlayer;
         co.playerStartX = cityPlayerX;
         co.playerStartZ = cityPlayerZ;
@@ -490,5 +493,6 @@ int main(int argc, char** argv) {
 
     engine.Run();
     engine.Shutdown();
-    return (gameplayCheck && !ground.CheckPassed()) || (cityGameplayCheck && !city.GameplayCheckPassed()) ? 1 : 0;
+    return (gameplayCheck && !ground.CheckPassed()) || (cityGameplayCheck && !city.GameplayCheckPassed()) ||
+           (cityEditTest && !city.EditorCheckPassed()) ? 1 : 0;
 }

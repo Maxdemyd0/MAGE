@@ -4,6 +4,8 @@
 
 #include "renderer/EnvironmentRender.h"
 #include "audio/AudioEngine.h"
+#include "renderer/Texture.h"
+#include "scene/CityTextures.h"
 
 #include "core/Engine.h"
 #include "core/Log.h"
@@ -46,6 +48,18 @@ struct CityPartsComponent {
 };
 
 struct MaterialParams { float metallic, roughness, clearcoat; bool shadows; };
+// Which procedural texture a surface gets (-1: none). Warm walls are brick, the rest render/panels.
+int TextureFor(MaterialClass material, const glm::vec3& colour) {
+    switch (material) {
+    case MaterialClass::Asphalt: return static_cast<int>(CityTexture::Asphalt);
+    case MaterialClass::Concrete: return static_cast<int>(CityTexture::Pavement);
+    case MaterialClass::Paint: return static_cast<int>(colour.r > colour.b * 1.35f && colour.r < 0.75f ? CityTexture::Brick : CityTexture::Plaster);
+    case MaterialClass::Wood: return static_cast<int>(CityTexture::Wood);
+    case MaterialClass::Sand: return static_cast<int>(CityTexture::Sand);
+    default: return -1;
+    }
+}
+
 MaterialParams ParamsFor(MaterialClass c) {
     switch (c) {
         case MaterialClass::Asphalt: return {0.0f, 0.93f, 0.0f, false};
@@ -198,6 +212,8 @@ std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData
     for (auto& [key, g] : ordered) {
         MeshData md;
         std::unordered_map<uint32_t, uint32_t> remap;
+        const int texture = TextureFor(mesh.material, g->sum / static_cast<float>(g->n));
+        const float uvMetres = texture < 0 ? 1.0f : MakeCityTexture(static_cast<CityTexture>(texture), 8).metres;
         for (uint32_t t : g->tris)
             for (int k = 0; k < 3; ++k) {
                 const uint32_t src = mesh.indices[t + k];
@@ -205,7 +221,7 @@ std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData
                 if (it == remap.end()) {
                     const CityVertex& v = mesh.vertices[src];
                     it = remap.emplace(src, static_cast<uint32_t>(md.vertices.size())).first;
-                    md.vertices.push_back({v.pos, v.normal, v.uv});
+                    md.vertices.push_back({v.pos, v.normal, v.uv / uvMetres});
                 }
                 md.indices.push_back(it->second);
             }
@@ -213,6 +229,7 @@ std::vector<CityDemo::Piece> CityDemo::Upload(Engine& engine, const CityMeshData
         p.mesh = engine.GetRenderer().Meshes().Add(std::format("{}_{}", name, m_uploadCounter++), md);
         const glm::vec3 mean = g->sum / static_cast<float>(g->n);
         p.material = mesh.material;
+        p.texture = texture;
         if (mesh.material == MaterialClass::Emissive) {
             p.albedo = glm::vec3(0.02f);
             p.emissive = mean * kEmissiveScale;
@@ -232,10 +249,46 @@ void CityDemo::DestroyStatic(Engine& engine) {
     m_lenses.clear();
     m_emissiveStatic.clear();
     m_wetStatic.clear();
+    m_detail.clear();
+    m_detailCursor = m_detailHidden = 0;
     m_cityAudio.Shutdown(engine.GetAudio());
 }
 
+void CityDemo::CreateTextures(Engine& engine) {
+    TextureLibrary& library = engine.GetRenderer().Textures();
+    const char* names[] = {"asphalt", "pavement", "brick", "plaster", "wood", "sand"};
+    for (int i = 0; i < static_cast<int>(CityTexture::Count); ++i) {
+        const std::string base = std::format("city://{}", names[i]), normal = base + "_n";
+        m_textures[i][0] = library.Find(base, true);
+        m_textures[i][1] = library.Find(normal, false);
+        if (m_textures[i][0] && m_textures[i][1]) continue;
+        CityTextureImage img = MakeCityTexture(static_cast<CityTexture>(i));
+        m_textures[i][0] = library.Add(base, img.size, img.size, std::move(img.baseColor), true);
+        m_textures[i][1] = library.Add(normal, img.size, img.size, std::move(img.normal), false);
+    }
+}
+
+void CityDemo::UpdateDetailLod(Engine& engine) {
+    if (m_detail.empty()) return;
+    Registry& reg = engine.GetRegistry();
+    const glm::vec3 eye = engine.GetCamera().position;
+    // A bounded number per frame keeps the cost flat; the whole list is revisited within a few frames.
+    const size_t budget = std::min<size_t>(m_detail.size(), 192);
+    for (size_t n = 0; n < budget; ++n) {
+        const DetailItem& d = m_detail[m_detailCursor];
+        m_detailCursor = (m_detailCursor + 1) % m_detail.size();
+        MeshComponent* mc = reg.TryGet<MeshComponent>(d.entity);
+        if (!mc) continue;
+        const float distance = glm::distance(eye, glm::clamp(eye, d.min, d.max));
+        const bool visible = distance < (mc->visible ? d.range + 20.0f : d.range);   // hysteresis
+        if (visible == mc->visible) continue;
+        mc->visible = visible;
+        if (visible) --m_detailHidden; else ++m_detailHidden;
+    }
+}
+
 void CityDemo::SpawnStatic(Engine& engine) {
+    CreateTextures(engine);
     Registry& reg = engine.GetRegistry();
     size_t pieces = 0;
     for (const CityChunk& chunk : m_geometry.chunks) {
@@ -257,6 +310,14 @@ void CityDemo::SpawnStatic(Engine& engine) {
                 const Entity e = engine.SpawnPrimitive(d);
                 if (e == NullEntity) continue;
                 m_static.push_back(e);
+                const float range = m.material == MaterialClass::Marking ? 260.0f : m.material == MaterialClass::Wood ? 180.0f
+                                  : m.material == MaterialClass::Metal ? 240.0f : m.material == MaterialClass::Foliage ? 450.0f : 0.0f;
+                if (range > 0.0f && m_options.detailLod) m_detail.push_back({e, m.boundsMin, m.boundsMax, range});
+                if (p.texture >= 0)
+                    if (MeshComponent* mc = reg.TryGet<MeshComponent>(e)) {
+                        mc->baseColorTexture = m_textures[p.texture][0];
+                        mc->normalTexture = m_textures[p.texture][1];
+                    }
                 if (m.material == MaterialClass::Emissive) m_emissiveStatic.push_back({e, p.emissive});
                 if (m.material == MaterialClass::Asphalt || m.material == MaterialClass::Marking ||
                     m.material == MaterialClass::Sand || m.material == MaterialClass::Concrete)
@@ -453,6 +514,11 @@ void CityDemo::DetachAgent(Engine& engine, Entity e) {
     auto& registry = engine.GetRegistry();
     if (const auto* v = registry.TryGet<VehicleComponent>(e)) engine.GetPhysics().DestroyVehicle(v->vehicle);
     if (const auto* rb = registry.TryGet<RigidBodyComponent>(e)) engine.GetPhysics().DestroyBody(rb->body);
+    // CityWorld destroys the entity straight from the registry, so the engine never sees it: release the engine sound here.
+    if (AudioSourceComponent* sound = engine.GetRegistry().TryGet<AudioSourceComponent>(e); sound && sound->emitter) {
+        engine.GetAudio().DestroyEmitter(sound->emitter);
+        sound->emitter = 0;
+    }
     if (auto* parts = engine.GetRegistry().TryGet<CityPartsComponent>(e))
     {
         for (const auto& p : parts->parts) {
@@ -1108,7 +1174,7 @@ void CityDemo::SubmitLights(Engine& engine, Testbed& testbed) {
         const SignalState s = m_sim->Signals().State(h.node, h.phase);
         const glm::vec3 col = s == SignalState::Green ? glm::vec3(0.1f, 1.0f, 0.25f) : s == SignalState::Yellow ? glm::vec3(1.0f, 0.75f, 0.05f) : glm::vec3(1.0f, 0.08f, 0.05f);
         const glm::vec3 fwd(std::sin(h.yaw), 0, std::cos(h.yaw));
-        submit(make(h.position + fwd * 0.4f, col, 4.0f, 7.0f));
+        submit(make(h.position + fwd * 0.4f, col, 1.4f, 4.5f));   // a hint of spill, not a floodlight
     }
     // lit windows: one warm light per nearby building facade, brighter for storefronts
     if (night > 0.3f) {
@@ -1127,11 +1193,94 @@ void CityDemo::SubmitLights(Engine& engine, Testbed& testbed) {
     }
 }
 
+void CityDemo::SoakGameplay(Engine& engine) {
+    if (m_mode != Mode::Explore || m_editorCamera || m_soakTime < m_soakNextAction) return;
+    m_soakNextAction = m_soakTime + 5.0;
+    Registry& reg = engine.GetRegistry();
+    Input& in = engine.GetInput();
+    in.InjectKey(GLFW_KEY_LEFT_CONTROL, false);
+    in.InjectKey(GLFW_KEY_W, false);
+    if (m_driver.InVehicle()) {
+        // drive for one period, then brake until it is slow enough to leave
+        if (!m_soakDrove) {
+            m_soakDrove = true;
+            ++m_soakDrives;
+            in.InjectKey(GLFW_KEY_SPACE, false);
+            in.InjectKey(GLFW_KEY_W, true);
+        } else if (m_driver.RequestExit(engine)) {
+            ++m_soakExits;
+            m_soakDrove = false;
+        } else {
+            in.InjectKey(GLFW_KEY_SPACE, true);
+            m_soakNextAction = m_soakTime + 1.0;
+        }
+        return;
+    }
+    m_soakDrove = false;
+    in.InjectKey(GLFW_KEY_SPACE, false);
+    if (m_driver.phase != DriverPhase::OnFoot) return;
+    const auto* player = reg.TryGet<CharacterComponent>(m_driver.player);
+    if (!player || player->character == InvalidCharacter) return;
+    switch ((m_soakEntries + m_soakKnockdowns) % 3) {
+    case 2:
+        engine.KnockDown(m_driver.player, {1.0f, 0.75f, 0.25f}, 1.25f);
+        ++m_soakKnockdowns;
+        return;
+    default: break;
+    }
+    // step 2: the player stands beside the held car
+    if (reg.Valid(m_soakCar)) {
+        const Entity car = m_soakCar;
+        m_soakCar = NullEntity;
+        const uint32_t held = reg.Has<CityAgentComponent>(car) ? reg.Get<CityAgentComponent>(car).simId : 0xFFFFFFFFu;
+        if (PromoteVehicle(engine, car, GameplayDriver::DefaultDriverSeat)) {
+            ++m_soakEntries;
+        } else {
+            ++m_soakRefused;
+        }
+        if (held != 0xFFFFFFFFu) m_sim->Traffic().MutableVehicle(held).desiredFactor = 1.0f;
+        return;
+    }
+    // step 1: hold the nearest stopped car and stand the player beside it
+    in.InjectKey(GLFW_KEY_LEFT_CONTROL, (m_soakEntries % 2) == 1);
+    std::vector<std::pair<float, Entity>> stopped;
+    reg.Each<CityVehicleVisual, CityPartsComponent, TransformComponent>([&](Entity e, CityVehicleVisual& v, CityPartsComponent&, TransformComponent& t) {
+        if (v.speed <= 0.5f && !v.parked && reg.Has<CityAgentComponent>(e)) stopped.push_back({glm::distance(t.position, player->currPosition), e});
+    });
+    std::sort(stopped.begin(), stopped.end());
+    for (size_t i = 0; i < stopped.size() && i < 8; ++i) {
+        const TransformComponent& tf = reg.Get<TransformComponent>(stopped[i].second);
+        glm::vec3 beside = tf.position + tf.rotation * glm::vec3(2.2f, 0.0f, 0.0f);
+        beside.y = 0.2f;
+        if (!engine.SetCharacterEnabled(m_driver.player, true, beside)) continue;
+        m_soakCar = stopped[i].second;
+        m_sim->Traffic().MutableVehicle(reg.Get<CityAgentComponent>(m_soakCar).simId).desiredFactor = 0.0f;
+        m_soakNextAction = m_soakTime + 1.2;
+        return;
+    }
+}
+
 void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
     m_soakTime += dt;
+    SoakGameplay(engine);
+    const double frameMs = engine.GetFrameStats().frameMs;
+    m_soakWorstMs = std::max(m_soakWorstMs, frameMs);
+    if (frameMs > 33.4) ++m_soakSlowFrames;
+    const uint64_t spawned = m_world ? static_cast<uint64_t>(m_world->Stats().spawned) : 0;
+    if (frameMs > 50.0 && m_soakTime > 5.0) {
+        ++m_soakStalls;
+        std::string sections;
+        for (const auto& s : engine.GetProfiler().Samples())
+            if (s.lastMs > 3.0) sections += std::format(" {}={:.1f}", s.name, s.lastMs);
+        Log::Warn("[CityStall {:7.1f} s] frame {:.1f} ms, mode {}, {:.1f} s after mode change, {:.1f} s after rebuild, {:.1f} s after renderer switch, {} agents spawned this frame |{}",
+                  m_soakTime, frameMs, static_cast<int>(m_mode), m_soakTime - m_soakModeAt, m_soakTime - m_soakRebuildAt, m_soakTime - m_soakPtAt,
+                  spawned - std::min(spawned, m_soakSpawned), sections.empty() ? " no profiled section over 3 ms (outside engine sections: driver, OS or present)" : sections);
+    }
+    m_soakSpawned = spawned;
     // mode cycle: showcase -> benchmark route -> explore (the autodrive keys drive the car there) every 60 s
     if (m_soakTime >= m_soakNextMode) {
         m_soakNextMode += 60.0;
+        m_soakModeAt = m_soakTime;
         m_soakModeIndex = (m_soakModeIndex + 1) % 3;
         SetMode(engine, testbed, m_soakModeIndex == 0 ? Mode::Showcase : m_soakModeIndex == 1 ? Mode::Benchmark : Mode::Explore);
     }
@@ -1148,12 +1297,13 @@ void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
     if (m_soakTime >= m_soakNextPt) {
         m_soakNextPt += 60.0;
         Renderer& r = engine.GetRenderer();
-        if (r.PathTracingAvailable()) { r.pathTracing = !r.pathTracing; ++m_soakPtToggles; }
+        if (r.PathTracingAvailable()) { r.pathTracing = !r.pathTracing; ++m_soakPtToggles; m_soakPtAt = m_soakTime; }
     }
     if (m_soakTime >= m_soakNextRebuild) {
         m_soakNextRebuild += m_options.soakRebuildSeconds;
         m_editorNeedsApply = true;   // full city rebuild (geometry, entities, sim) every 10 minutes
         ++m_soakRebuilds;
+        m_soakRebuildAt = m_soakTime;
     }
     if (m_soakTime >= m_soakNextLog) {
         m_soakNextLog += 10.0;
@@ -1164,16 +1314,19 @@ void CityDemo::SoakTick(Engine& engine, Testbed& testbed, float dt) {
         Log::Info("[CitySoak {:6.0f} s] private {:.1f} MB, heap live {:.1f} MB in {} blocks, committed {:.1f} MB | entities {}, vehicles {}, peds {}, lights {}, {:.0f} FPS, mode {}, rain {:.1f}, rebuilds {}, pt toggles {}, {}",
                   m_soakTime, mem.privateBytes / 1048576.0, mem.heapAllocated / 1048576.0, mem.heapBlocks, mem.heapCommitted / 1048576.0, engine.GetRegistry().AliveCount(),
                   cs.vehicleEntities, cs.pedEntities, m_lightsSubmitted, fs.fps, static_cast<int>(m_mode), m_soakRain, m_soakRebuilds, m_soakPtToggles, pt ? "path traced" : "raster");
+        Log::Info("[CitySoak {:6.0f} s] gameplay: {} entry requests ({} refused), {} drives, {} exits, {} knock-downs | audio: {} emitters", m_soakTime, m_soakEntries, m_soakRefused, m_soakDrives, m_soakExits, m_soakKnockdowns, engine.GetAudio().ActiveCount());
         if (!m_options.soakCsv.empty() && !m_soakCsv) {
             m_soakCsv = std::fopen(m_options.soakCsv.c_str(), "w");
-            if (m_soakCsv) std::fprintf(m_soakCsv, "seconds,private_mb,heap_live_mb,heap_blocks,heap_committed_mb,entities,vehicles,peds,lights,fps,mode,rain,rebuilds,renderer\n");
+            if (m_soakCsv) std::fprintf(m_soakCsv, "seconds,private_mb,heap_live_mb,heap_blocks,heap_committed_mb,entities,vehicles,peds,lights,fps,mode,rain,rebuilds,renderer,worst_frame_ms,frames_over_33ms,stalls_over_50ms\n");
         }
         if (m_soakCsv) {
-            std::fprintf(m_soakCsv, "%.0f,%.2f,%.2f,%zu,%.2f,%zu,%d,%d,%u,%.0f,%d,%.1f,%d,%s\n", m_soakTime, mem.privateBytes / 1048576.0, mem.heapAllocated / 1048576.0, mem.heapBlocks,
+            std::fprintf(m_soakCsv, "%.0f,%.2f,%.2f,%zu,%.2f,%zu,%d,%d,%u,%.0f,%d,%.1f,%d,%s,%.1f,%d,%d\n", m_soakTime, mem.privateBytes / 1048576.0, mem.heapAllocated / 1048576.0, mem.heapBlocks,
                          mem.heapCommitted / 1048576.0, engine.GetRegistry().AliveCount(), cs.vehicleEntities, cs.pedEntities, m_lightsSubmitted, fs.fps, static_cast<int>(m_mode), m_soakRain,
-                         m_soakRebuilds, pt ? "pt" : "raster");
+                         m_soakRebuilds, pt ? "pt" : "raster", m_soakWorstMs, m_soakSlowFrames, m_soakStalls);
             std::fflush(m_soakCsv);
         }
+        m_soakWorstMs = 0.0;
+        m_soakSlowFrames = 0;
     }
 }
 
@@ -1345,7 +1498,12 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
             m_selfTestStage = 2;
         } else if (m_selfTestStage == 2 && m_selfTestTime > 6.0) {
             Log::Info("City edit self-test: after undo + rebuild {} static entities, {} triangles", m_static.size(), m_geometry.stats.triangles);
+            m_editorCamera = true;
             m_selfTestStage = 3;
+        } else if (m_selfTestStage == 3 && m_selfTestTime > 8.0) {   // the top-down camera has settled
+            m_editorCheckPassed = CheckEditorMouse(engine);
+            m_editorCamera = false;
+            m_selfTestStage = 4;
         }
     }
     if (m_options.soak) SoakTick(engine, testbed, dt);
@@ -1365,6 +1523,7 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
     SyncAgents(engine);
     SyncSignals(engine);
     SyncVehicleDamage(engine, dt);
+    UpdateDetailLod(engine);
     SyncAudio(engine, dt);
 }
 
@@ -1419,9 +1578,9 @@ std::string CityDemo::SummaryLine() const {
     const CityWorldStats& s = m_world->Stats();
     const CityAudioStats& a = m_cityAudio.Stats();
     return std::format("City: {} vehicles + {} pedestrians loaded, {} spawned / {} despawned, sim step {:.2f} ms, {} static entities, clock {:.2f} h; "
-                       "audio: {} tyre loops, {} footsteps, {} horns, {} brake squeals",
+                       "audio: {} tyre loops, {} footsteps, {} horns, {} brake squeals; detail LOD: {} of {} hidden",
                        s.vehicleEntities, s.pedEntities, s.spawned, s.despawned, m_sim->LastStep().totalUs / 1000.0, m_static.size(), m_sim->ClockHours(),
-                       a.tyreEmitters, a.footsteps, a.horns, a.squeals);
+                       a.tyreEmitters, a.footsteps, a.horns, a.squeals, m_detailHidden, m_detail.size());
 }
 
 // ------------------------------------------------------------------------------------------------ UI
