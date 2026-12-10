@@ -1642,16 +1642,33 @@ void CityDemo::DrawUI(Engine& engine, Testbed& testbed) {
 
 void CityDemo::DrawMenu(Engine& engine, Testbed& testbed) {
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.08f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.0f, 0.5f));
-    ImGui::SetNextWindowBgAlpha(0.72f);
+    const float scale = std::clamp(ds.y / 900.0f, 0.75f, 1.8f);
+    // styled panel: dark glass, rounded corners, warm accent
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f * scale, 24.0f * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * scale, 10.0f * scale));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.04f, 0.05f, 0.07f, 0.78f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.15f, 0.19f, 0.9f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.62f, 0.22f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.95f, 0.72f, 0.3f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.85f, 0.62f, 0.22f, 0.35f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.07f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.0f, 0.5f));
     ImGui::Begin("##citymenu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::SetWindowFontScale(2.2f);
-    ImGui::TextColored(ImVec4(0.95f, 0.8f, 0.4f, 1.0f), "MAGE");
-    ImGui::SetWindowFontScale(1.2f);
-    ImGui::TextDisabled("PROJECT METROPOLIS");
-    ImGui::SetWindowFontScale(1.5f);
-    ImGui::Dummy(ImVec2(0, 10));
-    const ImVec2 sz(320, 44);
+    ImGui::SetWindowFontScale(2.6f * scale);
+    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.38f, 1.0f), "MAGE");
+    ImGui::SetWindowFontScale(1.25f * scale);
+    ImGui::TextColored(ImVec4(0.8f, 0.85f, 0.92f, 1.0f), "PROJECT METROPOLIS");
+    ImGui::SetWindowFontScale(0.95f * scale);
+    ImGui::TextDisabled("A living coastal city, simulated and rendered in real time");
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + 4.0f), ImVec2(p.x + 120.0f * scale, p.y + 7.0f), IM_COL32(217, 158, 56, 255), 2.0f);
+        ImGui::Dummy(ImVec2(0, 16.0f * scale));
+    }
+    ImGui::SetWindowFontScale(1.45f * scale);
+    const ImVec2 sz(340.0f * scale, 46.0f * scale);
     if (ImGui::Button("Explore", sz)) SetMode(engine, testbed, Mode::Explore);
     if (ImGui::Button("Cinematic Showcase", sz)) SetMode(engine, testbed, Mode::Showcase);
     if (ImGui::Button("Benchmark", sz)) SetMode(engine, testbed, Mode::Benchmark);
@@ -1659,7 +1676,7 @@ void CityDemo::DrawMenu(Engine& engine, Testbed& testbed) {
     if (ImGui::Button("City Editor", sz)) { m_showEditor = true; }
     if (ImGui::Button("Quit", sz)) m_quit = true;
     if (m_showSettings) {
-        ImGui::SetWindowFontScale(1.0f);
+        ImGui::SetWindowFontScale(1.0f * scale);
         ImGui::Separator();
         ImGui::SliderFloat("Time of day", &m_hourSlider, 0.0f, 24.0f, "%.1f h");
         ImGui::SliderFloat("Rain", &m_rainSlider, 0.0f, 1.0f);
@@ -1667,9 +1684,13 @@ void CityDemo::DrawMenu(Engine& engine, Testbed& testbed) {
         ImGui::SliderInt("Vehicles", &m_settingsVehicles, 0, 400);
         ImGui::SliderInt("Pedestrians", &m_settingsPeds, 0, 800);
         if (ImGui::Button("Apply (reloads the city)")) m_editorNeedsApply = true, m_editorMessage.clear();
-        ImGui::TextDisabled("Explore: WASD move, Shift run, Space jump, F enter / leave car, F6 editor, F7 stats, F10 menu");
     }
+    ImGui::SetWindowFontScale(0.9f * scale);
+    ImGui::Dummy(ImVec2(0, 6.0f * scale));
+    ImGui::TextDisabled("WASD move   Shift run   Space jump   F car   F6 editor   F7 stats   F10 menu");
     ImGui::End();
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar(5);
 }
 
 void CityDemo::DrawStats(Engine& engine) {
