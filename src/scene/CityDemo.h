@@ -161,7 +161,7 @@ private:
     float m_wet = 0.0f;
     float m_night = 0.0f;
     uint32_t m_lightsSubmitted = 0;
-    double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 60.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;
+    double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 90.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;
     int m_soakModeIndex = 0, m_soakRebuilds = 0, m_soakPtToggles = 0;
     float m_soakRain = 0.0f;
     // stall attribution (soak only): frames over 50 ms are logged with what had just happened

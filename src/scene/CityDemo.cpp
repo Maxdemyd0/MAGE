@@ -15,6 +15,7 @@
 #include "environment/Environment.h"
 #include "physics/PhysicsWorld.h"
 #include "raytracing/PathTracer.h"
+#include <chrono>
 #include <fstream>
 #include "renderer/Renderer.h"
 #include "scene/SoakTest.h"
@@ -92,7 +93,7 @@ CityDemo::~CityDemo() { if (m_soakCsv) std::fclose(m_soakCsv); }
 bool CityDemo::Prepare(Engine& engine, Testbed& testbed, const Options& options) {
     m_options = options;
     if (options.hideStats) m_showStats = false;
-    m_soakNextRebuild = options.soakRebuildSeconds;
+    m_soakNextRebuild = options.soakRebuildSeconds + 17.0; // staggered so that rebuild, mode change and renderer switch never share a frame
     m_mode = options.mode;
     namespace fs = std::filesystem;
     auto resolve = [&](const std::string& rel) {
@@ -1508,7 +1509,11 @@ void CityDemo::Update(Engine& engine, Testbed& testbed, float dt) {
         }
     }
     if (m_options.soak) SoakTick(engine, testbed, dt);
-    if (m_editorNeedsApply) ApplyEditedCity(engine, testbed);
+    if (m_editorNeedsApply) {
+        const auto applyStart = std::chrono::steady_clock::now();
+        ApplyEditedCity(engine, testbed);
+        Log::Info("[CityRebuild] full city rebuild took {:.1f} ms on the main thread", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - applyStart).count());
+    }
     Input& input = engine.GetInput();
     if (input.IsKeyPressed(GLFW_KEY_F8)) m_showTimeline = !m_showTimeline;
     if (input.IsKeyPressed(GLFW_KEY_F7)) m_showStats = !m_showStats;
