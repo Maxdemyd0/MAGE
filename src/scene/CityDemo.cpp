@@ -535,7 +535,8 @@ void CityDemo::SyncAgents(Engine& engine) {
     const float night = m_night;
     const glm::vec3 cameraPosition = engine.GetCamera().position;
     const auto* pedModel = engine.GetAssets().GetModel(m_pedRig);
-    unsigned skeletalBudget = 28;
+    static const unsigned kSkeletalBudget = std::getenv("MAGE_CITY_SKEL") ? static_cast<unsigned>(std::atoi(std::getenv("MAGE_CITY_SKEL"))) : 28u;
+    unsigned skeletalBudget = kSkeletalBudget;
     reg.Each<CityAgentComponent, CityPartsComponent, TransformComponent>([&](Entity e, CityAgentComponent& agent, CityPartsComponent& parts, TransformComponent& tf) {
         const glm::quat root = tf.rotation;
         auto* interaction = reg.TryGet<VehicleComponent>(e);
