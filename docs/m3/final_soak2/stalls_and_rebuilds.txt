@@ -1,0 +1,14 @@
+[  618.716] [INFO ] [CityRebuild] full city rebuild took 126.4 ms on the main thread
+[ 1218.718] [INFO ] [CityRebuild] full city rebuild took 124.8 ms on the main thread
+[ 1818.719] [INFO ] [CityRebuild] full city rebuild took 124.0 ms on the main thread
+[ 2418.719] [INFO ] [CityRebuild] full city rebuild took 127.1 ms on the main thread
+[ 3018.720] [INFO ] [CityRebuild] full city rebuild took 122.6 ms on the main thread
+[ 3618.720] [INFO ] [CityRebuild] full city rebuild took 125.4 ms on the main thread
+[  101.136] [WARN ] [CityStall    99.5 s] frame 88.0 ms, mode 3, 39.5 s after mode change, 199.5 s after rebuild, 9.5 s after renderer switch, 0 agents spawned this frame | Render.ImGui=28.3 Render.Present=58.7 Frame=88.0
+[  618.729] [WARN ] [CityStall   617.1 s] frame 138.9 ms, mode 3, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=5.4 Frame=138.9
+[ 1195.627] [WARN ] [CityStall  1194.0 s] frame 144.5 ms, mode 3, 54.0 s after mode change, 577.0 s after rebuild, 24.0 s after renderer switch, 0 agents spawned this frame | Render.Present=143.5 Frame=144.5
+[ 1218.731] [WARN ] [CityStall  1217.1 s] frame 137.3 ms, mode 1, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=5.2 Frame=137.3
+[ 1818.734] [WARN ] [CityStall  1817.1 s] frame 138.6 ms, mode 2, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=5.9 Frame=138.6
+[ 2418.736] [WARN ] [CityStall  2417.1 s] frame 143.1 ms, mode 3, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=7.1 Frame=143.1
+[ 3018.734] [WARN ] [CityStall  3017.1 s] frame 136.1 ms, mode 1, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=6.0 Frame=136.1
+[ 3618.734] [WARN ] [CityStall  3617.1 s] frame 138.8 ms, mode 2, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=6.0 Frame=138.8
