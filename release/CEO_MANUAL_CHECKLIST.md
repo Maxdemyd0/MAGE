@@ -2,7 +2,7 @@
 
 Tick on the final build. Engineering has verified the automated behaviour (see `docs/MILESTONE3_REPORT.md`); nothing below has been judged by a human, and nobody has listened to the city audio.
 
-Prepared build: `dist/` (see `release/README.md`), started with `Launch_Metropolis.bat`.
+Prepared build: `dist/MAGE-Metropolis-final` (built from main `aabe45d`, see its `BUILD.txt`), started with `Launch_Metropolis.bat`.
 
 ## Launch (2 minutes)
 - [ ] Double-click `Launch_Metropolis.bat`: the styled menu appears over the orbiting city.
@@ -23,10 +23,10 @@ Prepared build: `dist/` (see `release/README.md`), started with `Launch_Metropol
 - [ ] Day, sunset, night, rain: acceptable for a stylised prototype; no uniformly glowing windows, no excessive bloom.
 - [ ] Buildings look varied (balconies, shutters, awnings, accent colours, curtains); trees vary in shape and colour; cars have different roofs and colours.
 - [ ] Night streets show pools of light from lamps and headlights; wet roads in rain look glossy.
-- [ ] Pedestrians near the camera walk with a rigged (skinned) animation (only on the gameplay branch build, see below); far ones are simple articulated figures.
+- [ ] Pedestrians near the camera walk with a rigged (skinned) animation (now in main); far ones are simple articulated figures.
 - [ ] Watch `release/video/metropolis_showcase_88s.mp4`: is it good enough to show an investor? Look at the white flash just after the night to rain cut.
 
-## Gameplay (only in a build with the gameplay branch merged; skip if the package says "without gameplay")
+## Gameplay (merged into main)
 - [ ] Walk, run, jump, crouch; first and third person cameras do not clip through walls.
 - [ ] Enter a car, drive, leave it; AI traffic reacts; crashes show darker bodywork and smoke at high damage.
 - [ ] Carry and drop a crate; knocked pedestrians recover.

@@ -52,3 +52,6 @@ Checked in Metropolis by automated runs with injected input (ctest `gameplay_cit
 | Scripting | C# probe: impulse, FOV, input, collision callback | `gameplay_city_scripted` only |
 | Damage feedback | darker bodywork, smoke above 35 %, HUD percentage | damage value is injected; no mesh deformation |
 | Rigged pedestrians | from `m3/gameplay` (capped near the camera) | animation quality not judged |
+
+## Merged into main, 2026-12-10
+With explicit CEO authorization (relayed by the Director) `m3/gameplay` (`64cd7e6`) was merged into main as `aabe45d`: new bundle `MAGE-backups/MAGE-2026-12-09-pre-merge.bundle`; fresh trial branch `trial/gameplay-merge-3` cut from main `6d043ff`; conflicts in `src/main.cpp`, `src/scene/CityDemo.cpp/.h` resolved to the verified second-trial integration, `CMakeLists.txt` keeps the extended `gameplay_city_*` tests, `release/` docs keep main's refreshed text; clean configure and build of Release and Debug in a fresh build directory, **24/24 suites each**; main then fast-forwarded to the merge commit. `m3/gameplay` and its worktree were not touched. Nothing was pushed.

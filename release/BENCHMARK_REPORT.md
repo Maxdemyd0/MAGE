@@ -3,7 +3,7 @@
 Hardware: RTX 4070 Ti SUPER (display GPU), Windows 11. One machine; no other GPU or OS measured.
 
 ## Final measurement (2026-12-09)
-Build: clean Release of the **integrated trial** `d8e728d` (main `bf2a918`-era code with the renderer's `e29d5e1` emitter sampling and `f02c791` leak fix, plus the gameplay branch). Gameplay is not merged into main.
+Build: clean Release of the **integrated trial** `d8e728d` (main `bf2a918`-era code with the renderer's `e29d5e1` emitter sampling and `f02c791` leak fix, plus the gameplay branch). The gameplay branch was merged into main afterwards as `aabe45d` (same code, documentation differs), so these numbers describe the code now in main.
 Method: hidden window (`--background`), vsync off, no frame cap, `--city-mode benchmark --benchmark 40` on the fixed route (half street level, half aerial), 150 vehicles / 350 pedestrians simulated (stress: 450 / 1050), hours 13 (day), 22 (night), 15 with rain 1.0 (rain), 22 with rain 1.0 (stress); GPU used by nothing else (renderer session idle by agreement). Raw data: `docs/m3/city_bench_final.csv`.
 Loaded on screen (unchanged from the earlier measurement): day 106 vehicles + 179 pedestrians, night 108 + 181, rain 106 + 102 (rain keeps pedestrians indoors), stress 285 + 321. **200 pedestrians were never all on screen**. Sim step 0.05-0.15 ms. GPU memory and CPU/GPU split beyond the path tracer's own GPU time were not sampled in this run (the soak has GPU memory).
 
@@ -88,6 +88,10 @@ Build: trial `d8e728d` (main `9bbc923`+ renderer `e29d5e1` and `f02c791` + gamep
 * **Heap fixed**: CRT heap live 302.6 MB (minutes 1-10) -> 305.3 MB (last ten minutes), blocks flat. The cause was a per-skinned-id previous-pose cache in the path tracer that was cleared only at 2048 entries (fix `f02c791`, renderer session).
 * Private memory 1718 -> 1755 MB (+36 MB per hour, between the first and last ten minutes; peak 1759); the heap does not account for it (driver / Vulkan side suspected, not attributed). GPU memory (whole GPU) 4.4-5.3 GB without trend.
 * Stalls over 50 ms: 8: six city rebuilds (123-127 ms measured, frames 136-144 ms), two `Render.Present` waits (88 ms at 100 s, 144 ms at 1194 s) not attributed.
+
+
+### Confirmation run on the merged tree (2026-12-10, `aabe45d` built clean in `build/final3`)
+A short run on the merged main code: 5-minute class soak (420 s, rebuild every 120 s, mode/renderer cycling): no crash, heap 293 -> 299 MB (flat), 3 stalls (the three rebuilds), 145 FPS. Two 40 s benchmarks: raster 1440p day 150.5 FPS and path traced 1080p night 61.5 FPS (traced 53). **These two are lower than the 12-09 final table and match the older 12-08 table.** They were taken while the renderer session was compiling two clean builds in parallel on the same machine, so they were CPU-contended (raster frames of 3 ms are CPU-bound). That points to CPU/GPU contention as the reason the 12-08 table was about half of the 12-09 one (untested hypothesis; the renderer session's controlled A/B was still running). **Consequence: the 12-09 final table is the uncontended measurement; contended runs can halve these numbers, so any benchmark must be taken with nothing compiling.** The 12-09 soaks and benchmarks ran on the pre-merge trial `d8e728d`, whose code is identical to main `aabe45d` apart from documentation; a full 60-minute soak on main itself was not repeated (the 7-minute confirmation above is the only run on main).
 
 ## Platforms and tests
 Clean builds on Windows: see `docs/MILESTONE3_REPORT.md`. Linux: container only (no real GPU). macOS: not attempted.

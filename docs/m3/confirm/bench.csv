@@ -1,0 +1,3 @@
+label,frames,seconds,avg_fps,p50_ms,p95_ms,p99_ms,max_ms,low1_fps,low01_fps,avg_gpu_ms,p99_gpu_ms,traced_fps,private_start_mb,private_end_mb,late_audio
+confirm_raster1440_day,6020,40.01,150.45,6.579,7.840,8.946,16.071,101.45,77.87,0.000,0.000,0.0,1355,1356,0
+confirm_pt1080_night,2462,40.05,61.48,15.762,20.243,22.684,30.497,39.72,33.52,11.434,17.352,53.0,1946,1939,0

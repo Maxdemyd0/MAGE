@@ -8,7 +8,7 @@ MAGE is a C++20 game engine with a native Vulkan raster path, an OpenGL path, a 
 * **Engine integration**: the same city runs through the engine's ECS, mesh library, physics and environment systems; vehicles and pedestrians are entities streamed in around the player.
 * **Local lights**: lamps, headlights, brake lights, signals and lit windows as real lights on the Vulkan path.
 * **Playable**: third person on foot and in a car, camera paths, showcase, benchmark and an in-engine editor with validated undo/redo.
-* **Gameplay layer (pending CEO merge approval)**: articulated characters, physical vehicles with entry / exit and AI-to-player vehicle ownership transfer, collision-aware cameras, physical interactions. Verified on a trial merge (see `docs/M3_GAMEPLAY_MERGE_TRIAL.md`).
+* **Gameplay layer (merged into main, CEO-authorized)**: articulated characters, physical vehicles with entry / exit and AI-to-player vehicle ownership transfer, collision-aware cameras, physical interactions. Verified on a trial merge (see `docs/M3_GAMEPLAY_MERGE_TRIAL.md`).
 
 ## Engineering quality evidence
 * ctest: suite counts on main and on the gameplay trial, Debug and Release, are in `docs/MILESTONE3_REPORT.md` (Test results); 75k assertions in the city integration suite alone.
