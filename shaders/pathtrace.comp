@@ -480,7 +480,7 @@ vec3 EmitterContribution(Light light, float selectPdf, SurfaceHit h, vec3 V, vec
 
 // Next-event estimation of emissive surfaces. Spatial mode: one pass over all emitters draws K reservoir samples by
 // importance (power, distance, orientation); legacy mode: one power-weighted pick per call.
-vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
+vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, uint bounce, inout uint rng) {
     uint count = ubo.counts.x;
     if (count == 0u || (ubo.counts.z & CAMERA_LIGHT_SAMPLING) == 0u) return vec3(0.0);
     if (!SpatialLightSelection()) {
@@ -493,6 +493,8 @@ vec3 SampleEmitters(SurfaceHit h, vec3 V, vec3 origin, inout uint rng) {
         return EmitterContribution(lights[lo], lights[lo].pdf, h, V, origin, rng);
     }
     uint K = clamp((ubo.params0.w >> 8u) & 255u, 1u, 8u);
+    uint indirectK = (ubo.params0.w >> 23u) & 15u;
+    if (bounce > 0u && indirectK > 0u) K = min(K, indirectK);
     float two = h.transmission > 0.0 ? 1.0 : 0.0;
     uint groups = (count + LIGHT_GROUP - 1u) / LIGHT_GROUP;
     uint selGroup[8];
@@ -814,7 +816,7 @@ void main() {
                 }
                 // Next-event estimation: emissive surfaces.
                 prevPos = offsetOrigin; prevNormal = h.normal; prevTwoSided = h.transmission > 0.0 ? 1.0 : 0.0;
-                vec3 e = throughput * SampleEmitters(h, V, offsetOrigin, rng);
+                vec3 e = bounce < ((ubo.params0.w >> 17u) & 63u) ? throughput * SampleEmitters(h, V, offsetOrigin, bounce, rng) : vec3(0.0);
                 radiance += bounce > 0u ? ClampLum(e, clampLum) : e;
             }
 
@@ -823,7 +825,7 @@ void main() {
             float pdf;
             if (!SampleBSDF(h, V, rng, dir, weight, pdf)) break;
             throughput *= weight;
-            lastPdf = inWater ? -1.0 : pdf;
+            lastPdf = (inWater || bounce >= ((ubo.params0.w >> 17u) & 63u)) ? -1.0 : pdf; // no emitter sample here: a BSDF-sampled emitter hit takes full weight
             // Transmitted rays continue from the far side of the (thin) surface.
             origin = dot(dir, h.geoNormal) > 0.0 ? offsetOrigin : h.position - h.geoNormal * (1e-3 + h.t * 1e-5);
 
