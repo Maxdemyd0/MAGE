@@ -573,7 +573,12 @@ private:
         }
         // windows on the front and the two sides
         const bool glassy = style == 1;
-        const float colW = glassy ? 2.2f : 3.0f;
+        // facade character: every building gets its own detail variant, accent colour and window rhythm
+        static const V3 accents[] = {Col(0.18f, 0.40f, 0.30f), Col(0.20f, 0.30f, 0.52f), Col(0.62f, 0.20f, 0.18f), Col(0.90f, 0.88f, 0.82f), Col(0.25f, 0.25f, 0.28f), Col(0.78f, 0.55f, 0.18f)};
+        const V3 accent = accents[static_cast<int>(H(seed, 51) * 6) % 6];
+        const int variant = glassy ? 0 : static_cast<int>(H(seed, 50) * 5) % 5; // 0 plain, 1 balconies, 2 shutters, 3 awnings, 4 accent pilasters
+        const float curtainChance = 0.15f + 0.3f * H(seed, 52);
+        const float colW = glassy ? 2.2f : 2.6f + 1.2f * H(seed, 53);
         auto facade = [&](V3 origin, V3 dirAcross, V3 normal, float len, bool front) {
             const int cols = std::max(1, static_cast<int>((len - 1.0f) / colW));
             const float step = len / cols;
@@ -585,7 +590,8 @@ private:
                     const V3 base = origin + dirAcross * cx + normal * 0.03f;
                     const uint64_t hk = key * 10000 + f * 97 + c;
                     const bool lit = H(seed, hk, 7) < 0.34f;
-                    const V3 tint = glassy ? Col(0.35f, 0.55f, 0.68f) : Col(0.10f, 0.15f, 0.20f);
+                    const float tv = 0.75f + 0.5f * H(seed, hk, 11);
+                    const V3 tint = (glassy ? Col(0.35f, 0.55f, 0.68f) : Col(0.10f, 0.15f, 0.20f)) * tv;
                     const V3 q0 = base - dirAcross * (ww * 0.5f) + V3(0, y0, 0), q1 = base + dirAcross * (ww * 0.5f) + V3(0, y0, 0);
                     const V3 q2 = q1 + V3(0, wh, 0), q3 = q0 + V3(0, wh, 0);
                     CityMeshData& gm = m_b.Mesh(base.x, base.z, MaterialClass::Glass);
@@ -603,6 +609,29 @@ private:
                         b.Box(MaterialClass::Paint, base - dirAcross * (ww * 0.5f + 0.05f) + V3(0, y0 + wh * 0.5f, 0) + normal * 0.05f, {0.05f, wh * 0.5f, 0.05f}, yw, frame);
                         b.Box(MaterialClass::Paint, base + dirAcross * (ww * 0.5f + 0.05f) + V3(0, y0 + wh * 0.5f, 0) + normal * 0.05f, {0.05f, wh * 0.5f, 0.05f}, yw, frame);
                         b.Box(MaterialClass::Paint, base + V3(0, y0 - 0.07f, 0) + normal * 0.08f, {ww * 0.5f + 0.1f, 0.06f, 0.1f}, YawOfDir(Vec2(normal.x, normal.z)), Col(0.86f, 0.85f, 0.82f));
+                        // curtains / blinds break up the uniform dark glass (drawn over the top part of the pane)
+                        if (!lit && H(seed, hk, 12) < curtainChance) {
+                            const float drop = wh * (0.3f + 0.5f * H(seed, hk, 13));
+                            const V3 cc = Jitter(Col(0.86f, 0.82f, 0.72f), 0.2f, H(seed, hk, 14));
+                            CityMeshData& cm = m_b.Mesh(base.x, base.z, MaterialClass::Paint);
+                            const V3 o = normal * 0.045f;
+                            Builder::Quad(cm, q0 + V3(0, wh - drop, 0) + o, q1 + V3(0, wh - drop, 0) + o, q2 + o, q3 + o, cc);
+                        }
+                        const bool upper = f >= 1;
+                        if (front && upper && variant == 1 && (c % 2 == 0) && f >= 2) { // balcony with railing
+                            const float bw = ww * 0.5f + 0.3f;
+                            b.Box(MaterialClass::Paint, base + V3(0, y0 - 0.12f, 0) + normal * 0.6f, {bw, 0.07f, 0.6f}, yw, wall * 0.85f);
+                            b.Box(MaterialClass::Metal, base + V3(0, y0 + 0.95f, 0) + normal * 1.17f, {bw, 0.025f, 0.025f}, yw, Col(0.15f, 0.15f, 0.17f));
+                            for (int k = -2; k <= 2; ++k)
+                                b.Box(MaterialClass::Metal, base + dirAcross * (bw * 0.45f * static_cast<float>(k)) + V3(0, y0 + 0.45f, 0) + normal * 1.17f, {0.02f, 0.47f, 0.02f}, yw, Col(0.15f, 0.15f, 0.17f));
+                        }
+                        if (upper && variant == 2) // shutters
+                            for (float sd : {-1.0f, 1.0f})
+                                b.Box(MaterialClass::Paint, base + dirAcross * (sd * (ww * 0.5f + 0.34f)) + V3(0, y0 + wh * 0.5f, 0) + normal * 0.06f, {0.27f, wh * 0.5f, 0.03f}, yw, accent);
+                        if (front && upper && variant == 3 && H(seed, hk, 15) < 0.8f) // awning
+                            b.Box(MaterialClass::Paint, base + V3(0, y0 + wh + 0.22f, 0) + normal * 0.48f, {ww * 0.5f + 0.15f, 0.04f, 0.46f}, yw, accent);
+                        if (front && upper && H(seed, hk, 16) < 0.05f) // air conditioner under the sill
+                            b.Box(MaterialClass::Metal, base + V3(0, y0 - 0.38f, 0) + normal * 0.3f, {0.34f, 0.24f, 0.22f}, yw, Col(0.62f, 0.63f, 0.65f));
                     }
                 }
             }
@@ -644,6 +673,21 @@ private:
                 Builder::Quad(sm, s0, s1, s1 + V3(0, 0.5f, 0), s0 + V3(0, 0.5f, 0), bc * 0.7f);
                 Builder::Quad(sm, s0 + V3(0, 0.8f, 0), s1 - a3 * (sw * 0.4f) + V3(0, 0.8f, 0), s1 - a3 * (sw * 0.4f) + V3(0, 1.1f, 0), s0 + V3(0, 1.1f, 0), bc * 0.7f);
             }
+        }
+        if (variant == 4) { // accent pilasters framing the facade, and a banded top
+            for (float sx : {-0.5f, -0.17f, 0.17f, 0.5f})
+                b.Box(MaterialClass::Paint, at(sx * (w - 1.0f), height * 0.5f, hz + 0.12f), {0.22f, height * 0.5f, 0.12f}, yaw, accent * 0.9f);
+            b.Box(MaterialClass::Paint, at(0, height - 1.0f, hz + 0.06f), {hx, 0.3f, 0.08f}, yaw, accent);
+        }
+        if (style != 3 && !glassy && H(seed, 60) < 0.4f) { // rooftop water tank on legs
+            const V3 tp = at(hx * 0.45f, height + 1.0f, -hz * 0.4f);
+            for (float lx : {-0.5f, 0.5f})
+                for (float lz : {-0.5f, 0.5f}) b.Box(MaterialClass::Metal, tp + a3 * lx + n3 * lz + V3(0, 0.0f, 0), {0.06f, 0.9f, 0.06f}, yaw, Col(0.3f, 0.3f, 0.32f));
+            b.Cylinder(MaterialClass::Paint, tp + V3(0, 0.9f, 0), 0.8f, 0.8f, 1.5f, 10, Col(0.45f, 0.33f, 0.24f));
+            b.Cylinder(MaterialClass::Paint, tp + V3(0, 2.4f, 0), 0.82f, 0.05f, 0.5f, 10, Col(0.38f, 0.28f, 0.2f));
+        }
+        if (glassy && floors > 14) { // stepped crown on the tallest towers
+            b.Box(MaterialClass::Paint, at(0, height + 6.4f, 0), {hx * 0.28f, 1.8f, hz * 0.28f}, yaw, Col(0.14f, 0.15f, 0.17f));
         }
         if (storefront) Storefront(at(0, 0, hz), a3, n3, w, groundH, seed, key, wall);
         else {
