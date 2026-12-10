@@ -339,7 +339,7 @@ bool TrafficSim::Depart(Vehicle& v) {
 
 void TrafficSim::UpdateParked(float dt) {
     for (Vehicle& v : m_veh) {
-        if (v.state != Vehicle::State::Parked) continue;
+        if (v.state != Vehicle::State::Parked || v.boardingHold) continue;
         v.dwell -= dt;
         if (v.dwell <= 0.0f && !Depart(v)) v.dwell = 1.0f;
     }
@@ -448,6 +448,13 @@ void TrafficSim::ArbitrateClaims(const std::vector<uint32_t>& due) {
 }
 
 void TrafficSim::Plan(Vehicle& v) const {
+    if (v.boardingHold) {
+        v.planAcc = -8.0f;
+        v.maxAdvance = 0.0f;
+        v.laneChangeTo = kNone;
+        v.blockedByObstacle = v.needReplan = false;
+        return;
+    }
     const auto& lanes = m_net->Lanes();
     const Lane& L = lanes[v.lane];
     const float front = v.s + v.length * 0.5f;
@@ -722,6 +729,7 @@ void TrafficSim::Update(float dt) {
     int lodCount[3] = {0, 0, 0};
     int driving = 0, parked = 0, stopped = 0;
     for (Vehicle& v : m_veh) {
+        if (v.state == Vehicle::State::External) continue;
         if (v.state == Vehicle::State::Parked) { ++parked; continue; }
         ++driving;
         if (v.speed < 0.2f) ++stopped;
@@ -745,6 +753,73 @@ void TrafficSim::Update(float dt) {
     m_stats.claimUs = Us(t0, t1);
     m_stats.planUs = Us(t1, t2);
     m_stats.advanceUs = Us(t2, t3);
+}
+
+bool TrafficSim::TakeControl(uint32_t id) {
+    if (id >= m_veh.size()) return false;
+    Vehicle& v = m_veh[id];
+    if (v.state == Vehicle::State::External || v.speed > 0.60f) return false;
+    ReleaseClaim(v);
+    if (v.atSpot != kNone) m_spotOwner[v.atSpot] = kNone;
+    if (v.destSpot != kNone) m_spotOwner[v.destSpot] = kNone;
+    v.atSpot = v.destSpot = kNone;
+    v.nextLane = v.lane = kNone;
+    v.state = Vehicle::State::External;
+    v.boardingHold = false;
+    v.route.clear();
+    v.accDt = 0.0f;
+    RebuildOccupancy();
+    return PlaceControlled(id, v.pos, v.heading, v.speed);
+}
+
+bool TrafficSim::PlaceControlled(uint32_t id, Vec2 position, Vec2 heading, float speed) {
+    if (id >= m_veh.size() || m_veh[id].state != Vehicle::State::External) return false;
+    Vehicle& v = m_veh[id];
+    v.pos = position;
+    v.heading = heading;
+    v.speed = speed;
+    float s = 0.0f;
+    const LaneId lane = m_net->NearestLane(position, 2.15f, &s);
+    if (lane == kNone) {
+        if (v.externalObstacle != kNone) RemoveObstacle(v.externalObstacle);
+    } else if (v.externalObstacle == kNone) v.externalObstacle = AddObstacle(lane, s, v.length);
+    else MoveObstacle(v.externalObstacle, lane, s, v.length);
+    return true;
+}
+
+bool TrafficSim::ReturnControl(uint32_t id) {
+    if (id >= m_veh.size()) return false;
+    Vehicle& vehicle = m_veh[id];
+    if (vehicle.state != Vehicle::State::External || vehicle.speed > 0.25f) return false;
+    float s = 0.0f;
+    const LaneId lane = m_net->NearestLane(vehicle.pos, 0.95f, &s);
+    if (lane == kNone) return false;
+    const Lane& roadLane = m_net->Lanes()[lane];
+    const Vec2 tangent = roadLane.DirAt(s);
+    if (roadLane.connector || tangent.x * vehicle.heading.x + tangent.y * vehicle.heading.y < 0.94f ||
+        s < vehicle.length || s > roadLane.length - vehicle.length) return false;
+    if (vehicle.externalObstacle != kNone) RemoveObstacle(vehicle.externalObstacle);
+    if (!LaneFree(lane, s, vehicle.length, id)) {
+        PlaceControlled(id, vehicle.pos, vehicle.heading, vehicle.speed);
+        return false;
+    }
+    Vehicle next = vehicle;
+    next.state = Vehicle::State::Driving;
+    next.lane = lane;
+    next.s = s;
+    next.speed = next.accel = next.stoppedTime = next.waitTime = 0.0f;
+    next.pos = roadLane.PosAt(s);
+    next.heading = roadLane.DirAt(s);
+    PickDestination(next);
+    if (!PlanRoute(next, {roadLane.road, roadLane.dir}, false)) {
+        if (next.destSpot != kNone) m_spotOwner[next.destSpot] = kNone;
+        PlaceControlled(id, vehicle.pos, vehicle.heading, vehicle.speed);
+        return false;
+    }
+    vehicle = std::move(next);
+    ChooseNext(vehicle);
+    RebuildOccupancy();
+    return true;
 }
 
 uint32_t TrafficSim::AddObstacle(LaneId lane, float s, float length) {

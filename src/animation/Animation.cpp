@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 Maxdemyd0 and MAGE contributors
 #include "animation/Animation.h"
+#include <glm/gtx/quaternion.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -111,6 +112,89 @@ void SamplePose(const Rig& rig, const AnimationClip& clip, float time, bool inPl
     glm::vec3 moved = toModel * (j.translation - track->translation.values.front());
     moved.x = moved.z = 0.0f;
     j.translation = track->translation.values.front() + glm::inverse(toModel) * moved;
+}
+
+glm::vec3 RootMotionDelta(const Rig& rig, const AnimationClip& clip, float from, float to, bool loop) {
+    if (clip.motionNode < 0 || clip.duration <= 0.0f || !std::isfinite(from) || !std::isfinite(to)) return glm::vec3(0.0f);
+    const auto* track = FindTrack(clip, clip.motionNode);
+    if (!track || track->translation.times.empty()) return glm::vec3(0.0f);
+    const auto sample = [&](float time) {
+        const float cycle = loop ? std::floor(time / clip.duration) : 0.0f;
+        const float at = std::clamp(time - cycle * clip.duration, 0.0f, clip.duration);
+        return SampleKeys(track->translation, at) +
+            cycle * (track->translation.values.back() - track->translation.values.front());
+    };
+    glm::mat4 parent(1.0f);
+    for (int n = rig.nodes[static_cast<size_t>(clip.motionNode)].parent; n >= 0; n = rig.nodes[static_cast<size_t>(n)].parent)
+        parent = rig.nodes[static_cast<size_t>(n)].rest.Matrix() * parent;
+    auto delta = glm::mat3(parent) * (sample(to) - sample(from));
+    delta.y = 0.0f;
+    return delta;
+}
+
+bool CrossedAnimationMarker(float marker, float from, float to, float duration, bool loop) {
+    if (!(duration > 0.0f && marker >= 0.0f && marker <= duration) ||
+        !std::isfinite(from) || !std::isfinite(to) || from == to) return false;
+    if (!loop) return to > from ? marker > from && marker <= to : marker < from && marker >= to;
+    if (to > from) return std::floor((to - marker) / duration) > std::floor((from - marker) / duration);
+    return std::ceil((to - marker) / duration) < std::ceil((from - marker) / duration);
+}
+
+void ApplyPoseLayer(const Rig& rig, Pose& base, const Pose& layer, float weight, int subtree, bool additive) {
+    const size_t count = std::min({base.size(), layer.size(), rig.nodes.size()});
+    for (size_t i = 0; i < count; ++i) {
+        if (subtree >= 0) {
+            int node = static_cast<int>(i);
+            while (node > subtree) node = rig.nodes[static_cast<size_t>(node)].parent;
+            if (node != subtree) continue;
+        }
+        auto& joint = base[i];
+        const auto& overlay = layer[i];
+        const auto& rest = rig.nodes[i].rest;
+        if (additive) {
+            joint.translation += weight * (overlay.translation - rest.translation);
+            joint.scale += weight * (overlay.scale - rest.scale);
+            const glm::quat delta = glm::inverse(rest.rotation) * overlay.rotation;
+            joint.rotation = glm::normalize(joint.rotation * glm::slerp(glm::quat(1,0,0,0), delta, weight));
+        } else {
+            joint.translation = glm::mix(joint.translation, overlay.translation, weight);
+            joint.scale = glm::mix(joint.scale, overlay.scale, weight);
+            joint.rotation = glm::slerp(joint.rotation, overlay.rotation, weight);
+        }
+    }
+}
+
+bool SolveFootIK(const Rig& rig, Pose& pose, int hip, int knee, int foot,
+                 glm::vec3 target, glm::vec3 groundNormal, float weight) {
+    if (hip < 0 || knee < 0 || foot < 0 || static_cast<size_t>(std::max({hip,knee,foot})) >= rig.nodes.size() ||
+        pose.size() != rig.nodes.size() || rig.nodes[knee].parent != hip || rig.nodes[foot].parent != knee) return false;
+    std::vector<glm::mat4> globals;
+    ComputeGlobals(rig, pose, globals);
+    const auto pos = [&](int node) { return glm::vec3(globals[node][3]); };
+    const glm::vec3 a = pos(hip), b = pos(knee), c = pos(foot);
+    const float upper = glm::distance(a,b), lower = glm::distance(b,c);
+    const glm::vec3 goal = glm::mix(c, target, std::clamp(weight, 0.0f, 1.0f)) - a;
+    if (std::min({upper, lower, glm::length(goal)}) < 0.002f) return false;
+    const glm::vec3 axis = glm::normalize(goal);
+    glm::vec3 pole = (b - a) - axis * glm::dot(b - a, axis);
+    if (glm::length(pole) < 0.001f) pole = glm::cross(axis, std::abs(axis.x) < 0.8f ? glm::vec3(1,0,0) : glm::vec3(0,0,1));
+    const float distance = std::clamp(glm::length(goal), std::abs(upper - lower) + 0.001f, upper + lower - 0.001f);
+    const float along = (upper*upper - lower*lower + distance*distance) / (2.0f * distance);
+    const glm::vec3 joint = a + axis * along + glm::normalize(pole) * std::sqrt(std::max(0.0f, upper*upper - along*along));
+    const auto rotate = [&](int node, glm::vec3 from, glm::vec3 to) {
+        const int parent = rig.nodes[node].parent;
+        const glm::quat basis = parent < 0 ? glm::quat(1,0,0,0) : JointPose::FromMatrix(globals[parent]).rotation;
+        const auto delta = glm::rotation(glm::normalize(from), glm::normalize(to));
+        pose[node].rotation = glm::normalize(glm::inverse(basis) * delta * basis * pose[node].rotation);
+    };
+    rotate(hip, b-a, joint-a);
+    ComputeGlobals(rig, pose, globals);
+    rotate(knee, pos(foot)-pos(knee), a + axis*distance - joint);
+    ComputeGlobals(rig, pose, globals);
+    const glm::vec3 up(0,1,0);
+    const glm::vec3 tilted = glm::mix(up, groundNormal, std::clamp(weight,0.0f,1.0f));
+    if (glm::length(tilted) > 0.001f) rotate(foot, up, tilted);
+    return true;
 }
 
 float ClipTravelSpeed(const Rig& rig, const AnimationClip& clip) {

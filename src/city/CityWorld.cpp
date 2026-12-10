@@ -62,7 +62,12 @@ bool CityWorld::Night() const {
 }
 
 bool CityWorld::WantVehicle(const Vehicle& v) const {
-    return InRange(v.pos, m_entities.count(MakePersistentId(AgentKind::Vehicle, v.id)) ? m_cfg.despawnRadius : m_cfg.spawnRadius);
+    if (v.state == Vehicle::State::External) return true;
+    const Entity entity = EntityOf(MakePersistentId(AgentKind::Vehicle, v.id));
+    if (const auto* vehicle = m_reg.TryGet<VehicleComponent>(entity))
+        for (const auto& seat : vehicle->seats)
+            if (m_reg.Valid(seat.occupant)) return true;
+    return InRange(v.pos, entity != NullEntity ? m_cfg.despawnRadius : m_cfg.spawnRadius);
 }
 
 bool CityWorld::WantPed(const Pedestrian& p) const {
@@ -173,19 +178,23 @@ void CityWorld::StreamNow() { Stream(); }
 
 void CityWorld::UpdatePlayerBody() {
     TrafficSim& tr = m_sim.Traffic();
+    std::vector<Vec2> actors;
+    if (m_player.present) actors.push_back(m_player.pos);
+    for (const auto& v : tr.Vehicles())
+        if (v.state == Vehicle::State::External && (!m_player.vehicleAlreadyInTraffic ||
+            glm::distance(v.pos, m_player.pos) > 0.5f)) actors.push_back(v.pos);
+    m_sim.Peds().SetExternalActors(actors);
     if (!m_player.present) {
-        m_sim.Peds().SetExternalActors({});
         if (m_playerObstacleActive) {
             tr.RemoveObstacle(m_playerObstacle);
             m_playerObstacleActive = false;
         }
         return;
     }
-    m_sim.Peds().SetExternalActors({m_player.pos});
     float s = 0.0f;
     const RoadNetwork& net = m_sim.Network();
     const LaneId lane = net.NearestLane(m_player.pos, 1.7f + m_player.radius, &s);
-    const bool onRoad = lane != kNone && !net.Lanes()[lane].connector;
+    const bool onRoad = !m_player.vehicleAlreadyInTraffic && lane != kNone && !net.Lanes()[lane].connector;
     if (!onRoad) {
         if (m_playerObstacleActive) {
             tr.RemoveObstacle(m_playerObstacle);
@@ -220,6 +229,7 @@ void CityWorld::CaptureStep() {
         CityInterpComponent& ip = m_reg.Get<CityInterpComponent>(e);
         if (PersistentKind(kv.first) == AgentKind::Vehicle) {
             const Vehicle& v = vs[PersistentIndex(kv.first)];
+            if (v.state == Vehicle::State::External) continue;
             VehicleHistory& h = m_vh[v.id];
             CityVehicleVisual& vis = m_reg.Get<CityVehicleVisual>(e);
             const glm::vec3 np = ToWorld(v.pos);
@@ -317,7 +327,10 @@ void CityWorld::CaptureStep() {
 
 void CityWorld::ApplyInterpolation(float alpha) {
     m_alpha = alpha;
-    m_reg.Each<CityInterpComponent, TransformComponent>([&](Entity, CityInterpComponent& ip, TransformComponent& t) {
+    m_reg.Each<CityInterpComponent, TransformComponent>([&](Entity entity, CityInterpComponent& ip, TransformComponent& t) {
+        const auto* agent = m_reg.TryGet<CityAgentComponent>(entity);
+        if (agent && agent->kind == AgentKind::Vehicle &&
+            m_sim.Traffic().Vehicles()[agent->simId].state == Vehicle::State::External) return;
         t.position = glm::mix(ip.prevPos, ip.currPos, alpha) + glm::mix(ip.offsetPrev, ip.offsetCurr, alpha);
         const float d = WrapAngle(ip.currYaw - ip.prevYaw);
         t.rotation = glm::angleAxis(ip.prevYaw + d * alpha, glm::vec3(0, 1, 0));

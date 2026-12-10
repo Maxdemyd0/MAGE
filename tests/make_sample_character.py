@@ -167,10 +167,60 @@ def knockdown(t):
     return r, (0, -.80 * down, 0)
 
 
+def strafe(t, direction):
+    phase = math.sin(2 * math.pi * t)
+    rotations = {"Chest": quat(z=-7 * direction), "Spine": quat(z=-6 * direction)}
+    for side, sign in (("Left", 1), ("Right", -1)):
+        step = phase * sign * direction
+        rotations[side + "UpLeg"] = quat(x=-8, z=-step * 20)
+        rotations[side + "Leg"] = quat(x=16 + 27 * max(0, step))
+        rotations[side + "Foot"] = quat(z=step * 9)
+        rotations[side + "Arm"] = quat(x=13 * phase * sign, z=sign * 10)
+    return rotations, (-direction * 1.7 * t, -.035 + .018 * math.cos(4 * math.pi * t), 0)
+
+
+def crouch(t, moving):
+    phase = 2 * math.pi * t
+    rotations = {"Spine": quat(x=24), "Chest": quat(x=10), "Head": quat(x=-14)}
+    for side, sign in (("Left", 1), ("Right", -1)):
+        swing = math.sin(phase) * sign * moving
+        thigh = -53 - swing * 18
+        knee = 103 + 18 * max(0, swing)
+        rotations[side + "UpLeg"] = quat(x=thigh)
+        rotations[side + "Leg"] = quat(x=knee)
+        rotations[side + "Foot"] = quat(x=-thigh-knee)
+        rotations[side + "Arm"] = quat(x=-26 + swing * 13, z=sign * 12)
+        rotations[side + "ForeArm"] = quat(x=-35)
+    return rotations, (0, -.36 + moving * .018 * math.cos(2 * phase), moving * t * 1.17)
+
+
+def cabin(t):
+    sit = smooth((t - .12) / .75)
+    reach = smooth(t / .25) * smooth((1 - t) / .2)
+    rotations = {"Hips": quat(y=24 * reach), "Spine": quat(x=26 * reach - 5 * sit),
+                 "Head": quat(x=-13 * reach, y=-15 * reach)}
+    for side, sign in (("Left", 1), ("Right", -1)):
+        rotations[side + "UpLeg"] = quat(x=-81 * sit, z=sign * 8 * reach)
+        rotations[side + "Leg"] = quat(x=96 * sit)
+        rotations[side + "Foot"] = quat(x=-15 * sit)
+        rotations[side + "Arm"] = quat(x=-30 * sit - 38 * reach, z=sign * (7 + 21 * reach))
+        rotations[side + "ForeArm"] = quat(x=-64 * sit - 18 * reach)
+    return rotations, (0, -.43 * sit, 0)
+
+
 CLIPS = {
     "idle": (3.0, idle),
     "walk": (1.0, lambda t: gait(t, 26, 48, 24, 18, 3, .015, 1.4, 1.0)),
     "run": (0.64, lambda t: gait(t, 46, 90, 50, 85, 12, .04, 4.2, 0.64)),
+    "sprint": (.54, lambda t: gait(t, 57, 100, 59, 91, 19, .045, 5.8, .54)),
+    "walk_back": (1.0, lambda t: gait(-t, 22, 38, 16, 26, -5, .013, 1.25, 1.0)),
+    "strafe_left": (1.0, lambda t: strafe(t, -1)),
+    "strafe_right": (1.0, lambda t: strafe(t, 1)),
+    "crouch_idle": (2.0, lambda t: crouch(t, 0)),
+    "crouch_walk": (.9, lambda t: crouch(t, 1)),
+    "vehicle_enter": (.72, cabin),
+    "vehicle_exit": (.72, lambda t: cabin(1-t)),
+    "seated": (1.0, lambda t: cabin(1)),
     "wave": (2.2, wave),
     "fall": (1.0, fall),
     "knockdown": (2.4, knockdown),

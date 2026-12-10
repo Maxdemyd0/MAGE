@@ -64,6 +64,18 @@ static void TestCameraPath() {
     bad.keys[1].fovDegrees = 400.0f;
     CHECK(!bad.Valid());
     CHECK(!CameraPath().Valid());
+    CameraPath orientation = MakePath();
+    for (auto& key : orientation.keys) {
+        key.useRotation = true;
+        key.rotation = glm::angleAxis(0.4f, glm::vec3(0,0,1));
+        key.focusDistance = 12.0f;
+        key.fStop = 2.8f;
+    }
+    const auto frame = orientation.Sample(.5f);
+    CHECK(frame.up.x < -0.3f && frame.target.z < frame.position.z);
+    CHECK(std::abs(frame.focusDistance - 12.0f) < .01f && std::abs(frame.fStop - 2.8f) < .01f);
+    orientation.keys.front().rotation = {0,0,0,0};
+    CHECK(!orientation.Valid());
 }
 
 static void TestShowcase() {
@@ -71,6 +83,12 @@ static void TestShowcase() {
     std::string err;
     ShowcaseSequence seq;
     CHECK(!ShowcaseSequence::Parse("nope", seq, &err));
+    ShowcaseSequence authored;
+    CHECK(ShowcaseSequence::Parse(R"({"shots":[{"trackPlayer":true,"fade":0,"keys":[{"t":0,"pos":[1,2,3],"rotation":[0,0,0,1],"focus":5,"fStop":1.8}]}]})", authored, &err));
+    ShowcaseSequence restored;
+    CHECK(ShowcaseSequence::Parse(authored.Serialize(), restored, &err));
+    const auto pose = restored.Evaluate(.5f);
+    CHECK(pose.trackPlayer && pose.blackAlpha == 0 && pose.pose.focusDistance == 5 && pose.pose.target.z == 2);
     CHECK(!ShowcaseSequence::Parse("{\"shots\":[]}", seq, &err));
     CHECK(!ShowcaseSequence::Parse("{\"shots\":[{\"keys\":[{\"t\":0,\"pos\":[0,1,2]}]}]}", seq, &err));
     CHECK(!ShowcaseSequence::Parse("{\"shots\":[{\"rain\":3,\"keys\":[{\"t\":0,\"pos\":[0,1,2],\"target\":[0,0,5]}]}]}", seq, &err));

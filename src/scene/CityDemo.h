@@ -15,6 +15,8 @@
 #include "city/CitySim.h"
 #include "city/CityWorld.h"
 #include "core/ECS.h"
+#include "core/Camera.h"
+#include "gameplay/GameplayDriver.h"
 #include "scene/CityAudio.h"
 
 #include <cstdio>
@@ -54,6 +56,8 @@ public:
         bool vehicleLineup = false;    // --city-lineup: parks one of every vehicle model (and pedestrians) in a row on Main Street (visual checks)
         bool startInCar = false;       // Explore starts inside the car (driving captures)
         bool openEditor = false;       // start with the editor window and top-down editor camera
+        bool gameplayCheck = false;
+        std::string gameplayCapture;
         bool editSelfTest = false;     // --city-edit-test: edit the city through CityEditor, rebuild it live and log the outcome
     };
 
@@ -67,6 +71,8 @@ public:
     // Per frame, after Testbed::Update (this may override the camera).
     void Update(Engine& engine, Testbed& testbed, float dt);
     void DrawUI(Engine& engine, Testbed& testbed);
+    void FixedGameplay(Engine& engine, float dt);
+    bool GameplayCheckPassed() const { return m_gameplayCheckStage == 10; }
     // Streetlights, headlights, brake lights, signals and lit windows as real local lights (Vulkan display only; the GL path ignores them).
     void SubmitLights(Engine& engine, Testbed& testbed);
     uint32_t LightsSubmitted() const { return m_lightsSubmitted; }
@@ -113,6 +119,18 @@ private:
     void SyncAudio(Engine& engine, float dt);
     CitySurface SurfaceAt(const glm::vec3& p) const;
     void SyncEnvironment(Engine& engine);
+    bool AcquireTraffic(Engine& engine, size_t seat);
+    bool PromoteVehicle(Engine& engine, Entity entity, size_t seat);
+    void SyncTrafficOwnership(Engine& engine);
+    void UpdateExploreCamera(Engine& engine, float dt);
+    void CheckGameplay(Engine& engine, float dt);
+    bool CheckOnFoot(Engine& engine, float dt);            // movement, crouch, jump, cameras, carry, managed script
+    void SyncVehicleDamage(Engine& engine, float dt);      // darker bodywork, smoke and a HUD line for damaged cars
+    int m_footStage = 0;
+    float m_footTime = 0.0f, m_footPeak = 0.0f, m_damageSmoke = 0.0f, m_playerDamage = 0.0f;
+    glm::vec3 m_footStart{0.0f};
+    Entity m_footCrate = NullEntity, m_footProbe = NullEntity;
+    std::unordered_map<uint32_t, glm::vec3> m_undamagedAlbedo;
     void FeedPlayer(Engine& engine, Testbed& testbed, float dt);
     void UpdateCameraModes(Engine& engine, Testbed& testbed, float dt);
     void DrawMenu(Engine& engine, Testbed& testbed);
@@ -128,7 +146,7 @@ private:
     Options m_options;
     Mode m_mode = Mode::Menu;
     bool m_quit = false, m_started = false;
-    bool m_showStats = true, m_showEditor = false, m_showSettings = false;
+    bool m_showStats = false, m_showEditor = false, m_showSettings = false;
     city::CityDesc m_desc;
     city::DistrictDesc m_district;
     city::CityGeometry m_geometry;
@@ -143,13 +161,19 @@ private:
     float m_wet = 0.0f;
     float m_night = 0.0f;
     uint32_t m_lightsSubmitted = 0;
-    double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 60.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;
+    double m_soakTime = 0.0, m_soakNextLog = 10.0, m_soakNextMode = 60.0, m_soakNextPt = 90.0, m_soakNextRebuild = 600.0, m_soakNextWeather = 20.0;
     int m_soakModeIndex = 0, m_soakRebuilds = 0, m_soakPtToggles = 0;
     float m_soakRain = 0.0f;
     // stall attribution (soak only): frames over 50 ms are logged with what had just happened
     double m_soakModeAt = 0.0, m_soakRebuildAt = -100.0, m_soakPtAt = -100.0, m_soakWorstMs = 0.0;
     int m_soakSlowFrames = 0, m_soakStalls = 0;
     uint64_t m_soakSpawned = 0;
+    void SoakGameplay(Engine& engine);      // enter / drive / exit a traffic car, knock-downs and crouching during the soak
+    double m_soakNextAction = 5.0;
+    int m_soakEntries = 0, m_soakExits = 0, m_soakKnockdowns = 0, m_soakRefused = 0;
+    Entity m_soakCar = NullEntity;
+    bool m_soakDrove = false;
+    int m_soakDrives = 0;
     std::FILE* m_soakCsv = nullptr;
     std::vector<ModelAsset> m_vehicleModels, m_pedModels;
     std::vector<bool> m_vehicleModelBuilt, m_pedModelBuilt;
@@ -162,9 +186,24 @@ private:
     uint32_t m_textures[6][2] = {};     // city PBR textures: base colour, normal
 
     // Camera modes.
+    GameplayDriver m_driver;
+    ThirdPersonCameraController m_follow;
+    bool m_firstPerson = false;
+    float m_walkZoom = 4.2f, m_carZoom = 7.2f;
+    Entity m_gameplayCheckCar = NullEntity, m_gameplaySecondOccupant = NullEntity;
+    uint32_t m_gameplayCheckAi = city::kNone;
+    uint32_t m_pedRig = 0xFFFFFFFFu;
+    int m_gameplayCheckStage = 0;
+    float m_gameplayCheckTime = 0.0f;
+    bool m_ragdollCaptured = false;
+    glm::vec2 m_passengerStart{0.0f};
     city::ShowcaseSequence m_showcase;
     double m_modeTime = 0.0;
     float m_fade = 0.0f;
+    bool m_showTimeline = false, m_timelinePaused = false;
+    bool m_lensOwned = false, m_savedDof = false;
+    float m_savedFocus = 0.0f, m_savedFStop = 5.6f;
+    int m_timelineShot = 0, m_timelineKey = 0;
     std::string m_shotName;
     float m_menuAngle = 0.0f;
     int m_lastWeatherClass = -1;
