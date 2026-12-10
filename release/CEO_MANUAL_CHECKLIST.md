@@ -9,7 +9,7 @@ Prepared build: `dist/` (see `release/README.md`), started with `Launch_Metropol
 - [ ] Explore starts on Main Street; Cinematic Showcase plays about 86 s and loops without a visible hitch; Quit closes the app.
 
 ## Audio (use headphones; samples to compare against: `docs/m3/city_audio/`, checklist `docs/m3/city_audio/LISTENING_CHECKLIST.md`)
-- [ ] Drive the car: engine pitch rises with speed and load; braking squeal on hard braking; horn works (H or the key in CONTROLS.md).
+- [ ] Drive the car: engine pitch rises with speed and load; braking squeal on hard braking; AI traffic occasionally sounds its horn (the player car has no horn key).
 - [ ] Tyre sound changes between asphalt and sand/paving; footsteps change with the surface.
 - [ ] Walk away from a busy street: traffic ambience gets quieter and comes from the correct side (turn the camera).
 - [ ] Rain (Settings, rain slider) is audible and wind changes with it; sound is muffled behind buildings.
