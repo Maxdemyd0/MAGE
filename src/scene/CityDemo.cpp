@@ -534,7 +534,7 @@ void CityDemo::SyncAgents(Engine& engine) {
     const float night = m_night;
     const glm::vec3 cameraPosition = engine.GetCamera().position;
     const auto* pedModel = engine.GetAssets().GetModel(m_pedRig);
-    unsigned skeletalBudget = 16;
+    unsigned skeletalBudget = 28;
     reg.Each<CityAgentComponent, CityPartsComponent, TransformComponent>([&](Entity e, CityAgentComponent& agent, CityPartsComponent& parts, TransformComponent& tf) {
         const glm::quat root = tf.rotation;
         auto* interaction = reg.TryGet<VehicleComponent>(e);
@@ -547,20 +547,20 @@ void CityDemo::SyncAgents(Engine& engine) {
         bool skeletal = false;
         if (pv && pedModel) {
             auto* mesh = reg.TryGet<ModelComponent>(e);
-            skeletal = skeletalBudget > 0 && glm::distance(cameraPosition, tf.position) < (mesh && mesh->visible ? 30.0f : 24.0f);
+            skeletal = skeletalBudget > 0 && glm::distance(cameraPosition, tf.position) < (mesh && mesh->visible ? 40.0f : 32.0f);
             if (skeletal) {
                 --skeletalBudget;
                 if (!mesh) {
                     mesh = &reg.Add<ModelComponent>(e);
                     mesh->model = m_pedRig;
-                    reg.Add<AnimatorComponent>(e);
+                    reg.Add<AnimatorComponent>(e).time = std::fmod(static_cast<float>(e) * 0.37f, 1.1f); // desynchronise neighbours
                 }
                 auto& a = reg.Get<AnimatorComponent>(e);
                 a.inPlace = true;
                 a.evaluateEvery = glm::distance(cameraPosition, tf.position) > 16.0f ? 2 : 1;
                 const auto& rig = pedModel->rig;
                 const int clip = rig.FindClip(pv->speed > 2.8f ? "run" : pv->speed > 0.15f ? "walk" : "idle");
-                PlayClip(a, rig, clip, 0.22f, true, pv->speed < 0.15f ? 1.0f : std::clamp(pv->speed / 1.4f, 0.45f, 2.1f));
+                PlayClip(a, rig, clip, 0.22f, true, pv->speed < 0.15f ? 1.0f : std::clamp(pv->speed / 1.4f, 0.45f, 2.1f) * (0.92f + 0.16f * static_cast<float>((static_cast<uint32_t>(e) * 2654435761u) >> 24) / 255.0f));
             }
             if (mesh) mesh->visible = skeletal;
         }
