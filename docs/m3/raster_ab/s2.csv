@@ -1,0 +1,9 @@
+s2,old,day,raster1440,rc=0,169.66,5.811,7.116,128.21,95.25,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2790,2790,142.7,61,50,cpu_total_pct=,pre=915,5001,39.64,47,4289,plan=High performance,00:28:07
+s2,new,day,raster1440,rc=0,167.35,5.909,7.287,127.83,96.33,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2790,2790,143.0,62,49,cpu_total_pct=,pre=420,810,26.94,50,4740,plan=High performance,00:28:54
+s2,main3,day,raster1440,rc=0,163.99,5.992,7.705,119.64,98.32,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2789,2775,143.1,64,50,cpu_total_pct=,pre=540,5001,31.38,51,4996,plan=High performance,00:29:42
+s2,old,day,raster1440,rc=0,164.04,6.019,7.460,118.96,78.23,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2781,2775,144.2,65,52,cpu_total_pct=,pre=345,810,27.73,52,5072,plan=High performance,00:30:30
+s2,new,day,raster1440,rc=0,166.21,5.969,7.134,129.19,87.69,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2780,2775,144.9,65,50,cpu_total_pct=,pre=480,810,31.01,54,4939,plan=High performance,00:31:18
+s2,main3,day,raster1440,rc=0,166.15,5.966,7.232,128.95,97.98,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2790,2790,145.2,65,50,cpu_total_pct=,pre=435,810,30.97,53,4979,plan=High performance,00:32:06
+s2,old,day,raster1440,rc=0,168.15,5.873,7.308,126.30,91.40,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2775,2775,145.8,65,52,cpu_total_pct=,pre=450,810,30.91,53,4856,plan=High performance,00:32:54
+s2,new,day,raster1440,rc=0,161.64,6.071,7.827,118.20,91.78,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2790,2790,143.3,65,52,cpu_total_pct=,pre=465,810,30.70,53,4847,plan=High performance,00:33:42
+s2,main3,day,raster1440,rc=0,160.93,6.148,7.466,123.20,89.39,0.000,0.0,smclk_avg_min_powerW_tmax_utilavg=2775,2775,144.4,64,54,cpu_total_pct=,pre=450,810,30.34,53,4846,plan=High performance,00:34:30

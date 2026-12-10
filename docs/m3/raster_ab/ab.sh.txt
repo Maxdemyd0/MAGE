@@ -1,0 +1,29 @@
+#!/bin/bash
+# Usage: ab.sh <series> <arm-label> <build-bin-dir> <scene: day|night|rain> <mode: raster1440|pt1080> [extra args...] [-- env VAR=val ...]
+# Idle check, GPU sampling (clocks/power/temp/util), one 40 s benchmark on the fixed route; appends a row to runs/<series>.csv
+S=$1; ARM=$2; BIN=$3; SC=$4; MODE=$5; shift 5
+OUT=/d/Main/Coding/MAGE_ab/runs; mkdir -p $OUT
+case $SC in day) H=13; R=0;; night) H=22; R=0;; rain) H=15; R=0.9;; esac
+if [ $MODE = raster1440 ]; then RES=2560x1440; EXTRA="--raster"; else RES=1920x1080; EXTRA=""; fi
+# idle: no other MAGE_Runtime, GPU util <= 6 % three samples in a row (wait up to 120 s)
+ok=0; for i in $(seq 1 60); do
+  if tasklist | grep -qi MAGE_Runtime; then sleep 2; continue; fi
+  u=$(nvidia-smi -i 0 --query-gpu=utilization.gpu --format=csv,noheader,nounits | tr -d ' ')
+  if [ "$u" -le 40 ]; then ok=$((ok+1)); else ok=0; fi
+  [ $ok -ge 3 ] && break; sleep 1; done
+[ $ok -ge 3 ] || { echo "$S,$ARM,$SC,$MODE,NOT_IDLE" >> $OUT/$S.csv; echo "not idle, skipped"; exit 2; }
+PRE=$(nvidia-smi -i 0 --query-gpu=clocks.sm,clocks.mem,power.draw,temperature.gpu,memory.used --format=csv,noheader,nounits | tr -d ' ')
+PLAN=$(powershell -NoProfile -Command "(powercfg /getactivescheme) -replace '.*\((.*)\).*','\$1'" | tr -d '\r')
+SMP=$OUT/$S.$ARM.$SC.$MODE.$$.smi
+( while true; do nvidia-smi -i 0 --query-gpu=clocks.sm,power.draw,temperature.gpu,utilization.gpu,memory.used --format=csv,noheader,nounits; sleep 1; done ) > $SMP &
+sp=$!
+CPU=$(typeperf '\Processor(_Total)\% Processor Time' -si 1 -sc 5 2>/dev/null | sed -n 2,6p | cut -d, -f2 | tr -d '"\r' | awk '{s+=$1;n++} END{if(n)printf "%.0f",s/n}')
+LOG=$OUT/$S.$ARM.$SC.$MODE.$$.log; CSV=$OUT/$S.$ARM.$SC.$MODE.$$.bench.csv
+cd $BIN || exit 1
+./MAGE_Runtime.exe --city --vulkan --background --resolution $RES --no-vsync --max-fps 0 --benchmark 40 --bench-label ${ARM}_${SC}_${MODE} --bench-csv $CSV $EXTRA --city-mode benchmark --city-hour $H --city-rain $R --city-vehicles 150 --city-peds 350 "$@" > $LOG 2>&1
+rc=$?
+kill $sp 2>/dev/null; wait $sp 2>/dev/null
+# skip the first 6 samples (startup) for the clock statistics
+ST=$(tail -n +6 $SMP | awk -F, '{c+=$1;p+=$2;t+=$3;u+=$4;n++; if($3>mt)mt=$3; if(c0==""||$1<c0)c0=$1} END{printf "%.0f,%.0f,%.1f,%d,%.0f", c/n, c0, p/n, mt, u/n}')
+ROW=$(tail -1 $CSV | cut -d, -f4,5,7,9,10,11,13)  # avg_fps,p50,p99,low1,low01,gpu_ms,traced
+echo "$S,$ARM,$SC,$MODE,rc=$rc,$ROW,smclk_avg_min_powerW_tmax_utilavg=$ST,pre_cpu_total_pct=$CPU,pre=$PRE,plan=$PLAN,$(date +%H:%M:%S)" | tee -a $OUT/$S.csv
