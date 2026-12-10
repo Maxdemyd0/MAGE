@@ -1371,6 +1371,7 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     settingsHash.Add(settings.lightSampling);
     settingsHash.Add(EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0));
     settingsHash.Add(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples));
+    settingsHash.Add(EnvInt("MAGE_PT_NEE_BOUNCES", settings.emitterBounces) * 16 + EnvInt("MAGE_PT_INDIRECT_K", 0));
     settingsHash.Add(settings.fireflyClamp);
     settingsHash.Add(settings.sunAngularDiameterDeg);
     settingsHash.Add(std::round(settings.sunIntensity * 20.0f)); // sun, haze and night sky drift with the weather: quantized
@@ -1471,7 +1472,9 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
                           static_cast<float>(EnvInt("MAGE_PT_CLAMP", static_cast<int>(settings.fireflyClamp))));
     const uint32_t flags = (cameraStatic || EnvInt("MAGE_PT_FORCE_STATIC", 0) != 0 ? kFlagCameraStill : 0u) | (EnvInt("MAGE_PT_SHOW_HISTORY", 0) != 0 ? 32u : 0u) | (isStatic ? kFlagStatic : 0u) | (reset ? kFlagReset : 0u) | (EnvInt("MAGE_PT_ACCUMULATE", settings.accumulate ? 1 : 0) != 0 ? kFlagAccumulate : 0u) |
                            (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_LIGHT_SAMPLES", settings.lightSamples), 1, 8)) << 8) |
-                           (EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0) != 0 ? 65536u : 0u);
+                           (EnvInt("MAGE_PT_SPATIAL_LIGHTS", settings.spatialLightSelection ? 1 : 0) != 0 ? 65536u : 0u) |
+                           (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_NEE_BOUNCES", settings.emitterBounces), 0, 63)) << 17) |  // emitter sampling only below this bounce
+                           (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_INDIRECT_K", 0), 0, 8)) << 23);      // emitter samples at bounce >= 1 (0 = same as K)
     ubo.params0 = glm::uvec4(s.frameIndex, static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_BOUNCES", settings.maxBounces), 0, 16)),
                              static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_SPP", settings.samplesPerPixel), 1, 64)) |
                                  (static_cast<uint32_t>(std::clamp(EnvInt("MAGE_PT_DISOCCLUSION_SPP", settings.disocclusionSamples), 1, 64)) << 8),

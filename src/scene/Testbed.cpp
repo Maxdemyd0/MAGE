@@ -449,6 +449,7 @@ void Testbed::DrawPathTracerWindow(Engine& engine, bool* open) {
         if (s.dynamicResolution) ImGui::SliderFloat("Target GPU ms", &s.targetGpuMs, 6.0f, 33.0f, "%.1f");
         ImGui::Checkbox("Emissive light sampling (NEE + MIS)", &s.lightSampling);
         ImGui::Checkbox("Pick emitters by distance / orientation", &s.spatialLightSelection);
+        ImGui::SliderInt("Emitter sampling bounces", &s.emitterBounces, 1, 8);
         ImGui::SliderInt("Light samples / shading point", &s.lightSamples, 1, 8);
         ImGui::SliderFloat("Firefly clamp", &s.fireflyClamp, 1.0f, 1000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
     }

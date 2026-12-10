@@ -19,3 +19,4 @@ mage_*.ini
 mage_screenshot_*.bmp
 imgui.ini
 build-*/
+dist/

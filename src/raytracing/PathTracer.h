@@ -42,6 +42,7 @@ struct PathTracerSettings {
         samplesPerPixel = p == 3 ? 2 : 1;
         disocclusionSamples = p == 0 ? 1 : p == 1 ? 2 : 4;
         atrousIterations = p == 0 ? 5 : 6;
+        emitterBounces = p <= 1 ? 2 : p == 2 ? 4 : 63;
     }
 
     // Light transport
@@ -55,6 +56,7 @@ struct PathTracerSettings {
     bool lightSampling = true;         // next-event estimation of emissive surfaces (+ MIS)
     bool spatialLightSelection = true; // pick emitters by power / distance / orientation (many-light scenes); false: by power only
     int lightSamples = 1;              // emitter samples per shading point with spatial selection (1..8; the cost grows with it)
+    int emitterBounces = 2;            // emitter next-event estimation only at the first N path vertices (later hits count in full via BSDF sampling)
     float fireflyClamp = 64.0f;        // max luminance of an indirect sample (radiance units)
 
     // Denoiser
