@@ -13,7 +13,7 @@
 11. **Autowalk** enter-car test is timing dependent after kinematic AI bodies were added; use `--city-in-car --autodrive` for driving captures.
 12. GL screenshots are not bit-identical to Vulkan (0.3-1.0/255 mean difference; rain is random).
 13. **Gameplay feel unjudged**: the gameplay branch is merged into main (`aabe45d`) and verified by automated checks only (movement, crouch, cameras, vehicle entry/exit, AI/player ownership transfer, carry, ragdoll recovery, cosmetic damage). Only the stock mannequin clips exist; no human has judged handling, cameras or gamepad input.
-14. **Path tracing with the city** runs (63-75 traced FPS on the fixed benchmark route on a 4070 Ti SUPER, not measured elsewhere or in interactive play) but image quality is below acceptance (soft dark patches, smeared wet reflections).
+14. **Path tracing with the city** runs (40-55 traced FPS on the fixed benchmark route on a 4070 Ti SUPER on 2026-12-08; a later 63-75 reading is unverified; not measured elsewhere or in interactive play) but image quality is below acceptance (soft dark patches, smeared wet reflections).
 15. **Audio, gamepad and subjective quality** were not judged by engineering; see CEO_MANUAL_CHECKLIST.md.
 16. **Post effects** (bloom, ambient occlusion) are Vulkan-only; ambient occlusion can still darken close edges.
 17. **Showcase shot jumps** (`--city-start` into a shot boundary) can capture a washed-out frame while the environment adapts; normal playback fades through black and did not show it in the recording.

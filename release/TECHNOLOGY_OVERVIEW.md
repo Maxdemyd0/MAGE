@@ -11,6 +11,7 @@ MAGE is a C++20 game engine with a native Vulkan raster path, an OpenGL path, a 
 * **Gameplay layer (merged into main, CEO-authorized)**: articulated characters, physical vehicles with entry / exit and AI-to-player vehicle ownership transfer, collision-aware cameras, physical interactions. Verified on a trial merge (see `docs/M3_GAMEPLAY_MERGE_TRIAL.md`).
 
 ## Engineering quality evidence
+* **Measured performance** (RTX 4070 Ti SUPER, Windows, fixed benchmark route): 2560x1440 Vulkan raster about 160-170 FPS on the day scene (reproduced three times, three builds); 1080p path traced 40-55 traced FPS on 2026-12-08 (below the 60 FPS goal, not re-measured since). Later higher readings (327-341 FPS raster, 63-75 traced FPS) could not be reproduced and are not claimed. Details: `BENCHMARK_REPORT.md`.
 * ctest: suite counts on main and on the gameplay trial, Debug and Release, are in `docs/MILESTONE3_REPORT.md` (Test results); 75k assertions in the city integration suite alone.
 * Two 60-minute soaks with mode / weather / clock cycling and periodic full rebuilds (the second on the gameplay trial, with path-tracing switching, vehicle entry/exit and interactions): results in `BENCHMARK_REPORT.md`. They found and fixed a 335 MB-per-rebuild mesh leak and an audio emitter leak.
 * Honest limits are listed in `LIMITATIONS.md`; capabilities that are missing are marked as such in `FEATURE_MATRIX.md`.

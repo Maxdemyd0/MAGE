@@ -39,7 +39,7 @@ Classes: **IV** Implemented and verified, **IU** Implemented but unverified, **P
 | 6a | Investigate the 43 MB private-memory growth | PI | the original heap growth was an audio emitter leak (fixed). New in this round: a second heap leak (path-tracer previous-pose cache of skinned meshes, +1.5 MB/min) was found by the integrated soak and bisect and fixed by the renderer session (`f02c791`); heap is flat in the third soak (302.6 -> 305.3 MB). Residual private memory growth 36 MB/h is **not attributed** (driver/Vulkan side suspected) | `dd9ec6f` `8a2e0a4` `f02c791` |
 | 6b | Instrument and explain the three frame-rate dips | IV (6 of 8 stalls attributed; 2 not) | `[CityStall]` plus `[CityRebuild]` timing: the 126-154 ms full-city rebuild equals the stall frame; the earlier 1800 s cluster did not reappear with an idle GPU (so contention, circumstantial); 2 `Render.Present` waits (88 ms, 144 ms) unattributed; 21 ten-second samples at 76-124 FPS in soak 3 without frame stalls, cause unknown | `dd9ec6f` `8a2e0a4` `4334863` |
 | 6c | New 60-minute soak exercising load/unload, streaming, PT/raster switching, weather, vehicle entry/exit, interactions, cinematic, audio | IV on the trial build; not on main (no gameplay) | three soaks: `b7253b8` (first, GPU shared), `8a2e0a4` (idle GPU, found the leak), `4334863` (final: 3620 s, no crash, heap flat, median 144 FPS, 8 stalls) | those |
-| 6d | Benchmark the rendered city, 200 pedestrians + 100 vehicles, 1440p raster and 1080p path traced, day/night/rain/stress | IV (measured); caveat below | `release/BENCHMARK_REPORT.md`, `docs/m3/city_bench_final.csv` | `f574009` |
+| 6d | Benchmark the rendered city, 200 pedestrians + 100 vehicles, 1440p raster and 1080p path traced, day/night/rain/stress | PI: measured on 2026-12-08 (raster day reproduced at about 165 FPS on 2026-12-10); the 2026-12-09 higher rows are not reproducible and unverified; path-traced re-measurement with logged machine state pending; 60 traced FPS not demonstrated | `release/BENCHMARK_REPORT.md`, `docs/m3/city_bench_integrated.csv`, `docs/m3/raster_ab` | `646ee88` `f574009` `5d70759` |
 | 6e | Traffic crash with more vehicles than roads can hold | IV (fixed, regression test) | ctest `city` | `05eae02` |
 | 7a | Clean Debug and Release builds and all suites on the final revision | IV: merged main `aabe45d` built clean (fresh build directory) and tested as `trial/gameplay-merge-3`: Release 24/24, Debug 24/24 | see "Test results" | - |
 | 7b | Windows on real hardware | IV | all runs on this machine | - |
@@ -64,14 +64,14 @@ Classes: **IV** Implemented and verified, **IU** Implemented but unverified, **P
 | Flicker/ghosting and long-duration path-tracing image verification | PI: soaks toggled path tracing every two minutes for an hour without crash; image stability was not judged |
 
 ## Performance (details and methodology in `release/BENCHMARK_REPORT.md`)
-RTX 4070 Ti SUPER, trial `d8e728d`, hidden window, vsync off, fixed 40 s route, 150 vehicles / 350 pedestrians simulated (stress 450 / 1050). On screen: day 106 + 179, night 108 + 181, rain 106 + 102, stress 285 + 321 (vehicles + pedestrians), **so 200 pedestrians were never all on screen**.
+RTX 4070 Ti SUPER, hidden window, vsync off, fixed 40 s route, 150 vehicles / 350 pedestrians simulated (stress 450 / 1050). On screen: day 106 + 179, night 108 + 181, rain 106 + 102, stress 285 + 321 (vehicles + pedestrians), **so 200 pedestrians were never all on screen**.
 
 | Mode | Day | Night | Rain | Stress |
 | --- | --- | --- | --- | --- |
-| 2560x1440 Vulkan raster, avg FPS | 327.3 | 341.4 | 336.3 | 201.0 |
-| 1920x1080 path traced, traced FPS (display avg FPS) | 66.4 (117.8) | 75.3 (129.2) | 63.4 (115.7) | 72.0 (96.3) |
+| 2560x1440 Vulkan raster, avg FPS | **about 165** (controlled A/B 2026-12-10: 159-170 on three builds; matches 171.8 on 2026-12-08) | 197.7 (12-08, not re-measured) | 172.8 (12-08, not re-measured) | 120.3 (12-08, not re-measured) |
+| 1920x1080 path traced, avg FPS / traced FPS | 56.6 / 49 (12-08, not re-measured) | 59.1 / 55 (12-08; a 12-10 confirmation on merged main gave 61.5 / 53 under CPU load) | 54.8 / 46 (12-08) | 41.9 / 40 (12-08) |
 
-Caveats: (1) the fixed benchmark route only, one GPU, not interactive play (dynamic resolution applies there, not in the benchmark); (2) these are about 2x my 2026-12-08 measurements for the same scene counts; part of the path-traced gain is the renderer's `e29d5e1`, but the raster doubling has no code explanation and the earlier numbers are treated as superseded, not as a regression or an improvement; (3) path-traced image quality is still below acceptance, so a traced-FPS figure is not a quality claim. Soak 3: median 144 FPS, p5 122, p1 100, min 76, 8 stalls over 50 ms in an hour.
+**Not claimed:** the 2026-12-09 rows (raster 327-341 FPS, stress 201; path traced 63-75 traced FPS). They were taken in an unlogged machine state; the renderer session's A/B (3 alternating runs of old trial `d6fb14c`, pre-merge trial `d8e728d` and merged main `aabe45d`) gave 159-170 FPS for all three builds and 157-163 FPS for the very executable that gave 327 FPS on 12-09, so those figures are not reproducible and their cause is unknown. The 12-09 path-traced rows were taken in the same state and are **unverified until re-measured**; a re-measurement with power plan, SM clock, temperature and background load logged is pending until the PC is free. **60 traced FPS is not demonstrated.** Other caveats: fixed route only, one GPU, not interactive play (dynamic resolution applies there, not in the benchmark); path-traced image quality is still below acceptance. Soak 3 (12-09): median 144 FPS, p5 122, p1 100, min 76, 8 stalls over 50 ms in an hour (soak frame rates are for the 1280x720 mixed workload, not benchmark figures).
 
 ## Test results
 | Tree | Revision | Release | Debug |
@@ -86,7 +86,7 @@ The trial run includes `gameplay_city_gl`, `gameplay_city_vk`, `gameplay_csharp`
 * The soaks, benchmarks, screenshots and recording ran on the pre-merge trial `d8e728d` (code identical to main `aabe45d`); only a 7-minute confirmation soak and two short benchmarks were run on the merged build, and those benchmarks were CPU-contended (see `release/BENCHMARK_REPORT.md`).
 * Path-traced image quality is below goal; the traced frame rate was measured only on the fixed route on one GPU.
 * A one-frame 126-154 ms hitch occurs at every full city rebuild (editor Apply, settings Apply); two `Render.Present` waits and some short throughput dips in the soak are unexplained; private memory still creeps up about 36 MB/h (not the CRT heap).
-* The raster benchmark numbers doubled between two measurements without a code explanation (see Performance).
+* The 2026-12-09 benchmark rows could not be reproduced (cause unknown, machine state unlogged); they are not claimed, and the path-traced figures stay unverified until re-measured.
 * No Linux GPU run and no macOS result; the CEO's Ryzen 5 5500U laptop is expected to run raster only (no hardware ray queries), which the Linux guide states.
 * Art is procedural low-poly; night street scenes are dark between lamps; city pedestrians share one mannequin.
 * The package under `dist/` is untracked (ignored); `dist/MAGE-Metropolis-final` was built from the merged main binaries (`aabe45d`).
