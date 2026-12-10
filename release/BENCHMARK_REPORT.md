@@ -1,10 +1,33 @@
 # Project Metropolis - benchmarks and stability
 
 Hardware: RTX 4070 Ti SUPER (display GPU), Windows 11. One machine; no other GPU or OS measured.
-Build: clean Release of the **integrated trial** (main `eeb32e1` + gameplay branch, trial `d6fb14c`; stress rows after the crash fix `05eae02`, trial `d57d7cb`). Gameplay is not merged into main.
-Method: hidden window, vsync off, no frame cap, 3 s warm-up then 40 s on the fixed benchmark camera route (half street level, half aerial), idle GPU. Raw data: `docs/m3/city_bench_integrated.csv`.
-Population: 150 vehicles / 350 pedestrians **simulated** (above the required 100 / 200). Only agents near the camera are loaded and drawn: 105-108 vehicles and 102-181 pedestrians in the day/night/rain runs, so **200 pedestrians were never all on screen** (rain also keeps them indoors). Stress: 450 / 1050 requested (about 285 vehicles and 320 pedestrians loaded at the end of the run).
 
+## Final measurement (2026-12-09)
+Build: clean Release of the **integrated trial** `d8e728d` (main `bf2a918`-era code with the renderer's `e29d5e1` emitter sampling and `f02c791` leak fix, plus the gameplay branch). Gameplay is not merged into main.
+Method: hidden window (`--background`), vsync off, no frame cap, `--city-mode benchmark --benchmark 40` on the fixed route (half street level, half aerial), 150 vehicles / 350 pedestrians simulated (stress: 450 / 1050), hours 13 (day), 22 (night), 15 with rain 1.0 (rain), 22 with rain 1.0 (stress); GPU used by nothing else (renderer session idle by agreement). Raw data: `docs/m3/city_bench_final.csv`.
+Loaded on screen (unchanged from the earlier measurement): day 106 vehicles + 179 pedestrians, night 108 + 181, rain 106 + 102 (rain keeps pedestrians indoors), stress 285 + 321. **200 pedestrians were never all on screen**. Sim step 0.05-0.15 ms. GPU memory and CPU/GPU split beyond the path tracer's own GPU time were not sampled in this run (the soak has GPU memory).
+
+### 2560x1440, Vulkan raster
+| Scene | avg FPS | frame ms p50 / p95 / p99 | 1 % low | 0.1 % low | process private (start / end) |
+| --- | --- | --- | --- | --- | --- |
+| Day | 327.3 | 3.00 / 3.67 / 3.99 | 229.7 | 166.4 | 1333 / 1335 MB |
+| Night | 341.4 | 2.89 / 3.60 / 3.98 | 235.7 | 199.8 | 1329 / 1331 MB |
+| Rain | 336.3 | 2.83 / 3.93 / 4.36 | 219.8 | 193.6 | 1332 / 1333 MB |
+| Stress | 201.0 | 5.04 / 5.68 / 6.08 | 157.2 | 135.8 | 1339 / 1310 MB |
+
+### 1920x1080, path traced
+| Scene | avg FPS (display) | **traced FPS** | frame ms p50 / p95 / p99 | 1 % low | path-tracer GPU ms avg / p99 | process private (start / end) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Day | 117.8 | **66.4** | 7.21 / 15.39 / 16.34 | 57.0 | 11.8 / 15.8 | 1943 / 2157 MB |
+| Night | 129.2 | **75.3** | 6.56 / 13.47 / 14.33 | 62.8 | 10.4 / 13.7 | 1942 / 2084 MB |
+| Rain | 115.7 | **63.4** | 6.49 / 15.90 / 17.56 | 51.4 | 12.2 / 17.3 | 1944 / 2153 MB |
+| Stress | 96.3 | **72.0** | 9.99 / 14.59 / 15.93 | 54.2 | 11.6 / 15.4 | 1956 / 2093 MB |
+
+"Traced FPS" is the rate at which path-traced frames complete; the display rate is higher because the display loop keeps presenting (raster base + latest traced image). On this route the traced rate is above 60 in all four scenes, with 1 % lows of display frames at 51-63 FPS. This is the **fixed benchmark route only**, on a 4070 Ti SUPER; it says nothing about other GPUs, interactive play (dynamic resolution applies there, not in the benchmark) or path-traced image quality, which is still below acceptance.
+
+**These numbers are about 2x the previous measurement** (below) for the same scene counts and nearly the same commands. Part of the path-traced gain is real (renderer `e29d5e1`: emitter sampling limited to two path vertices, 52 -> 62-65 FPS on their night benchmark), but the raster rows doubled with no raster change between the two builds, so the earlier run was probably slowed by something not controlled (GPU clocks or another load). The cause was not established; treat the previous table as superseded and do not compare the two quantitatively. Overlay check: the same raster day run without `--city-clean` gave 341.9 FPS, so the stats overlay is not the difference.
+
+## Previous measurement (2026-12-08, superseded)
 ## 2560x1440, Vulkan raster
 | Scene | avg FPS | frame ms p50 / p95 / p99 | 1 % low | loaded veh / peds | sim step | process private | GPU memory (whole card, peak) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -24,6 +47,7 @@ Population: 150 vehicles / 350 pedestrians **simulated** (above the required 100
 
 **60 traced FPS is not reached on the city route.** The renderer session measured 60-62 FPS average on the night *showcase* camera (`docs/m3/pt_1080p_night_benchmarks.txt`), with 1 % lows around 46: an average pass on that camera only, not a floor.
 GPU memory is the whole card's usage including other applications (about 4.5 GB before launch). CPU cost beyond the simulation step was not broken down separately. Streaming stalls are covered by the soak.
+
 
 ## 60-minute soak
 Build: trial branch `trial/gameplay-merge-2` at d57d7cb (main up to 05eae02 plus the gameplay merge trial), Release, Vulkan, 1280x720 window, RTX 4070 Ti SUPER. Command: `MAGE_Runtime --city --city-soak --city-soak-csv ... --city-soak-rebuild 600 --quit-after 3620` (hidden). Data: `docs/m3/city_soak_integrated.csv` (10 s samples), stall log `docs/m3/city_soak_integrated_stalls.txt`, GPU memory `docs/m3/city_soak_integrated_gpu.csv`.
@@ -55,7 +79,15 @@ Build: trial `trial/gameplay-merge-2` at `54b9340` (main `9bbc923` + gameplay, s
 * **Stalls over 50 ms: 7** (earlier soak 43). Six are the full city rebuild: `[CityRebuild]` timed 126-154 ms on the main thread and each stall frame is 140-168 ms, so they are fully attributed (rebuild geometry/entity/sim creation runs on the main thread in one frame). One is a 94.8 ms `Render.Present` wait at 2284 s, not attributed.
 * The 30-frame cluster of 50 ms `Render.Present` frames at 1800 s of the earlier soak **did not reappear** with the GPU idle and the events staggered. That supports GPU contention as its cause, but it is circumstantial (the cause of the earlier cluster was not proven at the time).
 * Private memory: sawtooth of about 100 MB gone in this run (mode means 1893 / 1891 / 1898 MB); +30 MB between the first and last ten minutes.
-* **New finding, heap growth**: CRT heap live rose linearly from 312 to 401 MB (+~1.5 MB/min, blocks 62k -> 70k) although the earlier soak was flat. Bisect with 15-minute runs (`docs/m3/final_soak/bisect/`): raster with skinned pedestrians flat (287 -> 290 MB), path tracing without skinned pedestrians flat (297 -> 297), raster without skinned flat; **path tracing with skinned pedestrians grew +27 MB in 15 minutes** at both 960x540 and 1280x720. The leak needs path tracing and animated (skinned) models together. Handed to the renderer session (path-tracer side). Status of the fix: see `docs/MILESTONE3_REPORT.md`.
+* **New finding, heap growth**: CRT heap live rose linearly from 312 to 401 MB (+~1.5 MB/min, blocks 62k -> 70k) although the earlier soak was flat. Bisect with 15-minute runs (`docs/m3/final_soak/bisect/`): raster with skinned pedestrians flat (287 -> 290 MB), path tracing without skinned pedestrians flat (297 -> 297), raster without skinned flat; **path tracing with skinned pedestrians grew +27 MB in 15 minutes** at both 960x540 and 1280x720. The leak needs path tracing and animated (skinned) models together. Handed to the renderer session (path-tracer side). Fixed in `f02c791`, confirmed in the third soak below.
+
+### Third integrated soak, with the leak fix (2026-12-09, `docs/m3/final_soak2/`)
+Build: trial `d8e728d` (main `9bbc923`+ renderer `e29d5e1` and `f02c791` + gameplay), same command and conditions as the second soak, GPU not used by any other session (the renderer session reports running nothing in the window).
+
+* 3620 s, no crash. FPS median 144, p5 122, p1 100, min 76 (10 s samples). 21 samples below 125 FPS with worst frames of only 17-21 ms: short throughput dips without hitches; cause not determined (the second soak had none that low; the renderer session reports it ran nothing in that window, so other desktop load, e.g. the Claude app, is possible but unchecked).
+* **Heap fixed**: CRT heap live 302.6 MB (minutes 1-10) -> 305.3 MB (last ten minutes), blocks flat. The cause was a per-skinned-id previous-pose cache in the path tracer that was cleared only at 2048 entries (fix `f02c791`, renderer session).
+* Private memory 1718 -> 1755 MB (+36 MB per hour, between the first and last ten minutes; peak 1759); the heap does not account for it (driver / Vulkan side suspected, not attributed). GPU memory (whole GPU) 4.4-5.3 GB without trend.
+* Stalls over 50 ms: 8: six city rebuilds (123-127 ms measured, frames 136-144 ms), two `Render.Present` waits (88 ms at 100 s, 144 ms at 1194 s) not attributed.
 
 ## Platforms and tests
 Clean builds on Windows: see `docs/MILESTONE3_REPORT.md`. Linux: container only (no real GPU). macOS: not attempted.
