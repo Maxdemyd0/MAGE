@@ -862,11 +862,20 @@ private:
     }
 
     void AddBroadleaf(Vec2 p, uint64_t id) {
-        const float h = 3.2f + H(m_dd.seed, id, 1) * 1.8f, rad = 1.8f + H(m_dd.seed, id, 2) * 1.2f;
+        // species: round shade tree, tall narrow poplar, flowering tree, olive-grey Mediterranean tree
+        const int species = static_cast<int>(H(m_dd.seed, id, 70) * 4) % 4;
+        float h = 3.2f + H(m_dd.seed, id, 1) * 1.8f, rad = 1.8f + H(m_dd.seed, id, 2) * 1.2f;
+        V3 leafBase = Col(0.28f, 0.56f, 0.20f);
+        V3 squash(1.0f, 0.85f, 1.0f);
+        if (species == 1) { h += 2.2f; rad *= 0.6f; squash = V3(0.75f, 1.5f, 0.75f); leafBase = Col(0.22f, 0.48f, 0.18f); }
+        else if (species == 2) { leafBase = H(m_dd.seed, id, 71) < 0.5f ? Col(0.88f, 0.55f, 0.66f) : Col(0.93f, 0.82f, 0.34f); rad *= 0.9f; }
+        else if (species == 3) { leafBase = Col(0.45f, 0.52f, 0.34f); rad *= 1.1f; h -= 0.4f; }
         const V3 base(p.x, 0.0f, p.y);
-        m_b.Cylinder(MaterialClass::Wood, base, 0.22f, 0.15f, h, 7, Col(0.34f, 0.24f, 0.16f));
-        const V3 leaf = Jitter(Col(0.28f, 0.56f, 0.20f), 0.18f, H(m_dd.seed, id, 3));
-        m_b.Blob(MaterialClass::Foliage, base + V3(0, h + rad * 0.55f, 0), {rad, rad * 0.85f, rad}, leaf, 9, 5, static_cast<float>(id));
+        m_b.Cylinder(MaterialClass::Wood, base, 0.22f, 0.15f, h, 7, species == 3 ? Col(0.42f, 0.36f, 0.3f) : Col(0.34f, 0.24f, 0.16f));
+        // low shrub at the foot of the tree
+        m_b.Blob(MaterialClass::Foliage, base + V3(0.55f, 0.28f, 0.2f), {0.55f, 0.32f, 0.55f}, Jitter(Col(0.2f, 0.42f, 0.18f), 0.2f, H(m_dd.seed, id, 72)), 7, 4, static_cast<float>(id) + 7.0f);
+        const V3 leaf = Jitter(leafBase, 0.18f, H(m_dd.seed, id, 3));
+        m_b.Blob(MaterialClass::Foliage, base + V3(0, h + rad * 0.55f * squash.y, 0), {rad * squash.x, rad * squash.y, rad * squash.z}, leaf, 9, 5, static_cast<float>(id));
         m_b.Blob(MaterialClass::Foliage, base + V3(rad * 0.55f, h + rad * 0.2f, rad * 0.2f), {rad * 0.65f, rad * 0.55f, rad * 0.65f}, leaf * 0.9f, 7, 4, static_cast<float>(id) + 1.0f);
         m_b.Blob(MaterialClass::Foliage, base + V3(-rad * 0.45f, h + rad * 0.75f, -rad * 0.3f), {rad * 0.6f, rad * 0.5f, rad * 0.6f}, leaf * 1.12f, 7, 4, static_cast<float>(id) + 2.0f);
         AddCollider(CityCollider::Kind::Tree, base + V3(0, 1.8f, 0), {0.25f, 1.8f, 0.25f}, 0.0f);
@@ -1236,7 +1245,9 @@ CityModel BuildVehicleModel(uint32_t variant) {
     const float zf = cabinBack + cabinLen * 0.5f, zr = cabinBack - cabinLen * 0.5f;
     const V3 cbo[4] = {{-hw * 0.84f, yb - 0.02f, zr}, {hw * 0.84f, yb - 0.02f, zr}, {hw * 0.84f, yb - 0.02f, zf}, {-hw * 0.84f, yb - 0.02f, zf}};
     const V3 cto[4] = {{-hw * 0.72f, yb + cabinH, zr + slopeR}, {hw * 0.72f, yb + cabinH, zr + slopeR}, {hw * 0.72f, yb + cabinH, zf - slopeF}, {-hw * 0.72f, yb + cabinH, zf - slopeF}};
-    PartFrustum(b.mesh, cbo, cto, body * 0.98f, body * 1.12f);
+    const bool twoTone = style != 4 && ((variant / 40) % 3 == 0);
+    const V3 roofTone = twoTone ? ((variant / 7) % 2 ? Col(0.09f, 0.09f, 0.1f) : Col(0.9f, 0.9f, 0.88f)) : body * 1.12f;
+    PartFrustum(b.mesh, cbo, cto, twoTone ? body : body * 0.98f, roofTone);
     V3 cin(0.0f);
     for (int i = 0; i < 4; ++i) cin += cbo[i] + cto[i];
     cin /= 8.0f;
