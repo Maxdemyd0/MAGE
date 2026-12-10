@@ -48,5 +48,14 @@ Reading, without over-claiming:
 * The three frame-rate dips of the old soak are therefore matched by (a) and (b) in kind (rebuild hitch and GPU-side waits), but a fix for (b) would need a rerun on a GPU with nothing else running.
 * Not covered: any run longer than one hour, other GPUs, Linux.
 
+### Second integrated soak, idle GPU (2026-12-09)
+Build: trial `trial/gameplay-merge-2` at `54b9340` (main `9bbc923` + gameplay, skinned city pedestrians within 40 m, soak events staggered). Exclusive GPU (the renderer session ran nothing; checked by process list), hidden 1280x720, 3620 s, one rebuild per 600 s (offset 17 s), mode change every 60 s, renderer switch every 60 s (offset 90 s). Data: `docs/m3/final_soak/`.
+
+* No crash. FPS median 144, p5 141, p1 135, min 119 (10 s samples).
+* **Stalls over 50 ms: 7** (earlier soak 43). Six are the full city rebuild: `[CityRebuild]` timed 126-154 ms on the main thread and each stall frame is 140-168 ms, so they are fully attributed (rebuild geometry/entity/sim creation runs on the main thread in one frame). One is a 94.8 ms `Render.Present` wait at 2284 s, not attributed.
+* The 30-frame cluster of 50 ms `Render.Present` frames at 1800 s of the earlier soak **did not reappear** with the GPU idle and the events staggered. That supports GPU contention as its cause, but it is circumstantial (the cause of the earlier cluster was not proven at the time).
+* Private memory: sawtooth of about 100 MB gone in this run (mode means 1893 / 1891 / 1898 MB); +30 MB between the first and last ten minutes.
+* **New finding, heap growth**: CRT heap live rose linearly from 312 to 401 MB (+~1.5 MB/min, blocks 62k -> 70k) although the earlier soak was flat. Bisect with 15-minute runs (`docs/m3/final_soak/bisect/`): raster with skinned pedestrians flat (287 -> 290 MB), path tracing without skinned pedestrians flat (297 -> 297), raster without skinned flat; **path tracing with skinned pedestrians grew +27 MB in 15 minutes** at both 960x540 and 1280x720. The leak needs path tracing and animated (skinned) models together. Handed to the renderer session (path-tracer side). Status of the fix: see `docs/MILESTONE3_REPORT.md`.
+
 ## Platforms and tests
 Clean builds on Windows: see `docs/MILESTONE3_REPORT.md`. Linux: container only (no real GPU). macOS: not attempted.

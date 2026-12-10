@@ -216,7 +216,8 @@ struct PathTracer::Impl {
     float dynScale = 1.0f;       // dynamic resolution: current scale, smoothed GPU time, frames since the last change
     double dynAvgMs = 0.0;
     uint32_t dynFrames = 0;
-    std::unordered_map<uint64_t, std::vector<Vertex>> lastPose; // each skinned mesh as it was in the previous traced frame
+    struct PreviousPose { std::vector<Vertex> vertices; uint64_t seen = 0; };
+    std::unordered_map<uint64_t, PreviousPose> lastPose; // each skinned mesh as it was in the previous traced frame (dropped when absent)
     size_t vertexFloats = 0, vertexCapacity = 0, indexCount = 0, indexCapacity = 0, tableCapacity = 0;
     std::vector<uint32_t> meshTriangles;
     std::vector<glm::uvec4> meshRanges; // firstIndex, vertexOffset, indexCount
@@ -1162,7 +1163,6 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
     VkDeviceSize skinnedScratch = 0;
     auto alignScratch = [&](VkDeviceSize v) { return (v + s.ctx->scratchAlignment - 1) / s.ctx->scratchAlignment * s.ctx->scratchAlignment; };
     auto* vkInstances = static_cast<VkAccelerationStructureInstanceKHR*>(slot->instanceBuffer.mapped);
-    if (s.lastPose.size() > 2048) s.lastPose.clear(); // despawned meshes: start over (one frame without limb motion)
     s.currentModels.clear();
     s.currentKeys.clear();
     s.instanceScratch.clear();
@@ -1181,7 +1181,9 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
             std::memcpy(static_cast<Vertex*>(slot->skinnedVertices.mapped) + skinnedOffset, verts.data(), verts.size() * sizeof(Vertex));
             skinnedOffset += static_cast<uint32_t>(verts.size());
             {   // last frame's pose goes after all of this frame's vertices: per pixel motion of the limbs
-                std::vector<Vertex>& old = s.lastPose[c.skinned->id];
+                auto& pose = s.lastPose[c.skinned->id];
+                std::vector<Vertex>& old = pose.vertices;
+                pose.seen = s.submitted;
                 prevVertexOffset = static_cast<uint32_t>(skinnedCount) + vertexOffset;
                 std::memcpy(static_cast<Vertex*>(slot->skinnedVertices.mapped) + prevVertexOffset, old.size() == verts.size() ? old.data() : verts.data(),
                             verts.size() * sizeof(Vertex));
@@ -1334,6 +1336,9 @@ uint32_t PathTracer::Render(const std::vector<DrawCommand>& commands, const Came
         std::memcpy(slot->lights.mapped, all.data(), all.size() * sizeof(GpuLight));
     }
 
+    for (auto it = s.lastPose.begin(); it != s.lastPose.end();) { // meshes that were not drawn this frame (despawned pedestrians)
+        if (it->second.seen != s.submitted) it = s.lastPose.erase(it); else ++it;
+    }
     for (auto it = slot->skinned.begin(); it != slot->skinned.end();) { // this slot is idle: safe to free
         if (it->second.lastUsed + 120 < s.submitted) {
             s.ctx->DestroyAccelerationStructure(it->second.as);

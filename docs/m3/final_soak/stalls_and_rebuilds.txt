@@ -1,0 +1,13 @@
+../MAGE_trial/build/soak60b/soak.log:[  618.722] [INFO ] [CityRebuild] full city rebuild took 153.7 ms on the main thread
+../MAGE_trial/build/soak60b/soak.log:[ 1218.697] [INFO ] [CityRebuild] full city rebuild took 129.5 ms on the main thread
+../MAGE_trial/build/soak60b/soak.log:[ 1818.701] [INFO ] [CityRebuild] full city rebuild took 126.0 ms on the main thread
+../MAGE_trial/build/soak60b/soak.log:[ 2418.696] [INFO ] [CityRebuild] full city rebuild took 126.4 ms on the main thread
+../MAGE_trial/build/soak60b/soak.log:[ 3018.708] [INFO ] [CityRebuild] full city rebuild took 141.4 ms on the main thread
+../MAGE_trial/build/soak60b/soak.log:[ 3618.694] [INFO ] [CityRebuild] full city rebuild took 126.6 ms on the main thread
+../MAGE_trial/build/soak60b/soak.err:[  618.738] [WARN ] [CityStall   617.2 s] frame 168.4 ms, mode 3, 17.2 s after mode change, 0.2 s after rebuild, 47.2 s after renderer switch, 0 agents spawned this frame | Environment=5.4 Frame=168.4
+../MAGE_trial/build/soak60b/soak.err:[ 1218.711] [WARN ] [CityStall  1217.1 s] frame 143.1 ms, mode 1, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=5.9 Frame=143.1
+../MAGE_trial/build/soak60b/soak.err:[ 1818.716] [WARN ] [CityStall  1817.1 s] frame 140.8 ms, mode 2, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=6.0 Frame=140.8
+../MAGE_trial/build/soak60b/soak.err:[ 2285.326] [WARN ] [CityStall  2283.8 s] frame 94.8 ms, mode 1, 3.8 s after mode change, 466.8 s after rebuild, 33.8 s after renderer switch, 0 agents spawned this frame | Render.Present=94.2 Frame=94.8
+../MAGE_trial/build/soak60b/soak.err:[ 2418.711] [WARN ] [CityStall  2417.1 s] frame 140.2 ms, mode 3, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=6.8 Frame=140.2
+../MAGE_trial/build/soak60b/soak.err:[ 3018.721] [WARN ] [CityStall  3017.2 s] frame 153.4 ms, mode 1, 17.1 s after mode change, 0.2 s after rebuild, 47.2 s after renderer switch, 0 agents spawned this frame | Environment=5.4 Frame=153.4
+../MAGE_trial/build/soak60b/soak.err:[ 3618.708] [WARN ] [CityStall  3617.1 s] frame 140.5 ms, mode 2, 17.1 s after mode change, 0.1 s after rebuild, 47.1 s after renderer switch, 0 agents spawned this frame | Environment=5.7 Frame=140.5
